@@ -8,7 +8,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +44,8 @@ const (
 	uid, gid = 1000, 1000
 	pidsMax  = 64
 	overlay  = "/usr/local"
+	// agentTool is what agentprobe writes in overlay/bin.
+	agentTool = "agent-tool"
 )
 
 func agentPolicy(overlays []string) policy.Sandbox {
@@ -150,7 +154,20 @@ func runInit(t *testing.T, sb policy.Sandbox) []check {
 	if !slices.ContainsFunc(checks, func(c check) bool { return c.Name == "uid is "+strconv.Itoa(uid) }) {
 		t.Fatalf("the agent did not run: %v", checks)
 	}
-	return checks
+	return append(checks, overlayUnseen(t, ctx, vm, dir))
+}
+
+// overlayUnseen copies the overlaid folder out as the VM's own processes see
+// it, outside the agent's mount namespace, and checks that the file the agent
+// wrote through its overlay is not there.
+func overlayUnseen(t *testing.T, ctx context.Context, vm backend.VM, dir string) check {
+	t.Helper()
+	out := filepath.Join(dir, "outside")
+	if err := vm.CopyOut(ctx, overlay, out); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(out, "bin", agentTool))
+	return check{"agent writes to " + overlay + " unseen outside its namespace", errors.Is(err, fs.ErrNotExist), fmt.Sprint(err)}
 }
 
 // waitDone copies the log folder out until clam-init has marked it done.

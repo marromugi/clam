@@ -113,11 +113,6 @@ func run(policyPath string) error {
 			return fmt.Errorf("overlay %s: %w", o, err)
 		}
 	}
-	before := map[string][]string{}
-	for _, o := range sb.Agent.Overlays {
-		before[o] = tree(o)
-	}
-
 	netns, proxy, err := agentNetwork()
 	if err != nil {
 		return fmt.Errorf("agent network: %w", err)
@@ -156,12 +151,6 @@ func run(policyPath string) error {
 	}
 	waitErr := cmd.Wait()
 	note(true, "agent exited", fmt.Sprint(waitErr))
-
-	for _, o := range sb.Agent.Overlays {
-		after := tree(o)
-		note(slices.Equal(before[o], after), "agent writes to "+o+" unseen outside its namespace",
-			strings.Join(diff(before[o], after), ","))
-	}
 	return nil
 }
 
@@ -483,27 +472,4 @@ func runRelay() {
 	err := r.Run(context.Background())
 	fmt.Fprintln(os.Stderr, "clam-init: relay:", err)
 	os.Exit(1)
-}
-
-// tree lists every entry under dir, as the processes outside the agent's
-// mount namespace see it.
-func tree(dir string) []string {
-	var entries []string
-	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil {
-			entries = append(entries, path)
-		}
-		return nil
-	})
-	return entries
-}
-
-func diff(before, after []string) []string {
-	var added []string
-	for _, a := range after {
-		if !slices.Contains(before, a) {
-			added = append(added, a)
-		}
-	}
-	return added
 }
