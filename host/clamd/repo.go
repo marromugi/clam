@@ -99,8 +99,11 @@ git switch -q -c "$branch" &&
 	git config user.name clam &&
 	git config user.email clam@localhost || exit 125
 
+# Ctrl-C in a terminal goes to this shell too: it must live on to push.
+trap : INT
 "$@"
 code=$?
+trap '' INT
 
 left=$(git status --porcelain) || exit 124
 if [ -n "$left" ]; then

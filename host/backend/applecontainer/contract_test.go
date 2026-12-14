@@ -40,6 +40,18 @@ func TestRepo(t *testing.T) {
 	gatewayvm.TestRepo(t, New(), image())
 }
 
+func TestTerminal(t *testing.T) {
+	gatewayvm.TestTerminal(t, New(), image())
+}
+
+func TestClaude(t *testing.T) {
+	const image = "clam-claude:latest"
+	if _, err := run(context.Background(), "image", "inspect", image); err != nil {
+		t.Skip("no " + image + ": make it with tools/claude-image")
+	}
+	gatewayvm.TestClaude(t, New(), image)
+}
+
 func TestAgentVM(t *testing.T) {
 	agentvm.Test(t, New(), image())
 }

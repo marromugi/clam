@@ -22,6 +22,8 @@ type Sandbox struct {
 	// CA is the sandbox's CA certificate in PEM, without its key. Every program
 	// in the VM trusts it; empty adds none.
 	CA string `json:"ca,omitempty"`
+	// Terminal gives the agent a terminal, shown on the host, in place of a log.
+	Terminal bool `json:"terminal,omitempty"`
 }
 
 // Identity is a uid and gid, never 0.

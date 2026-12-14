@@ -13,7 +13,8 @@
 //
 //	agent-init <policy.json>
 //
-// It writes the agent's output to LogDir/agent.log and its own checks, as
+// It writes the agent's output to LogDir/agent.log, or when the policy has a
+// terminal carries that to the host, and its own checks, as
 // JSON lines, to LogDir/init.log. LogDir/done appears once the agent exits,
 // holding its exit code, or nothing when it never started.
 // It refuses to start the agent when the kernel lacks what the policy needs.
@@ -40,8 +41,8 @@ import (
 
 const (
 	LogDir = "/var/log/clam"
-	// relayArg runs agent-init as the relay, with the channel listener on fd 3
-	// and the agent's proxy listener on fd 4.
+	// relayArg runs agent-init as the relay, with the channel listener on fd 3,
+	// the agent's proxy listener on fd 4 and terminalPath's on fd 5.
 	relayArg = "--relay"
 )
 
@@ -100,16 +101,21 @@ func run(policyPath string) (code string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("channel: %w", err)
 	}
+	terminals, err := confine.ListenUnix(terminalPath, 0, 0)
+	if err != nil {
+		return "", fmt.Errorf("terminal: %w", err)
+	}
 	relay, err := confine.Launch{
 		Command: []string{"/proc/self/exe", relayArg},
 		UID:     sb.Relay.UID,
 		GID:     sb.Relay.GID,
-		Files:   []*os.File{channel, proxy},
+		Files:   []*os.File{channel, proxy, terminals},
 		Stdout:  os.Stderr,
 		Stderr:  os.Stderr,
 	}.Start()
 	channel.Close()
 	proxy.Close()
+	terminals.Close()
 	if err != nil {
 		return "", fmt.Errorf("start relay: %w", err)
 	}
@@ -132,7 +138,7 @@ func run(policyPath string) (code string, err error) {
 			return "", fmt.Errorf("add the sandbox's CA: %w", err)
 		}
 	}
-	agent, err := confine.Launch{
+	launch := confine.Launch{
 		Command: a.Command,
 		Dir:     a.Dir,
 		Env:     egress.Env(a.Env, policy.ProxyAddr, bundle),
@@ -144,11 +150,28 @@ func run(policyPath string) (code string, err error) {
 		Cgroup:  cg,
 		Stdout:  logf,
 		Stderr:  logf,
-	}.Start()
+	}
+	var term *terminal
+	if sb.Terminal {
+		if term, err = openTerminal(a.UID); err != nil {
+			return "", fmt.Errorf("terminal: %w", err)
+		}
+		launch.Terminal = term.slave
+	}
+	agent, err := launch.Start()
 	if err != nil {
+		if term != nil {
+			term.close()
+		}
 		return "", fmt.Errorf("start agent: %w", err)
 	}
+	if term != nil {
+		term.serve()
+	}
 	waitErr := agent.Wait()
+	if term != nil {
+		term.finish()
+	}
 	note(true, "agent exited", fmt.Sprint(waitErr))
 	code = strconv.Itoa(agent.ProcessState.ExitCode())
 	if killed := agent.ProcessState.Sys().(syscall.WaitStatus); killed.Signaled() {
@@ -201,7 +224,7 @@ func runRelay() {
 	}
 	r := &relay.Relay{
 		Channel: listener(3, "channel"),
-		Senders: map[string]net.Listener{"agent": listener(4, "agent proxy")},
+		Senders: map[string]net.Listener{"agent": listener(4, "agent proxy"), protocol.TerminalSender: listener(5, "terminal")},
 		Wait:    30 * time.Second,
 	}
 	err := r.Run(context.Background())

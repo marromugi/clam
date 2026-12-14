@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -276,6 +277,58 @@ func TestControlRefuses(t *testing.T) {
 		}
 	}
 	p.want(t, "agent", map[string]int{"GET https://docs.test/a": 502})
+}
+
+// Claude Code's requests go through as clamd.Claude's rule has them: with the
+// key and the API's own headers, and not when they would have the API fetch.
+func TestMessagesAPI(t *testing.T) {
+	spec := clamd.SandboxSpec{}
+	if err := (clamd.Claude{Prompt: "p", Key: "sk-real"}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	// The test's upstream has its own name.
+	rule, credential := spec.Rules[0], spec.Credentials[0]
+	rule.Host, credential.Host = "example.com", "example.com"
+	p := start(t, []policy.Rule{rule}, credential)
+	p.give(t, credential.Name, spec.Secrets[0].Value)
+	post := func(path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest("POST", "https://example.com"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"Content-Type": "application/json", "Anthropic-Version": "v", "Anthropic-Beta": "b", "X-Api-Key": "in-the-gateway", "Authorization": "Bearer mine"} {
+			req.Header.Set(name, value)
+		}
+		resp, err := p.client("agent").Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		text, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(text)
+	}
+	if code, text := post("/v1/messages?beta=true", `{"messages": []}`); code != 200 {
+		t.Fatalf("%d %s", code, text)
+	}
+	for name, want := range map[string]string{"X-Api-Key": "sk-real", "Anthropic-Version": "v", "Anthropic-Beta": "b", "Authorization": ""} {
+		if got := p.seen.last.Get(name); got != want {
+			t.Errorf("upstream saw %s %q, want %q", name, got, want)
+		}
+	}
+	for path, body := range map[string]string{
+		"/v1/messages":              `{"tools": [{"type": "web_fetch_20260318", "name": "web_fetch"}]}`,
+		"/v1/messages/count_tokens": `{"mcp_servers": []}`,
+		"/v1/messages/batches":      `{"requests": []}`,
+		"/v1/files":                 `{}`,
+	} {
+		if code, text := post(path, body); code != 403 {
+			t.Errorf("%s %s: %d %s, want 403", path, body, code, text)
+		}
+	}
+	if n := len(p.seen.list()); n != 1 {
+		t.Errorf("upstream got %d requests, want 1", n)
+	}
 }
 
 // git compresses what it asks for in a fetch and names its protocol version.

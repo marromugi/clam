@@ -19,7 +19,7 @@ func TestReadConfig(t *testing.T) {
 		"rules": [{"host": "api.test", "methods": ["GET"], "pathPrefix": "/v1", "credential": "api"}],
 		"credentials": [{"name": "api", "host": "api.test", "kind": "bearer", "fromEnv": "TOKEN"}],
 		"allow": {"urls": ["https://a.test/x"], "hosts": ["b.test"]}
-	}`), nil, getenv)
+	}`), "", nil, getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestReadConfig(t *testing.T) {
 }
 
 func TestReadConfigRepo(t *testing.T) {
-	spec, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), &clamd.Repo{Name: "me/x"}, getenv)
+	spec, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), "", &clamd.Repo{Name: "me/x"}, getenv)
 	if err != nil || spec.Repo == nil || spec.Repo.Credential != "gh" || spec.Repo.Name != "me/x" {
 		t.Errorf("%+v, %v", spec.Repo, err)
 	}
@@ -67,12 +67,107 @@ func TestParse(t *testing.T) {
 		"-dir . -out /tmp -- true":         "already there",
 		"-dir . -out /no/such/out -- true": "no such file",
 	} {
-		o, err := parse(strings.Fields(args))
+		o, err := parse("run", strings.Fields(args))
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", args, err, want)
 		}
 		if err == nil && strings.Contains(args, "-push") != (o.repo != nil && strings.HasPrefix(o.repo.Branch, clamd.PushPrefix)) {
 			t.Errorf("%s: repo %+v", args, o.repo)
+		}
+	}
+}
+
+func TestParseClaude(t *testing.T) {
+	o, err := parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "-fix the tests"})
+	if err == nil {
+		t.Error("a prompt that looks like an option accepted")
+	}
+	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || *o.claude != (clamd.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
+		t.Errorf("%+v, %v", o, err)
+	}
+	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"fix it"}} {
+		if _, err := parse("claude", args); err == nil {
+			t.Errorf("%q accepted", args)
+		}
+	}
+	if o, err := parse("claude", []string{"-dir", "."}); err != nil || o.claude.Prompt != "" || o.claude.Print {
+		t.Errorf("no prompt: %+v, %v", o.claude, err)
+	}
+}
+
+func TestClaudeSpec(t *testing.T) {
+	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
+	get := func(name string) string { return env[name] }
+	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "fix it"}, get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Image != claudeImage || spec.Repo.Credential == "" || len(spec.Secrets) != 2 {
+		t.Errorf("image %q, repo %+v, %d secrets", spec.Image, spec.Repo, len(spec.Secrets))
+	}
+	if r := spec.Rules[0]; !r.MessagesAPI || r.Host != "api.anthropic.com" {
+		t.Errorf("first rule %+v", r)
+	}
+	// What the agent VM gets.
+	for _, s := range append(slices.Clone(spec.Env), spec.Command...) {
+		if strings.Contains(s, "sk-key") || strings.Contains(s, "gh-token") {
+			t.Errorf("a secret in %q", s)
+		}
+	}
+	if c := spec.Command; !slices.Equal(c[len(c)-2:], []string{"--", "fix it"}) {
+		t.Errorf("command %q", c)
+	}
+
+	delete(env, "GITHUB_TOKEN")
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{Prompt: "p"}, get); err != nil {
+		t.Errorf("public repository: %v", err)
+	}
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "p"}, get); err == nil {
+		t.Error("push with no token accepted")
+	}
+	delete(env, "ANTHROPIC_API_KEY")
+	if _, err := claudeSpec("", nil, clamd.Claude{Prompt: "p"}, get); err == nil {
+		t.Error("no key accepted")
+	}
+}
+
+func TestTerminalEnv(t *testing.T) {
+	env := map[string]string{"TERM": "xterm-256color", "COLORTERM": "true color\x1b", "SECRET": "x"}
+	if got := terminalEnv(func(n string) string { return env[n] }); !slices.Equal(got, []string{"LANG=C.UTF-8", "TERM=xterm-256color"}) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestProgress(t *testing.T) {
+	in := `clam: from the script
+{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Looking.\u001b[2J"},{"type":"tool_use","name":"Bash","input":{"command":"go test\nls","description":"d"}}]}}
+{"type":"user","message":{"content":"secret output"}}
+{"type":"assistant","parent_tool_use_id":"t","message":{"content":[{"type":"text","text":"inner"},{"type":"tool_use","name":"Read","input":{"file_path":"/a"}}]}}
+{"type":"assistant","message":{"content":"odd"}}
+{"not": "an event"}
+{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":3,"total_cost_usd":0.123}
+no end`
+	want := `clam: from the script
+Looking.
+> Bash go test ...
+  > Read /a
+{"not": "an event"}
+Claude Code failed: error_max_turns
+Claude Code: 3 turns, about $0.12
+no end
+`
+	for _, size := range []int{1, 7, len(in)} {
+		var out strings.Builder
+		p := &progress{w: &out}
+		for rest := in; rest != ""; {
+			n := min(size, len(rest))
+			p.Write([]byte(rest[:n]))
+			rest = rest[n:]
+		}
+		p.Flush()
+		if out.String() != want {
+			t.Errorf("in pieces of %d:\n%s\nwant\n%s", size, out.String(), want)
 		}
 	}
 }
@@ -91,7 +186,7 @@ func TestReadConfigRefuses(t *testing.T) {
 		"value no header holds":  cred + `, "fromEnv": "BAD"}]}`,
 		"env name":               `{"image": "i", "env": {"A=B": "c"}}`,
 	} {
-		if _, err := readConfig(strings.NewReader(c), nil, getenv); err == nil {
+		if _, err := readConfig(strings.NewReader(c), "", nil, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "a b") {
 			t.Errorf("%s: the error holds the value: %v", name, err)

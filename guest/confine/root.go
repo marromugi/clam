@@ -114,7 +114,8 @@ func prepareLayer(dir string, uid, gid int) error {
 		if err != nil {
 			return err
 		}
-		mode := info.Mode().Perm()
+		// /tmp and its like keep their sticky bit.
+		mode := info.Mode() & (fs.ModePerm | fs.ModeSticky)
 		twin := layer("upper", path)
 		if mode&0o005 != 0o005 {
 			if path != dir {

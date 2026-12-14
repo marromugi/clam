@@ -22,10 +22,44 @@ The command runs in `/workspace` of a VM and prints here, colours and other esca
 
 The new folder is `-out`, or `clam-out-<time>`. The command wrote what is in it: look it over, links and git hooks included, before running or opening it.
 
+To try `-repo` with a push, make an image with `git` and use the example config. `GITHUB_TOKEN` is a fine-grained personal access token for that repository alone, with Contents set to read and write:
+
+```bash
+tools/git-image
+bin/clam run -config examples/github.json -repo owner/name -push -- /bin/sh -c 'date > clam-test.txt'
+```
+
+`tools/git-image` makes `clam-git:latest`, an Alpine with `git` and any other package you name.
+
 Before using `-push`:
 
 - A push can start the repository's CI, which then runs code the command wrote. Keep secrets from workflows on `clam/` branches.
 - The gateway refuses a request over 16 MiB, so a larger push fails.
+
+### Claude Code
+
+```bash
+tools/claude-image
+bin/clam claude -repo owner/name -push
+bin/clam claude -dir ./project
+bin/clam claude -repo owner/name -push -p "fix the failing test"
+```
+
+`clam claude` opens Claude Code in this terminal; it runs in the VM. It asks for no permissions there, as the VM is what holds it. `/exit` ends it as usual, and the work goes where `clam run` sends it. Ctrl-] leaves at once, even when nothing answers; the workspace is then copied to a new folder, not pushed. A prompt given is what it starts on.
+
+With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
+
+- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. Both stay in the gateway VM.
+- No `clam.json` is needed. One given with `-config` adds to what the sandbox may reach: a package registry, for example. Without it that is the model, the key's organization settings for Claude Code, and the repository.
+- Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none.
+- Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.
+- The repository's own Claude Code settings, hooks and MCP servers are used, inside the VM.
+- The conversation is gone with the VM: `claude --resume` cannot take it up.
+- What the VM draws reaches this terminal without what acts outside the window, so copying to the clipboard from inside Claude Code does nothing. Select with the mouse as the terminal lets you.
+
+`tools/claude-image` makes `clam-claude:latest`: an Alpine with Claude Code, `git`, Node and any other package you name, such as `go`.
+
+### clam.json
 
 `clam.json` says what the sandbox is and what it may reach:
 
@@ -67,13 +101,14 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
 | `cmd/clam` | the `clam` command: reads `clam.json` and runs one sandbox |
+| `host/terminal` | shows an agent's terminal in the one clam runs in, leaving out what would act outside the window |
 | `host/clamd` | the host side: starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; gives the gateway its secrets; makes each sandbox's CA |
 
 ## What the gateway lets out
 
 A request goes out when one of these allows it, for its sender alone:
 
-- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes can also say which branches: the judge reads the refs a push changes and refuses any other, and any push it cannot read.
+- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes can also say which branches: the judge reads the refs a push changes and refuses any other, and any push it cannot read. One for the Claude API (`messagesApi`) lets through only requests that stay between the sender and the model.
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
 
@@ -104,7 +139,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM joined by clamd, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `guest/gateway/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM joined by clamd, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `tools/claude-image`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `guest/gateway/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
 
 ## Limits of the contract tests
 

@@ -46,18 +46,22 @@ type Launch struct {
 	// Files are open in Command as fds 3, 4, and on.
 	Files          []*os.File
 	Stdout, Stderr io.Writer
+	// Terminal, when set, is Command's controlling terminal, and its input and
+	// output in place of Stdout and Stderr. It takes OwnPIDs.
+	Terminal *os.File
 }
 
 // stage is what the re-run binary is told, as JSON in its arguments.
 type stage struct {
-	Command []string `json:"command"`
-	Dir     string   `json:"dir"`
-	Env     []string `json:"env"`
-	UID     int      `json:"uid"`
-	GID     int      `json:"gid"`
-	Network bool     `json:"network"`
-	Root    *Root    `json:"root"`
-	OwnPIDs bool     `json:"ownPIDs"`
+	Command  []string `json:"command"`
+	Dir      string   `json:"dir"`
+	Env      []string `json:"env"`
+	UID      int      `json:"uid"`
+	GID      int      `json:"gid"`
+	Network  bool     `json:"network"`
+	Root     *Root    `json:"root"`
+	OwnPIDs  bool     `json:"ownPIDs"`
+	Terminal bool     `json:"terminal"`
 	// Files is how many fds from 3 on are Command's.
 	Files int `json:"files"`
 }
@@ -70,6 +74,9 @@ func (l Launch) Start() (*exec.Cmd, error) {
 	}
 	if l.UID <= 0 || l.GID <= 0 {
 		return nil, fmt.Errorf("launch %s: uid %d, gid %d: must not be root", l.Command[0], l.UID, l.GID)
+	}
+	if l.Terminal != nil && !l.OwnPIDs {
+		return nil, fmt.Errorf("launch %s: a terminal without a PID namespace", l.Command[0])
 	}
 	if leftOut("cgroup") {
 		l.Cgroup = nil
@@ -90,13 +97,16 @@ func (l Launch) Start() (*exec.Cmd, error) {
 	}
 	st, err := json.Marshal(stage{
 		Command: l.Command, Dir: l.Dir, Env: l.Env, UID: l.UID, GID: l.GID,
-		Network: l.Network != nil, Root: l.Root, OwnPIDs: l.OwnPIDs, Files: len(l.Files),
+		Network: l.Network != nil, Root: l.Root, OwnPIDs: l.OwnPIDs, Terminal: l.Terminal != nil, Files: len(l.Files),
 	})
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command("/proc/self/exe", stageArg, string(st))
 	cmd.Stdout, cmd.Stderr = l.Stdout, l.Stderr
+	if l.Terminal != nil {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = l.Terminal, l.Terminal, l.Terminal
+	}
 	// The network namespace comes after Command's files, so closing it
 	// leaves them where Command expects them.
 	cmd.ExtraFiles = append([]*os.File{}, l.Files...)
@@ -192,7 +202,8 @@ func reap(st stage) (int, error) {
 	for i := range st.Files {
 		files = append(files, uintptr(3+i))
 	}
-	child, err := syscall.ForkExec(bin, st.Command, &syscall.ProcAttr{Env: st.Env, Files: files})
+	child, err := syscall.ForkExec(bin, st.Command, &syscall.ProcAttr{Env: st.Env, Files: files,
+		Sys: &syscall.SysProcAttr{Setsid: st.Terminal, Setctty: st.Terminal}})
 	if err != nil {
 		return 0, err
 	}

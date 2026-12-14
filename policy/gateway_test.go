@@ -35,6 +35,7 @@ func TestGatewayValidate(t *testing.T) {
 			g.Rules[0].PushPrefix, g.Rules[0].PathPrefix = "refs/heads/clam/", "/a.git/git-receive-pack"
 		},
 		"push prefix elsewhere": func(g *Gateway) { g.Rules[0].PushPrefix, g.Rules[0].Methods = "refs/heads/clam/", []string{"POST"} },
+		"messages API with GET": func(g *Gateway) { g.Rules[0].MessagesAPI = true },
 		"bad result path":       func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
 		"relative prefix":       func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
 	} {

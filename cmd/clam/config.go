@@ -42,8 +42,9 @@ type credential struct {
 
 // readConfig reads r into a spec that lacks what the command line gives.
 // getenv looks up credentials' values. repo, when set, gets its credential.
-func readConfig(r io.Reader, repo *clamd.Repo, getenv func(string) string) (clamd.SandboxSpec, error) {
-	c := config{PidsMax: 1024, MemoryMiB: 4096}
+// image is the one used when r names none.
+func readConfig(r io.Reader, image string, repo *clamd.Repo, getenv func(string) string) (clamd.SandboxSpec, error) {
+	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
 	d := json.NewDecoder(r)
 	// A misspelt field would otherwise leave a rule or limit out unsaid.
 	d.DisallowUnknownFields()
@@ -103,13 +104,55 @@ func readConfig(r io.Reader, repo *clamd.Repo, getenv func(string) string) (clam
 	return spec, nil
 }
 
-func openConfig(path string, repo *clamd.Repo) (clamd.SandboxSpec, error) {
+// claudeSpec is the spec of `clam claude`: the config at path, which may be
+// empty, with what Claude Code needs.
+func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(string) string) (clamd.SandboxSpec, error) {
+	var spec clamd.SandboxSpec
+	var err error
+	if path == "" {
+		spec, err = readConfig(strings.NewReader("{}"), claudeImage, repo, getenv)
+	} else {
+		spec, err = openConfig(path, claudeImage, repo, getenv)
+	}
+	if err != nil {
+		return spec, err
+	}
+	if c.Key = getenv("ANTHROPIC_API_KEY"); c.Key == "" {
+		return spec, errors.New("$ANTHROPIC_API_KEY is not set")
+	}
+	if err := c.Apply(&spec); err != nil {
+		return spec, err
+	}
+	if repo == nil || repo.Credential != "" {
+		return spec, nil
+	}
+	token := getenv("GITHUB_TOKEN")
+	if token == "" && repo.Branch != "" {
+		return spec, errors.New("-push: $GITHUB_TOKEN is not set")
+	}
+	if token != "" {
+		repo.Credential = "clam-github"
+		secret := policy.Secret{Credential: repo.Credential, Value: token}
+		if err := secret.Validate(); err != nil {
+			return spec, fmt.Errorf("$GITHUB_TOKEN: %w", err)
+		}
+		spec.Credentials = append(spec.Credentials,
+			policy.Credential{Name: repo.Credential, Host: "github.com", Kind: policy.Basic, User: "x-access-token"})
+		spec.Secrets = append(spec.Secrets, secret)
+	}
+	return spec, nil
+}
+
+// claudeImage is what tools/claude-image makes.
+const claudeImage = "clam-claude:latest"
+
+func openConfig(path, image string, repo *clamd.Repo, getenv func(string) string) (clamd.SandboxSpec, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return clamd.SandboxSpec{}, err
 	}
 	defer f.Close()
-	spec, err := readConfig(f, repo, os.Getenv)
+	spec, err := readConfig(f, image, repo, getenv)
 	if err != nil {
 		return clamd.SandboxSpec{}, fmt.Errorf("%s: %w", path, err)
 	}

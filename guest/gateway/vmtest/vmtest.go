@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"clam/host/clamd"
 	"clam/internal/linuxbuild"
 	"clam/policy"
+	"clam/protocol"
 )
 
 type check struct {
@@ -148,6 +150,134 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 		t.Errorf("mine.txt %q, %v", got, err)
 	}
 	t.Logf("output:\n%s", out.String())
+}
+
+// TestTerminal checks the terminal an agent gets: its size, what is typed, keys
+// that signal, and that it hangs up when the host goes away.
+func TestTerminal(t *testing.T, b backend.Backend, image string) {
+	ctx := context.Background()
+	start := func(command string) (*clamd.Sandbox, net.Conn) {
+		dir := t.TempDir()
+		shown := make(chan net.Conn, 1)
+		spec := clamd.SandboxSpec{
+			Image: image, Workspace: filepath.Join(dir, "workspace"),
+			Command: []string{"/bin/sh", "-c", command},
+			Env:     []string{"PATH=/usr/bin:/bin"},
+			PidsMax: 64, MemoryMiB: 256,
+			Terminal: func(c net.Conn) { shown <- c },
+		}
+		if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		buildInits(t, ctx, dir, &spec)
+		s, err := clamd.StartSandbox(ctx, b, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Stop() })
+		select {
+		case c := <-shown:
+			c.SetDeadline(time.Now().Add(time.Minute))
+			return s, c
+		case <-time.After(time.Minute):
+			t.Fatal("no terminal")
+			return nil, nil
+		}
+	}
+	ended := func(s *clamd.Sandbox, want int) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if code, err := s.Wait(ctx, io.Discard); code != want || err != nil {
+			t.Errorf("exit code %d, %v, want %d", code, err, want)
+		}
+	}
+
+	s, c := start(`tty; stty size; stat -c %a /tmp; read x; echo "read:$x"
+		trap 'echo interrupted; stty size; exit 5' INT; echo waiting; sleep 1000 & wait`)
+	var out []byte
+	expect := func(want string) {
+		t.Helper()
+		b := make([]byte, 4096)
+		for !strings.Contains(string(out), want) {
+			n, err := c.Read(b)
+			out = append(out, b[:n]...)
+			if err != nil {
+				t.Fatalf("no %q: %v; got %q", want, err, out)
+			}
+		}
+		_, after, _ := strings.Cut(string(out), want)
+		out = []byte(after)
+	}
+	protocol.WriteSize(c, protocol.Size{Rows: 33, Cols: 101})
+	expect("/dev/pts/")
+	expect("33 101\r\n")
+	expect("1777\r\n")
+	protocol.WriteInput(c, []byte("typed\r"))
+	expect("read:typed\r\n")
+	expect("waiting")
+	protocol.WriteSize(c, protocol.Size{Rows: 44, Cols: 90})
+	protocol.WriteInput(c, []byte{3}) // Ctrl-C
+	expect("interrupted\r\n")
+	expect("44 90\r\n")
+	if n, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("after the agent ended: %d bytes, %v, want the stream's end", n, err)
+	}
+	ended(s, 5)
+
+	s, c = start(`echo up; sleep 1000`)
+	out = nil
+	protocol.WriteSize(c, protocol.Size{Rows: 24, Cols: 80})
+	expect("up")
+	c.Close()
+	ended(s, 128+1) // SIGHUP
+}
+
+// TestClaude checks that Claude Code starts, and gets an answer from the
+// Claude API, with a key that only the gateway has, and that the API cannot be
+// asked to fetch. The key is made up, so nothing is billed. image is what
+// tools/claude-image makes.
+func TestClaude(t *testing.T, b backend.Backend, image string) {
+	needInternet(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	const key = "sk-ant-made-up"
+	spec := clamd.SandboxSpec{
+		Image:     image,
+		Workspace: filepath.Join(dir, "workspace"),
+		Env:       []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + clamd.Home},
+		PidsMax:   1024, MemoryMiB: 4096,
+	}
+	if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (clamd.Claude{Prompt: "hello", Print: true, Key: key}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Command = append([]string{"/bin/sh", "-c", `env
+		curl -s https://api.anthropic.com/v1/messages -H 'Content-Type: application/json' -d '{"tools": [{"type": "web_fetch_20260318", "name": "web_fetch"}]}'
+		exec "$@"`, "sh"}, spec.Command...)
+	buildInits(t, ctx, dir, &spec)
+	s, err := clamd.StartSandbox(ctx, b, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	var out bytes.Buffer
+	if code, err := s.Wait(ctx, &out); code != 1 || err != nil {
+		t.Errorf("exit code %d, %v, want 1", code, err)
+	}
+	for _, want := range []string{`messages with the tool type "web_fetch_20260318"`, `"subtype":"init"`, "Invalid API key"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in the output", want)
+		}
+	}
+	if strings.Contains(out.String(), key) {
+		t.Error("the agent has the key")
+	}
+	if t.Failed() {
+		t.Logf("output:\n%.4000s", out.String())
+	}
 }
 
 func needInternet(t *testing.T) {

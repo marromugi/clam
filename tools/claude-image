@@ -1,0 +1,15 @@
+#!/bin/sh
+# Makes the image clam-claude:latest: alpine:3.22 with Claude Code, git and
+# Node, for `clam claude`. Name other Alpine packages to have them too.
+set -eu
+version=2.1.332 # npm's "stable" on 2026-12-15
+name="clam-claude-image-$$"
+trap 'container delete --force "$name" >/dev/null 2>&1 || true' EXIT
+container run --name "$name" --memory 4G alpine:3.22 /bin/sh -c '
+	set -eu
+	version=$1; shift
+	apk add --no-cache bash curl git libgcc libstdc++ nodejs npm ripgrep "$@"
+	npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@$version"
+	npm cache clean --force
+	claude --version' sh "$version" "$@"
+container commit "$name" clam-claude:latest

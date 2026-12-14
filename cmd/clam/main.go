@@ -4,30 +4,43 @@
 //
 //	clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
 //	clam run -dir folder [-config clam.json] [-out folder] -- command...
+//	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
+//	clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
 // a copy of the folder. With -push its work ends up on a new branch under
 // clam/; otherwise, or when the push fails, what it left is copied to a new
 // folder. clam prints what the command prints and exits with its exit code.
+// clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
+// leaves it. With -p it works on the prompt and ends, asking nobody. The API
+// key in $ANTHROPIC_API_KEY stays in the gateway VM. No clam.json is needed: one
+// given with -config adds to what the sandbox may reach.
+//
 // Ctrl-C ends the command; what it left is still copied out. agent-init and
 // gateway-init must lie beside clam, as tools/build puts them.
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
 	"math/rand/v2"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"syscall"
 	"time"
 
 	"clam/host/backend/applecontainer"
 	"clam/host/clamd"
+	"clam/host/terminal"
 )
 
 // Exit codes of clam's own; any other is the command's.
@@ -38,14 +51,16 @@ const (
 
 const usage = `usage:
   clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
-  clam run -dir folder [-config clam.json] [-out folder] -- command...`
+  clam run -dir folder [-config clam.json] [-out folder] -- command...
+  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
+  clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]`
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "run" {
+	if len(os.Args) < 2 || os.Args[1] != "run" && os.Args[1] != "claude" {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	code, err := run(os.Args[2:])
+	code, err := run(os.Args[1], os.Args[2:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "clam:", err)
 	}
@@ -60,15 +75,25 @@ type options struct {
 	out     string      // absolute
 	outSet  bool        // out was asked for
 	command []string
+	claude  *clamd.Claude // in place of command; nil for `clam run`
 }
 
-func parse(args []string) (options, error) {
+// parse reads the arguments of `clam run`, or of `clam claude`.
+func parse(verb string, args []string) (options, error) {
 	var o options
 	var repo clamd.Repo
 	var push bool
-	flags := flag.NewFlagSet("clam run", flag.ContinueOnError)
+	var claude clamd.Claude
+	flags := flag.NewFlagSet("clam "+verb, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprintln(os.Stderr, usage); flags.PrintDefaults() }
-	flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
+	if verb == "claude" {
+		o.claude = &claude
+		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
+		flags.BoolVar(&claude.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
+		flags.StringVar(&claude.Model, "model", "", "model for Claude Code to use (default its own)")
+	} else {
+		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
+	}
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of")
 	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
@@ -84,8 +109,15 @@ func parse(args []string) (options, error) {
 		return o, errors.New("want -dir or -repo, and not both")
 	case o.dir != "" && (repo.Ref != "" || push):
 		return o, errors.New("-ref and -push go only with -repo")
-	case len(o.command) == 0:
+	case o.claude != nil && len(o.command) > 1:
+		return o, fmt.Errorf("want one prompt, in quotes, after the options; got %d arguments", len(o.command))
+	case claude.Print && len(o.command) == 0:
+		return o, errors.New("-p wants a prompt")
+	case o.claude == nil && len(o.command) == 0:
 		return o, errors.New("no command")
+	}
+	if o.claude != nil && len(o.command) == 1 {
+		claude.Prompt, o.command = o.command[0], nil
 	}
 	if repo.Name != "" {
 		if push {
@@ -124,19 +156,40 @@ func parse(args []string) (options, error) {
 	return o, nil
 }
 
-func run(args []string) (code int, err error) {
-	o, err := parse(args)
+func run(verb string, args []string) (code int, err error) {
+	o, err := parse(verb, args)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0, nil
 	}
 	if err != nil {
 		return failed, err
 	}
-	spec, err := openConfig(o.config, o.repo)
+	var spec clamd.SandboxSpec
+	var stdout interface {
+		io.Writer
+		Flush() error
+	}
+	if o.claude != nil {
+		spec, err = claudeSpec(o.config, o.repo, *o.claude, os.Getenv)
+		stdout = &progress{w: os.Stdout}
+	} else {
+		spec, err = openConfig(o.config, "", o.repo, os.Getenv)
+		spec.Command = o.command
+		stdout = &plain{w: os.Stdout}
+	}
 	if err != nil {
 		return failed, err
 	}
-	spec.Command, spec.Workspace = o.command, o.dir
+	spec.Workspace = o.dir
+	var shown chan net.Conn // the sandbox's terminal, when it has one
+	if o.claude != nil && !o.claude.Print {
+		if !terminal.Is(os.Stdin) || !terminal.Is(os.Stdout) {
+			return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
+		}
+		shown = make(chan net.Conn, 1)
+		spec.Terminal = func(c net.Conn) { shown <- c }
+		spec.Env = append(spec.Env, terminalEnv(os.Getenv)...)
+	}
 	self, err := os.Executable()
 	if err == nil {
 		self, err = filepath.EvalSymlinks(self)
@@ -164,7 +217,12 @@ func run(args []string) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
-	stdout := &plain{w: os.Stdout}
+	if shown != nil {
+		err = show(ctx, s, shown)
+		if errors.Is(err, terminal.ErrLeft) {
+			stop()
+		}
+	}
 	code, err = s.Wait(ctx, stdout)
 	stdout.Flush()
 	if ctx.Err() != nil {
@@ -178,8 +236,8 @@ func run(args []string) (code int, err error) {
 		switch {
 		case code == clamd.CloneFailed:
 			return code, nil // nothing to copy
-		case o.repo.Branch != "" && code != clamd.PushFailed:
-			return code, nil // pushed
+		case o.repo.Branch != "" && code != clamd.PushFailed && code < 128:
+			return code, nil // pushed, unless a signal ended it before that
 		}
 	}
 	copying, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -189,4 +247,43 @@ func run(args []string) (code int, err error) {
 	}
 	fmt.Fprintln(os.Stderr, "clam: workspace copied to", o.out)
 	return code, err
+}
+
+// show shows s's terminal, which comes on shown, until it ends. An agent that
+// ends before it has one is left for s.Wait to tell of.
+func show(ctx context.Context, s *clamd.Sandbox, shown <-chan net.Conn) error {
+	waiting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		s.Wait(waiting, io.Discard)
+	}()
+	select {
+	case c := <-shown:
+		cancel()
+		// A line in the middle of the screen would break what is shown.
+		var held bytes.Buffer
+		log.SetOutput(&held)
+		defer func() {
+			log.SetOutput(os.Stderr)
+			held.WriteTo(os.Stderr)
+		}()
+		return terminal.Show(ctx, c, os.Stdin, os.Stdout)
+	case <-ended:
+		return ctx.Err()
+	}
+}
+
+var plainValue = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// terminalEnv tells programs in the VM what terminal they are shown in.
+func terminalEnv(getenv func(string) string) []string {
+	env := []string{"LANG=C.UTF-8"}
+	for _, name := range []string{"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"} {
+		if v := getenv(name); plainValue.MatchString(v) {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
 }

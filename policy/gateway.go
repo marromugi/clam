@@ -91,6 +91,10 @@ type Rule struct {
 	// it, such as "refs/heads/clam/", may be changed. The rule's only method
 	// is POST and its path a repository's git-receive-pack.
 	PushPrefix string `json:"pushPrefix,omitempty"`
+	// MessagesAPI makes the rule one for the Claude Messages API: a request
+	// that has the API's servers fetch, call or run something is refused. The
+	// rule's only method is POST.
+	MessagesAPI bool `json:"messagesApi,omitempty"`
 }
 
 // Validate reports the first field that would leave the gateway unsafe.
@@ -132,6 +136,8 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: result links %q: want keys joined by dots, such as a.b[].c", i, r.ResultLinks)
 		case r.PushPrefix != "" && (!pushPrefix.MatchString(r.PushPrefix) || !slices.Equal(r.Methods, []string{"POST"}) || !strings.HasSuffix(r.PathPrefix, "/git-receive-pack")):
 			return fmt.Errorf("rule %d: pushPrefix %q: want refs/heads/<folder>/, with POST to a git-receive-pack", i, r.PushPrefix)
+		case r.MessagesAPI && (r.PushPrefix != "" || !slices.Equal(r.Methods, []string{"POST"})):
+			return fmt.Errorf("rule %d: messagesApi: want POST only, and no pushPrefix", i)
 		case r.Credential != "" && (r.Scheme != "https" || credentialHost[r.Credential] != r.Host):
 			return fmt.Errorf("rule %d: credential %q is not for https on %s", i, r.Credential, r.Host)
 		}

@@ -70,6 +70,7 @@ func TestCloneScript(t *testing.T) {
 		{name: "committed", branch: "clam/work", command: "echo new > a.txt; git commit -qam x; exit 3", code: 3, refs: "clam/work main old", file: "new\n"},
 		{name: "not committed", branch: "clam/work", command: "echo new > a.txt; echo b > b.txt", refs: "clam/work main old", file: "new\n"},
 		{name: "pushed by the command", branch: "clam/work", command: "echo new > a.txt; git commit -qam x; git push -q", refs: "clam/work main old", file: "new\n"},
+		{name: "Ctrl-C in a terminal", branch: "clam/work", command: "echo new > a.txt; kill -INT $PPID $$; sleep 1", code: 130, refs: "clam/work main old", file: "new\n"},
 		{name: "nothing done", branch: "clam/work", command: "true", refs: "main old"},
 		{name: "failing hooks", branch: "clam/work", command: "echo new > a.txt; for h in pre-commit pre-push; do printf '#!/bin/sh\nexit 1\n' > .git/hooks/$h; chmod +x .git/hooks/$h; done", refs: "clam/work main old", file: "new\n"},
 		{name: "repository removed", branch: "clam/work", command: "rm -r -f .git", code: PushFailed, refs: "main old"},
@@ -104,7 +105,7 @@ func TestCloneScript(t *testing.T) {
 			out, err := run(work, "/bin/sh", "-c", cloneScript, "clam", remote, c.ref, c.branch, "/bin/sh", "-c", c.command)
 			code := 0
 			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-				code = exit.ExitCode()
+				code = exit.ExitCode() // -1 when a signal ended the script itself
 			}
 			if code != c.code {
 				t.Errorf("exit code %d, want %d\n%s", code, c.code, out)

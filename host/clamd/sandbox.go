@@ -12,14 +12,17 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"clam/host/backend"
 	"clam/policy"
+	"clam/protocol"
 )
 
 const (
@@ -53,6 +56,10 @@ type SandboxSpec struct {
 	// the agent starts. The VM has no network. SetupFiles is a host folder it
 	// finds at /clam-setup.
 	Setup, SetupFiles string
+
+	// Terminal, when set, gives the agent a terminal and is called with its
+	// stream, as protocol.TerminalSender has it, once. Wait then has no output.
+	Terminal func(net.Conn)
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -117,6 +124,8 @@ func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *
 		},
 		Relay: policy.Identity{UID: 900, GID: 900},
 		CA:    string(certPEM),
+
+		Terminal: spec.Terminal != nil,
 	}
 	if err := errors.Join(gateway.Validate(), agent.Validate()); err != nil {
 		return nil, err
@@ -160,7 +169,25 @@ func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *
 	}
 	streams, stop := context.WithCancel(context.WithoutCancel(ctx))
 	s.stopStreams = stop
-	go ServeChannel(streams, s.Agent, 8, []string{AgentSender}, ToGateway(streams, s.Gateway))
+	toGateway := ToGateway(streams, s.Gateway)
+	senders := []string{AgentSender}
+	if spec.Terminal != nil {
+		senders = append(senders, protocol.TerminalSender)
+	}
+	var first sync.Once
+	go ServeChannel(streams, s.Agent, 8, senders, func(st Stream) {
+		if st.Sender != protocol.TerminalSender {
+			toGateway(st)
+			return
+		}
+		taken := false
+		first.Do(func() { taken = true })
+		if !taken {
+			st.Conn.Close()
+			return
+		}
+		spec.Terminal(st.Conn)
+	})
 	return s, nil
 }
 

@@ -63,8 +63,10 @@ func (j *Judge) newTransport() {
 		Proxy:              nil,
 		// Each request is sent on a connection of its own: a connection
 		// carries one sender's one decided request, nothing after it.
-		DisableKeepAlives:     true,
-		ResponseHeaderTimeout: time.Minute,
+		DisableKeepAlives: true,
+		// A model can think this long before it answers a request that does
+		// not stream.
+		ResponseHeaderTimeout: 10 * time.Minute,
 	}
 }
 
@@ -104,6 +106,12 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	}
 	if rule.PushPrefix != "" {
 		if err := checkPush(req, rule.PushPrefix); err != nil {
+			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
+		}
+	}
+	if rule.MessagesAPI {
+		if err := checkMessages(req); err != nil {
 			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
 		}
