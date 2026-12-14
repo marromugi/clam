@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"clam/guest/clam-init/inittest"
 	"clam/host/backend"
 	"clam/host/backend/contract"
 )
@@ -24,6 +25,10 @@ func image() string {
 
 func TestContract(t *testing.T) {
 	contract.Test(t, New(), image())
+}
+
+func TestClamInit(t *testing.T) {
+	inittest.Test(t, New(), image())
 }
 
 // TestContractCatches breaks one guarantee at a time and expects exactly the

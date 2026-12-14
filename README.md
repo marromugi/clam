@@ -29,9 +29,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`guest/clam-init/vmtest` runs clam-init as PID 1 of a real VM and checks from inside the agent what it can and cannot do.
-
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. A new backend gets the same tests by calling `contract.Test` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh`).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestClamInit` runs clam-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do. A new backend gets the same tests by calling `contract.Test` and `inittest.Test` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh`).
 
 ## Limits of the contract tests
 

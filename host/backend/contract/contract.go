@@ -26,15 +26,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"clam/host/backend"
+	"clam/internal/linuxbuild"
 )
 
 // Tests are the contract tests, in the order they run.
@@ -132,7 +131,7 @@ func Start(ctx context.Context, b backend.Backend, image, dir string) (_ *Run, e
 		}
 	}
 	probeDir := filepath.Join(dir, "probe")
-	if err := buildProbe(ctx, filepath.Join(probeDir, "probe")); err != nil {
+	if err := linuxbuild.Build(ctx, probePackage, filepath.Join(probeDir, "probe")); err != nil {
 		return nil, err
 	}
 	readyDir := filepath.Join(dir, "ready")
@@ -342,15 +341,6 @@ func write(path, content string, mode fs.FileMode) error {
 		return err
 	}
 	return os.Chmod(path, mode)
-}
-
-func buildProbe(ctx context.Context, out string) error {
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", out, probePackage)
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("build probe: %w: %s", err, msg)
-	}
-	return nil
 }
 
 func token() string {

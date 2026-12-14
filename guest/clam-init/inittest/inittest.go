@@ -1,8 +1,7 @@
-//go:build contract
-
-// Package vmtest runs clam-init as PID 1 of a real VM and checks, from inside
-// the agent, what the agent can and cannot do.
-package vmtest
+// Package inittest runs clam-init as PID 1 of a VM on a backend and checks,
+// from inside the agent and from the host, what the agent can and cannot do.
+// A backend's tests call Test.
+package inittest
 
 import (
 	"bufio"
@@ -12,18 +11,15 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"clam/host/backend"
-	"clam/host/backend/applecontainer"
 	"clam/host/clamd"
+	"clam/internal/linuxbuild"
 	"clam/policy"
 )
 
@@ -31,13 +27,6 @@ type check struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
-}
-
-func image() string {
-	if img := os.Getenv("CLAM_CONTRACT_IMAGE"); img != "" {
-		return img
-	}
-	return "alpine:3.22"
 }
 
 const (
@@ -61,8 +50,17 @@ func agentPolicy(overlays []string) policy.Sandbox {
 	}, Relay: policy.Identity{UID: 900, GID: 900}}
 }
 
-func TestClamInit(t *testing.T) {
-	checks := runInit(t, agentPolicy([]string{overlay}))
+// Test runs clam-init on b, with image as the VM's root, as subtests of t:
+// "policy" runs the design's policy and expects every check to pass;
+// "no_overlay" leaves the overlay out and expects exactly its check to fail.
+// image must have /bin/sh.
+func Test(t *testing.T, b backend.Backend, image string) {
+	t.Run("policy", func(t *testing.T) { testPolicy(t, b, image) })
+	t.Run("no_overlay", func(t *testing.T) { testNoOverlay(t, b, image) })
+}
+
+func testPolicy(t *testing.T, b backend.Backend, image string) {
+	checks := runInit(t, b, image, agentPolicy([]string{overlay}))
 	for _, c := range checks {
 		if c.OK {
 			t.Logf("ok   %s: %s", c.Name, c.Detail)
@@ -72,10 +70,8 @@ func TestClamInit(t *testing.T) {
 	}
 }
 
-// TestClamInitCatches runs a policy that leaves one thing out and expects
-// exactly the checks named to fail.
-func TestClamInitCatches(t *testing.T) {
-	checks := runInit(t, agentPolicy(nil))
+func testNoOverlay(t *testing.T, b backend.Backend, image string) {
+	checks := runInit(t, b, image, agentPolicy(nil))
 	var failing []string
 	for _, c := range checks {
 		if !c.OK {
@@ -90,12 +86,12 @@ func TestClamInitCatches(t *testing.T) {
 
 // runInit starts a VM with clam-init as PID 1 under sb and returns the checks
 // of clam-init and of the agent once the agent has exited.
-func runInit(t *testing.T, sb policy.Sandbox) []check {
+func runInit(t *testing.T, b backend.Backend, image string, sb policy.Sandbox) []check {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	clam := filepath.Join(dir, "clam")
-	for name, pkg := range map[string]string{"clam-init": "clam/guest/clam-init", "agentprobe": "clam/guest/clam-init/vmtest/agentprobe"} {
+	for name, pkg := range map[string]string{"clam-init": "clam/guest/clam-init", "agentprobe": "clam/guest/clam-init/inittest/agentprobe"} {
 		build(t, ctx, pkg, filepath.Join(clam, name))
 	}
 	spec, _ := json.Marshal(sb)
@@ -107,9 +103,9 @@ func runInit(t *testing.T, sb policy.Sandbox) []check {
 		t.Fatal(err)
 	}
 
-	vm, err := applecontainer.New().Start(ctx, backend.Spec{
+	vm, err := b.Start(ctx, backend.Spec{
 		Name:  fmt.Sprintf("clam-init-test-%d", time.Now().UnixNano()),
-		Image: image(),
+		Image: image,
 		// /clam-ready is copied once /clam is complete: a binary still being
 		// written cannot be run.
 		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; exec /clam/clam-init /clam/policy.json"},
@@ -190,9 +186,7 @@ func waitDone(t *testing.T, ctx context.Context, vm backend.VM, dir string) stri
 
 func build(t *testing.T, ctx context.Context, pkg, out string) {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg)
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s: %v: %s", pkg, err, strings.TrimSpace(string(msg)))
+	if err := linuxbuild.Build(ctx, pkg, out); err != nil {
+		t.Fatal(err)
 	}
 }
