@@ -11,7 +11,7 @@ import (
 )
 
 // NewNetwork makes a network namespace with lo up and a TCP listener on addr
-// in it, and returns both open. The calling goroutine must be locked to its
+// in it, and returns both open; with addr empty there is no listener. The calling goroutine must be locked to its
 // thread: the thread enters the namespace to make them and goes back.
 func NewNetwork(addr string) (netns, listener *os.File, err error) {
 	orig, err := os.Open("/proc/thread-self/ns/net")
@@ -35,6 +35,9 @@ func NewNetwork(addr string) (netns, listener *os.File, err error) {
 	if err := loopbackUp(); err != nil {
 		netns.Close()
 		return nil, nil, fmt.Errorf("lo up: %w", err)
+	}
+	if addr == "" {
+		return netns, nil, nil
 	}
 	l, err := net.Listen("tcp", addr)
 	if err != nil {

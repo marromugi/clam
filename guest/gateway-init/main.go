@@ -1,0 +1,289 @@
+//go:build linux
+
+// Command gateway-init is PID 1 of a sandbox's gateway VM. It starts the
+// gateway's three processes, each through confine.Launch as its own uid with
+// no privileges:
+//
+//   - the connector, the only one that opens outward connections;
+//   - the judge, which holds the rules, reached by the front only, in a
+//     network namespace of its own with only lo, as is the front;
+//   - the front, which takes the streams clamd opens on protocol.ChannelPath
+//     and holds the CA key, which gateway-init removes from disk once open.
+//
+// No process in the VM may make a user namespace.
+//
+//	gateway-init <gateway.json>
+//
+// ca.pem and ca-key.pem sit beside gateway.json. Its processes' output goes
+// to LogDir/gateway.log, its own notes to LogDir/init.log, and LogDir/ready
+// appears once all three run confined.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"clam/guest/confine"
+	"clam/guest/gateway"
+	"clam/policy"
+	"clam/protocol"
+)
+
+const (
+	LogDir        = "/var/log/clam"
+	judgeSocket   = "/run/clam/judge.sock"
+	connectSocket = "/run/clam/connector.sock"
+)
+
+func main() {
+	confine.RunStageIfAsked()
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "--front":
+			runFront()
+			return
+		case "--judge":
+			runJudge(os.Args[2])
+			return
+		case "--connector":
+			runConnector()
+			return
+		}
+	}
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: gateway-init <gateway.json>")
+		os.Exit(2)
+	}
+	if err := run(os.Args[1]); err != nil {
+		fmt.Fprintln(os.Stderr, "gateway-init:", err)
+		note(false, "gateway-init", err.Error())
+	}
+	reap()
+}
+
+// pids maps each started process to its name, for reap to note its exit.
+var pids = map[int]string{}
+
+func run(policyPath string) error {
+	if err := os.MkdirAll(LogDir, 0o755); err != nil {
+		return err
+	}
+	g, err := policy.ReadGateway(policyPath)
+	if err != nil {
+		return err
+	}
+	if err := confine.DenyUserNamespaces(); err != nil {
+		return fmt.Errorf("deny user namespaces: %w", err)
+	}
+	dir := filepath.Dir(policyPath)
+	cert, err := os.Open(filepath.Join(dir, "ca.pem"))
+	if err != nil {
+		return err
+	}
+	defer cert.Close()
+	key, err := os.Open(filepath.Join(dir, "ca-key.pem"))
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	// Only the front, which gets it open, can read the key from now on.
+	if err := os.Remove(filepath.Join(dir, "ca-key.pem")); err != nil {
+		return err
+	}
+
+	logf, err := os.OpenFile(filepath.Join(LogDir, "gateway.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer logf.Close()
+
+	connectLn, err := confine.ListenUnix(connectSocket, g.Judge.UID, g.Judge.GID)
+	if err != nil {
+		return fmt.Errorf("connector socket: %w", err)
+	}
+	judgeLn, err := confine.ListenUnix(judgeSocket, g.Front.UID, g.Front.GID)
+	if err != nil {
+		return fmt.Errorf("judge socket: %w", err)
+	}
+	channel, err := confine.ListenUnix(protocol.ChannelPath, g.Front.UID, g.Front.GID)
+	if err != nil {
+		return fmt.Errorf("channel: %w", err)
+	}
+	for _, p := range []struct {
+		name    string
+		id      policy.Identity
+		args    []string
+		files   []*os.File
+		network bool
+	}{
+		{"connector", g.Connector, []string{"--connector"}, []*os.File{connectLn}, true},
+		{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{judgeLn}, false},
+		{"front", g.Front, []string{"--front"}, []*os.File{channel, cert, key}, false},
+	} {
+		var netns *os.File
+		if !p.network {
+			if netns, _, err = confine.NewNetwork(""); err != nil {
+				return fmt.Errorf("%s network: %w", p.name, err)
+			}
+		}
+		cmd, err := confine.Launch{
+			Command: append([]string{"/proc/self/exe"}, p.args...),
+			UID:     p.id.UID,
+			GID:     p.id.GID,
+			Network: netns,
+			Files:   p.files,
+			Stdout:  logf,
+			Stderr:  logf,
+		}.Start()
+		if netns != nil {
+			netns.Close()
+		}
+		for _, f := range p.files {
+			if f != cert && f != key {
+				f.Close()
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("start %s: %w", p.name, err)
+		}
+		pids[cmd.Process.Pid] = p.name
+		if err := noteConfined(p.name, cmd.Process.Pid, p.id.UID); err != nil {
+			return err
+		}
+		if !p.network {
+			ifs := interfaces(cmd.Process.Pid)
+			note(len(ifs) == 1 && ifs[0] == "lo", p.name+" sees only lo", strings.Join(ifs, ","))
+		}
+	}
+	return os.WriteFile(filepath.Join(LogDir, "ready"), nil, 0o644)
+}
+
+// noteConfined waits until pid runs as uid, past confine's stage, and notes
+// the privileges it runs with.
+func noteConfined(name string, pid, uid int) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st := status(pid)
+		if strings.HasPrefix(st["Uid"], fmt.Sprintf("%d\t", uid)) {
+			ok := st["NoNewPrivs"] == "1"
+			for _, f := range []string{"CapPrm", "CapEff", "CapBnd", "CapAmb"} {
+				ok = ok && st[f] == "0000000000000000"
+			}
+			note(ok, name+" runs confined", fmt.Sprintf("pid %d Uid %s CapEff %s CapBnd %s NoNewPrivs %s",
+				pid, st["Uid"], st["CapEff"], st["CapBnd"], st["NoNewPrivs"]))
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: not running as uid %d after 10s: %v", name, uid, st)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// interfaces lists the network interfaces pid's network namespace holds.
+func interfaces(pid int) []string {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/net/dev", pid))
+	var ifs []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if name, _, ok := strings.Cut(line, ":"); ok && !strings.Contains(name, "|") {
+			ifs = append(ifs, strings.TrimSpace(name))
+		}
+	}
+	return ifs
+}
+
+func status(pid int) map[string]string {
+	m := map[string]string{}
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	for _, line := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			m[k] = strings.TrimSpace(v)
+		}
+	}
+	return m
+}
+
+// reap stays PID 1, reaping orphans and noting when a gateway process ends.
+func reap() {
+	for {
+		var ws syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &ws, 0, nil)
+		if errors.Is(err, syscall.ECHILD) {
+			time.Sleep(time.Second)
+		}
+		if name, ok := pids[pid]; ok {
+			note(false, name+" exited", fmt.Sprint(ws.ExitStatus()))
+		}
+	}
+}
+
+// note appends one check to LogDir/init.log.
+func note(ok bool, name, detail string) {
+	f, err := os.OpenFile(filepath.Join(LogDir, "init.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	line, _ := json.Marshal(struct {
+		Name   string `json:"name"`
+		OK     bool   `json:"ok"`
+		Detail string `json:"detail"`
+	}{name, ok, detail})
+	fmt.Fprintln(f, string(line))
+}
+
+func listener(fd uintptr, name string) net.Listener {
+	l, err := net.FileListener(os.NewFile(fd, name))
+	if err != nil {
+		log.Fatalf("%s: %v", name, err)
+	}
+	return l
+}
+
+func readFD(fd uintptr, name string) []byte {
+	f := os.NewFile(fd, name)
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		log.Fatalf("%s: %v", name, err)
+	}
+	return b
+}
+
+// runFront serves the channel on fd 3 with the CA in fds 4 and 5.
+func runFront() {
+	f, err := gateway.NewFront(readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", judgeSocket)
+	})
+	if err != nil {
+		log.Fatalf("front: %v", err)
+	}
+	log.Fatalf("front: %v", f.Serve(listener(3, "channel")))
+}
+
+// runJudge serves the judge socket on fd 3 with the rules in policyPath.
+func runJudge(policyPath string) {
+	g, err := policy.ReadGateway(policyPath)
+	if err != nil {
+		log.Fatalf("judge: %v", err)
+	}
+	j := &gateway.Judge{Rules: g.Rules, Dial: gateway.DialVia(connectSocket)}
+	log.Fatalf("judge: %v", j.Serve(listener(3, "judge")))
+}
+
+// runConnector serves the connector socket on fd 3.
+func runConnector() {
+	c := &gateway.Connector{}
+	log.Fatalf("connector: %v", c.Serve(listener(3, "connector")))
+}

@@ -7,15 +7,17 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | Path | What |
 | --- | --- |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
-| `policy` | the sandbox spec the host writes and clam-init applies |
+| `policy` | the specs the host writes: the agent VM's, which clam-init applies, and the gateway VM's, with its rules |
 | `protocol` | what the relay and clamd say over a VM's channel: one header naming the sender, then the stream |
 | `guest/clam-init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, mount namespace and network namespace, with overlays on system folders, no capabilities, no_new_privs, and user namespaces turned off |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, overlays in a mount namespace, a network namespace, dropping privileges, a socket only one uid may open |
+| `guest/gateway` | the gateway's three processes. The front terminates each sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge decides it by the rules and sends a request rebuilt from what the front read; the connector opens TCP to public addresses only |
+| `guest/gateway-init` | PID 1 of the gateway VM: starts the front, judge and connector, each as its own uid with no privileges; only the connector has a network |
 | `guest/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent reaches it at `127.0.0.1:3128` in its own network namespace |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
-| `host/clamd` | the host side: keeps idle connections open to each VM's channel and hands on each stream with its sender |
+| `host/clamd` | the host side: keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; makes each sandbox's CA |
 
 ## Tests
 
@@ -30,7 +32,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestClamInit` runs clam-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do. A new backend gets the same tests by calling `contract.Test` and `inittest.Test` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh`).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestClamInit` runs clam-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do. `TestGateway` runs a whole sandbox, an agent VM and a gateway VM joined by clamd, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. A new backend gets the same tests by calling `contract.Test`, `inittest.Test` and `gatewaytest.Test` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates).
 
 ## Limits of the contract tests
 

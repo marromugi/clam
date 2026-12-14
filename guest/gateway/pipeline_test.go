@@ -1,0 +1,273 @@
+package gateway_test
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"clam/guest/gateway"
+	"clam/host/clamd"
+	"clam/policy"
+	"clam/protocol"
+)
+
+// seen is what the upstream received.
+type seen struct {
+	mu   sync.Mutex
+	reqs []string
+}
+
+func (s *seen) add(r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reqs = append(s.reqs, fmt.Sprintf("%s %s auth=%q body=%q", r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), body))
+}
+
+func (s *seen) list() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.reqs...)
+}
+
+type pipeline struct {
+	seen   *seen
+	caPool *x509.CertPool
+	front  string // the front's listener: a stream opens with a header
+}
+
+// start runs Front, Judge and Connector on unix sockets, as gateway-init
+// does, in front of an upstream that answers for example.com at a loopback
+// address. internal.test resolves to a private address.
+func start(t *testing.T, rules []policy.Rule) *pipeline {
+	t.Helper()
+	// A unix socket path must be short: t.TempDir's can be too long.
+	dir, err := os.MkdirTemp("/tmp", "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	s := &seen{}
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.add(r)
+		fmt.Fprint(w, "upstream says hi")
+	}))
+	t.Cleanup(up.Close)
+	upAddr := netip.MustParseAddrPort(up.Listener.Addr().String())
+
+	listen := func(name string) net.Listener {
+		l, err := net.Listen("unix", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	loopback := netip.MustParseAddr("127.0.0.1")
+	conn := &gateway.Connector{
+		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			switch host {
+			case "example.com":
+				return []netip.Addr{loopback}, nil
+			case "internal.test":
+				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+			}
+			return nil, &net.DNSError{Err: "no such host", Name: host}
+		},
+		Reachable: func(a netip.Addr) bool { return a == loopback || gateway.Public(a) },
+		DialAddr: func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", netip.AddrPortFrom(a.Addr(), upAddr.Port()).String())
+		},
+	}
+	go conn.Serve(listen("connector.sock"))
+
+	upPool := x509.NewCertPool()
+	upPool.AddCert(up.Certificate())
+	judge := &gateway.Judge{
+		Rules: rules,
+		Dial:  gateway.DialVia(filepath.Join(dir, "connector.sock")),
+		TLS:   &tls.Config{RootCAs: upPool},
+	}
+	go judge.Serve(listen("judge.sock"))
+
+	certPEM, keyPEM, err := clamd.NewCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	front, err := gateway.NewFront(certPEM, keyPEM, func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", filepath.Join(dir, "judge.sock"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go front.Serve(listen("front.sock"))
+
+	caPool := x509.NewCertPool()
+	caPool.AppendCertsFromPEM(certPEM)
+	return &pipeline{seen: s, caPool: caPool, front: filepath.Join(dir, "front.sock")}
+}
+
+// dial opens a stream to the front as sender, as clamd does.
+func (p *pipeline) dial(ctx context.Context, sender string) (net.Conn, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", p.front)
+	if err != nil {
+		return nil, err
+	}
+	if err := protocol.WriteHeader(c, protocol.Header{Sender: sender}); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if err := protocol.ReadAccepted(c); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// client is an agent's HTTP client using the gateway as its proxy.
+func (p *pipeline) client(sender string) *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.invalid:3128"}),
+			DialContext:     func(ctx context.Context, _, _ string) (net.Conn, error) { return p.dial(ctx, sender) },
+			TLSClientConfig: &tls.Config{RootCAs: p.caPool},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func get(t *testing.T, c *http.Client, method, u, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, u, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer from-agent")
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+var rules = []policy.Rule{
+	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/a"},
+	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"POST"}, PathPrefix: "/post"},
+	{Sender: "agent", Scheme: "https", Host: "internal.test", Methods: []string{"GET"}, PathPrefix: "/"},
+}
+
+func TestGatewayDecides(t *testing.T) {
+	p := start(t, rules)
+	c := p.client("agent")
+	cases := []struct {
+		name, method, url, body string
+		code                    int
+		upstream                []string
+	}{
+		{"allowed", "GET", "https://example.com/a/b?q=1", "", 200, []string{`GET /a/b?q=1 auth="" body=""`}},
+		{"allowed post", "POST", "https://example.com/post", "data", 200, []string{`POST /post auth="" body="data"`}},
+		{"path outside rule", "GET", "https://example.com/secret", "", 403, nil},
+		{"method outside rule", "POST", "https://example.com/a", "x", 403, nil},
+		{"plain http", "GET", "http://example.com/a", "", 403, nil},
+		{"host outside rules", "GET", "https://example.org/a", "", 403, nil},
+		{"private address", "GET", "https://internal.test/", "", 502, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(p.seen.list())
+			code, body := get(t, c, tc.method, tc.url, tc.body)
+			if code != tc.code {
+				t.Errorf("status %d (%s), want %d", code, body, tc.code)
+			}
+			if got := p.seen.list()[before:]; strings.Join(got, "\n") != strings.Join(tc.upstream, "\n") {
+				t.Errorf("upstream saw %q, want %q", got, tc.upstream)
+			}
+		})
+	}
+}
+
+// raw sends raw bytes inside a CONNECT tunnel to example.com and returns
+// everything the gateway answers.
+func (p *pipeline) raw(t *testing.T, inside string) string {
+	t.Helper()
+	c, err := p.dial(context.Background(), "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprint(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	tc := tls.Client(c, &tls.Config{ServerName: "example.com", RootCAs: p.caPool})
+	if _, err := io.WriteString(tc, inside); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(tc)
+	return string(out)
+}
+
+// A request hidden behind an ambiguous length reaches the upstream only as
+// what Front read it to be: a request of its own, judged on its own.
+func TestGatewaySmuggling(t *testing.T) {
+	p := start(t, rules)
+	out := p.raw(t, "POST /post HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n"+
+		"0\r\n\r\nGET /secret HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	for _, r := range p.seen.list() {
+		if strings.Contains(r, "/secret") {
+			t.Errorf("upstream saw %q", r)
+		}
+	}
+	if !strings.Contains(out, "403") {
+		t.Errorf("hidden request not refused on its own: %q", out)
+	}
+}
+
+func TestGatewayRefusesUncleanPath(t *testing.T) {
+	p := start(t, rules)
+	for _, path := range []string{"/a/../secret", "/a/%2e%2e/secret", "/a%2fsecret", "/a//secret"} {
+		out := p.raw(t, "GET "+path+" HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+		if !strings.HasPrefix(out, "HTTP/1.1 400") {
+			t.Errorf("%s: got %q, want 400", path, firstLine(out))
+		}
+	}
+	if got := p.seen.list(); len(got) != 0 {
+		t.Errorf("upstream saw %q", got)
+	}
+}
+
+func TestGatewayTunnelHostMismatch(t *testing.T) {
+	p := start(t, rules)
+	out := p.raw(t, "GET /a HTTP/1.1\r\nHost: internal.test\r\nConnection: close\r\n\r\n")
+	if !strings.HasPrefix(out, "HTTP/1.1 400") {
+		t.Errorf("got %q, want 400", firstLine(out))
+	}
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\r\n")
+	return line
+}

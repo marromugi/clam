@@ -36,6 +36,29 @@ func (h Header) validate() error {
 	return nil
 }
 
+// accepted is what a VM's listener answers a header with when it takes the
+// stream, before any of the stream's bytes.
+const accepted = "ok\n"
+
+// WriteAccepted answers a header: the stream is taken.
+func WriteAccepted(w io.Writer) error {
+	_, err := io.WriteString(w, accepted)
+	return err
+}
+
+// ReadAccepted reads the answer to a header. It fails if the listener
+// closed or answered anything else, and the stream may then be retried.
+func ReadAccepted(r io.Reader) error {
+	b := make([]byte, len(accepted))
+	if _, err := io.ReadFull(r, b); err != nil {
+		return fmt.Errorf("no answer to header: %w", err)
+	}
+	if string(b) != accepted {
+		return fmt.Errorf("answer to header %q", b)
+	}
+	return nil
+}
+
 // WriteHeader writes h as one JSON line.
 func WriteHeader(w io.Writer, h Header) error {
 	if err := h.validate(); err != nil {

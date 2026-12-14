@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"clam/guest/clam-init/inittest"
+	"clam/guest/gateway/gatewaytest"
 	"clam/host/backend"
 	"clam/host/backend/contract"
 )
@@ -25,6 +26,10 @@ func image() string {
 
 func TestContract(t *testing.T) {
 	contract.Test(t, New(), image())
+}
+
+func TestGateway(t *testing.T) {
+	gatewaytest.Test(t, New(), image())
 }
 
 func TestClamInit(t *testing.T) {

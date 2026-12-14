@@ -1,0 +1,175 @@
+// Package gateway is the three processes of a sandbox's gateway VM.
+//
+// Front reads what senders send, terminates their TLS, and turns each HTTP
+// request into a Request, refusing any it cannot read one way only. Judge
+// reads only Requests, decides each by the rules, and sends the one it
+// decided, rebuilt from the Request, through Connector. Connector opens TCP
+// to public addresses only and copies bytes; it holds no credential and
+// reads no HTTP.
+package gateway
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// MaxBody bounds a request body the gateway reads.
+const MaxBody = 16 << 20
+
+// Request is a request as Front read it: the only thing Judge decides on, and
+// the only thing it sends.
+type Request struct {
+	Sender string `json:"sender"`
+	Method string `json:"method"`
+	// Scheme is "https" or "http".
+	Scheme string `json:"scheme"`
+	// Host is lower case, with no port.
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	// Path is decoded once and clean: it starts with "/", and has no "..",
+	// ".", empty segment, or backslash.
+	Path     string      `json:"path"`
+	RawQuery string      `json:"rawQuery"`
+	Header   http.Header `json:"header"`
+	Body     []byte      `json:"body"`
+}
+
+// sentHeaders are the request headers a sender's request keeps. The rest,
+// Authorization, Cookie, Host, hop-by-hop and proxy headers among them, are
+// dropped: credentials are Judge's to add.
+var sentHeaders = []string{
+	"Accept", "Accept-Encoding", "Accept-Language", "Cache-Control", "Content-Type",
+	"If-Match", "If-Modified-Since", "If-None-Match", "If-Unmodified-Since",
+	"Range", "User-Agent",
+}
+
+var errRefused = errors.New("refused")
+
+func refuse(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", errRefused, fmt.Sprintf(format, a...))
+}
+
+// ReadRequest turns r, read from sender, into a Request. connect is the
+// "host:port" of the CONNECT tunnel r came through, with scheme "https", or
+// empty for a plain proxy request, which must be absolute-form "http".
+func ReadRequest(sender, connect string, r *http.Request) (Request, error) {
+	req := Request{Sender: sender, Method: r.Method}
+	if r.Method == "" || r.Method != strings.ToUpper(r.Method) || r.Method == http.MethodConnect {
+		return Request{}, refuse("method %q", r.Method)
+	}
+
+	var hostport string
+	if connect != "" {
+		if r.URL.IsAbs() {
+			return Request{}, refuse("absolute URL inside a tunnel")
+		}
+		req.Scheme, hostport = "https", connect
+		if r.Host != "" && !sameHost(r.Host, connect, 443) {
+			return Request{}, refuse("Host %q is not the tunnel's %q", r.Host, connect)
+		}
+	} else {
+		if r.URL.Scheme != "http" || r.URL.Host == "" || r.URL.User != nil {
+			return Request{}, refuse("plain proxy request for %q: want an absolute http URL", r.URL)
+		}
+		req.Scheme, hostport = "http", r.URL.Host
+	}
+	host, port, err := splitHostPort(hostport, map[string]int{"https": 443, "http": 80}[req.Scheme])
+	if err != nil {
+		return Request{}, err
+	}
+	req.Host, req.Port = host, port
+
+	p, err := cleanPath(r.URL)
+	if err != nil {
+		return Request{}, err
+	}
+	req.Path, req.RawQuery = p, r.URL.RawQuery
+
+	req.Header = http.Header{}
+	for _, h := range sentHeaders {
+		if v := r.Header.Values(h); len(v) > 0 {
+			req.Header[h] = append([]string(nil), v...)
+		}
+	}
+
+	if r.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+		if err != nil {
+			return Request{}, refuse("body: %v", err)
+		}
+		if len(body) > MaxBody {
+			return Request{}, refuse("body over %d bytes", MaxBody)
+		}
+		req.Body = body
+	}
+	return req, nil
+}
+
+// HostPort is the Request's host and port as one dial address.
+func (r Request) HostPort() string { return net.JoinHostPort(r.Host, strconv.Itoa(r.Port)) }
+
+// URL is the Request's target.
+func (r Request) URL() *url.URL {
+	u := &url.URL{Scheme: r.Scheme, Host: r.Host, Path: r.Path, RawQuery: r.RawQuery}
+	if r.Port != map[string]int{"https": 443, "http": 80}[r.Scheme] {
+		u.Host = r.HostPort()
+	}
+	return u
+}
+
+func splitHostPort(hostport string, defaultPort int) (string, int, error) {
+	host, portStr, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, portStr = hostport, strconv.Itoa(defaultPort)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return "", 0, refuse("port %q", portStr)
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+	if host == "" || strings.ContainsAny(host, "/\\@%? #") {
+		return "", 0, refuse("host %q", host)
+	}
+	return host, port, nil
+}
+
+func sameHost(hostHeader, connect string, defaultPort int) bool {
+	h1, p1, err1 := splitHostPort(hostHeader, defaultPort)
+	h2, p2, err2 := splitHostPort(connect, defaultPort)
+	return err1 == nil && err2 == nil && h1 == h2 && p1 == p2
+}
+
+// cleanPath decodes the path once and refuses one that a server could read
+// differently: an encoded slash or backslash, a backslash, a dot or empty
+// segment, or anything still encoded after one decode.
+func cleanPath(u *url.URL) (string, error) {
+	raw := u.EscapedPath()
+	lower := strings.ToLower(raw)
+	for _, bad := range []string{"%2f", "%5c", "%25", "\\"} {
+		if strings.Contains(lower, bad) {
+			return "", refuse("path %q has %q", raw, bad)
+		}
+	}
+	p := u.Path
+	if p == "" {
+		p = "/"
+	}
+	if !strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return "", refuse("path %q", raw)
+	}
+	clean := path.Clean(p)
+	if strings.HasSuffix(p, "/") && clean != "/" {
+		clean += "/"
+	}
+	if clean != p {
+		return "", refuse("path %q is not clean", raw)
+	}
+	return p, nil
+}

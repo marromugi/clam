@@ -3,6 +3,7 @@
 package confine
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -73,6 +74,9 @@ func MountOverlays(dirs []string) error {
 		if err := unix.Mount("overlay", dir, "overlay", 0, opts); err != nil {
 			return fmt.Errorf("mount overlay %s: %w", dir, err)
 		}
+	}
+	if _, err := os.Stat(LayerRoot); errors.Is(err, fs.ErrNotExist) && len(dirs) == 0 {
+		return nil // a VM with no overlays, such as the gateway's
 	}
 	if err := unix.Mount("tmpfs", LayerRoot, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=0755"); err != nil {
 		return fmt.Errorf("hide layers: %w", err)
