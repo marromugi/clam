@@ -263,6 +263,9 @@ func TestClaude(t *testing.T, b backend.Backend, image string) {
 		t.Fatal(err)
 	}
 	defer s.Stop()
+	if err := s.GiveClaudeKey(ctx, key+"-2"); err != nil {
+		t.Errorf("a new key: %v", err)
+	}
 	var out bytes.Buffer
 	if code, err := s.Wait(ctx, &out); code != 1 || err != nil {
 		t.Errorf("exit code %d, %v, want 1", code, err)

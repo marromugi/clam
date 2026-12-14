@@ -1,6 +1,7 @@
 package clamd
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -21,6 +22,14 @@ type Claude struct {
 	// Key is an API key of the Claude Console. The gateway adds it to requests
 	// to the Messages API; the agent VM never has it.
 	Key string
+	// FromHelper tells that Key is what an apiKeyHelper printed, which may be
+	// a token: it is sent as Claude Code sends one.
+	FromHelper bool
+}
+
+// GiveClaudeKey replaces the key Claude was started with.
+func (s *Sandbox) GiveClaudeKey(ctx context.Context, key string) error {
+	return GiveSecret(ctx, s.Gateway, policy.Secret{Credential: claudeCredential, Value: key})
 }
 
 // claudeCredential names Key among the sandbox's credentials.
@@ -52,8 +61,11 @@ func (c Claude) Apply(spec *SandboxSpec) error {
 	if err := secret.Validate(); err != nil {
 		return err
 	}
-	spec.Credentials = append(slices.Clip(spec.Credentials),
-		policy.Credential{Name: claudeCredential, Host: "api.anthropic.com", Kind: policy.Header, Header: "x-api-key"})
+	credential := policy.Credential{Name: claudeCredential, Host: "api.anthropic.com", Kind: policy.Header, Header: "x-api-key"}
+	if c.FromHelper {
+		credential.Kind = policy.HeaderAndBearer
+	}
+	spec.Credentials = append(slices.Clip(spec.Credentials), credential)
 	spec.Secrets = append(slices.Clip(spec.Secrets), secret)
 	// First, so that no rule of the caller's lets a request past the check.
 	rule := func(method, path string) policy.Rule {

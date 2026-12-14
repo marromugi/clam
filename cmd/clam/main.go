@@ -4,8 +4,8 @@
 //
 //	clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
 //	clam run -dir folder [-config clam.json] [-out folder] -- command...
-//	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
-//	clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
+//	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
+//	clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
 //	clam key set|delete anthropic
 //	clam key set|delete github owner/name
 //
@@ -20,7 +20,9 @@
 // given with -config adds to what the sandbox may reach.
 //
 // clam claude takes its keys from the environment, else from the macOS
-// keychain, else asks for them. clam key puts one in the keychain, or takes it
+// keychain, else asks for them. The API key is also what -key-helper, or Claude
+// Code's apiKeyHelper setting, prints: the one before all others, the other
+// after the environment. clam key puts one in the keychain, or takes it
 // out.
 //
 // Ctrl-C ends the command; what it left is still copied out. agent-init and
@@ -59,8 +61,8 @@ const (
 const usage = `usage:
   clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
   clam run -dir folder [-config clam.json] [-out folder] -- command...
-  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
-  clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
+  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
+  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
   clam key set|delete anthropic
   clam key set|delete github owner/name`
 
@@ -92,6 +94,7 @@ type options struct {
 	outSet  bool        // out was asked for
 	command []string
 	claude  *clamd.Claude // in place of command; nil for `clam run`
+	helper  string        // -key-helper
 }
 
 // parse reads the arguments of `clam run`, or of `clam claude`.
@@ -106,6 +109,7 @@ func parse(verb string, args []string) (options, error) {
 		o.claude = &claude
 		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
 		flags.BoolVar(&claude.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
+		flags.StringVar(&o.helper, "key-helper", "", "shell command, run here, that prints the API key (default Claude Code's apiKeyHelper setting)")
 		flags.StringVar(&claude.Model, "model", "", "model for Claude Code to use (default its own)")
 	} else {
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
@@ -180,12 +184,28 @@ func run(verb string, args []string) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
+	inTerminal := o.claude != nil && !o.claude.Print
+	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
+		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
+	}
+
 	var spec clamd.SandboxSpec
+	var keys *helper // nil when the key is one that stays
 	var stdout interface {
 		io.Writer
 		Flush() error
 	}
 	if o.claude != nil {
+		if keys, err = claudeHelper(o.helper, settingsFiles(os.Getenv), os.Getenv); err != nil {
+			return failed, err
+		}
+		if keys != nil {
+			fmt.Fprintln(os.Stderr, "clam: running apiKeyHelper for the API key")
+			if o.claude.Key, err = keys.first(); err != nil {
+				return failed, err
+			}
+			o.claude.FromHelper = true
+		}
 		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout}
 	} else {
@@ -198,10 +218,7 @@ func run(verb string, args []string) (code int, err error) {
 	}
 	spec.Workspace = o.dir
 	var shown chan net.Conn // the sandbox's terminal, when it has one
-	if o.claude != nil && !o.claude.Print {
-		if !terminal.Is(os.Stdin) || !terminal.Is(os.Stdout) {
-			return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
-		}
+	if inTerminal {
 		shown = make(chan net.Conn, 1)
 		spec.Terminal = func(c net.Conn) { shown <- c }
 		spec.Env = append(spec.Env, terminalEnv(os.Getenv)...)
@@ -233,6 +250,11 @@ func run(verb string, args []string) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
+	if keys != nil {
+		refreshing, end := context.WithCancel(ctx)
+		defer end()
+		go keys.refresh(refreshing, s.GiveClaudeKey)
+	}
 	if shown != nil {
 		err = show(ctx, s, shown)
 		if errors.Is(err, terminal.ErrLeft) {

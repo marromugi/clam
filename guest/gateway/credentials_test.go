@@ -38,6 +38,8 @@ func TestCredentialKinds(t *testing.T) {
 		{policy.Credential{Kind: policy.Bearer}, "Authorization", "Bearer s3cret"},
 		{policy.Credential{Kind: policy.Basic, User: "x-access-token"}, "Authorization", "Basic eC1hY2Nlc3MtdG9rZW46czNjcmV0"},
 		{policy.Credential{Kind: policy.Header, Header: "X-Api-Key"}, "X-Api-Key", "s3cret"},
+		{policy.Credential{Kind: policy.HeaderAndBearer, Header: "X-Api-Key"}, "X-Api-Key", "s3cret"},
+		{policy.Credential{Kind: policy.HeaderAndBearer, Header: "X-Api-Key"}, "Authorization", "Bearer s3cret"},
 	} {
 		c.credential.Name, c.credential.Host = "token", "docs.test"
 		p := start(t, []policy.Rule{authRule("token", "docs.test", "/")}, c.credential)

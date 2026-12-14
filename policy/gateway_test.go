@@ -30,6 +30,8 @@ func TestGatewayValidate(t *testing.T) {
 		"credential of no kind":      func(g *Gateway) { g.Credentials[0].Kind = "" },
 		"basic with no user":         func(g *Gateway) { g.Credentials[0].Kind = Basic },
 		"header with no name":        func(g *Gateway) { g.Credentials[0].Kind = Header },
+		"both with no name":          func(g *Gateway) { g.Credentials[0].Kind = HeaderAndBearer },
+		"bearer with a name":         func(g *Gateway) { g.Credentials[0].Header = "X-Api-Key" },
 		"header name with a newline": func(g *Gateway) { g.Credentials[0].Kind, g.Credentials[0].Header = Header, "X\r\nY" },
 		"push prefix with GET": func(g *Gateway) {
 			g.Rules[0].PushPrefix, g.Rules[0].PathPrefix = "refs/heads/clam/", "/a.git/git-receive-pack"

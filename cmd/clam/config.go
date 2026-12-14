@@ -105,7 +105,7 @@ func readConfig(r io.Reader, image string, repo *clamd.Repo, getenv func(string)
 }
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
-// empty, with what Claude Code needs.
+// empty, with what Claude Code needs. Its key is c's, else one of ks.
 func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, ks keys) (clamd.SandboxSpec, error) {
 	var spec clamd.SandboxSpec
 	var err error
@@ -117,8 +117,10 @@ func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, ks keys) (clamd.S
 	if err != nil {
 		return spec, err
 	}
-	if c.Key, err = ks.get(anthropicKey, true); err != nil {
-		return spec, err
+	if c.Key == "" {
+		if c.Key, err = ks.get(anthropicKey, true); err != nil {
+			return spec, err
+		}
 	}
 	if err := c.Apply(&spec); err != nil {
 		return spec, err

@@ -33,7 +33,7 @@ type Credential struct {
 	Kind Kind   `json:"kind"`
 	// User is the user name of a Basic credential.
 	User string `json:"user,omitempty"`
-	// Header is the header that holds a Header credential.
+	// Header is the header that holds a Header or HeaderAndBearer credential.
 	Header string `json:"header,omitempty"`
 }
 
@@ -44,7 +44,12 @@ const (
 	Bearer Kind = "bearer" // Authorization: Bearer <value>
 	Basic  Kind = "basic"  // Authorization: Basic <User:value>, as git wants
 	Header Kind = "header" // <Header>: <value>
+	// HeaderAndBearer is both, as Claude Code sends what an apiKeyHelper prints.
+	HeaderAndBearer Kind = "header-and-bearer"
 )
+
+// named tells whether k needs the header's name.
+func (k Kind) named() bool { return k == Header || k == HeaderAndBearer }
 
 func (c Credential) validate() error {
 	switch {
@@ -52,12 +57,12 @@ func (c Credential) validate() error {
 		return errors.New("no name")
 	case c.Host == "" || c.Host != strings.ToLower(c.Host):
 		return fmt.Errorf("host %q must be lower case and set", c.Host)
-	case c.Kind != Bearer && c.Kind != Basic && c.Kind != Header:
+	case c.Kind != Bearer && c.Kind != Basic && !c.Kind.named():
 		return fmt.Errorf("kind %q", c.Kind)
 	case (c.Kind == Basic) != (c.User != "") || strings.Contains(c.User, ":"):
 		return fmt.Errorf("user %q: want one, with no colon, for basic only", c.User)
-	case (c.Kind == Header) != (c.Header != "") || c.Header != "" && !headerName.MatchString(c.Header):
-		return fmt.Errorf("header %q: want a header's name, for header only", c.Header)
+	case c.Kind.named() != (c.Header != "") || c.Header != "" && !headerName.MatchString(c.Header):
+		return fmt.Errorf("header %q: want a header's name, for header and header-and-bearer only", c.Header)
 	}
 	return nil
 }

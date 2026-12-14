@@ -64,6 +64,9 @@ func (j *Judge) authorize(out *http.Request, req Request, name string) error {
 		out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.User+":"+value)))
 	case policy.Header:
 		out.Header.Set(c.Header, value)
+	case policy.HeaderAndBearer:
+		out.Header.Set(c.Header, value)
+		out.Header.Set("Authorization", "Bearer "+value)
 	default:
 		return fmt.Errorf("credential %q: kind %q", name, c.Kind)
 	}
