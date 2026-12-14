@@ -7,17 +7,17 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | Path | What |
 | --- | --- |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
-| `policy` | the specs the host writes: the agent VM's, which agent-init applies, and the gateway VM's, with its rules; and the grants it sends the gateway while a sandbox runs |
+| `policy` | the specs the host writes: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials; and the grants and secrets it sends the gateway while a sandbox runs |
 | `protocol` | what the relay and clamd say over a VM's channel: one header naming the sender, then the stream |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, a root of their own, PID and network namespaces, dropping privileges, a syscall filter, a socket only one uid may open |
 | `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace |
 | `guest/agent/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent reaches it at `127.0.0.1:3128` in its own network namespace |
-| `guest/gateway` | the gateway's four processes. The channel hands each stream from the host to the front, or, with a grant, to the judge; the front terminates each sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge decides it by the rules and grants and sends a request rebuilt from what the front read; the connector opens TCP to public addresses only |
+| `guest/gateway` | the gateway's four processes. The channel hands each stream from the host to the front, or, with a grant or a secret, to the judge; the front terminates each sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge decides it by the rules and grants and sends a request rebuilt from what the front read, with the rule's credential; the connector opens TCP to public addresses only |
 | `guest/gateway/init` | PID 1 of the gateway VM: starts the channel, front, judge and connector, each as its own uid with no privileges; only the connector has a network |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
-| `host/clamd` | the host side: keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; makes each sandbox's CA |
+| `host/clamd` | the host side: keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; gives the gateway its secrets; makes each sandbox's CA |
 
 ## What the gateway lets out
 
@@ -26,6 +26,13 @@ A request goes out when one of these allows it, for its sender alone:
 - **A rule** in the gateway's spec: a scheme, host, methods and a path prefix.
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
+
+The first rule that matches a request decides how it is sent. A rule can name a credential, which the gateway adds and the sender never sees:
+
+- Each credential is for one host, over https. Requests under a grant carry none.
+- Its value is never in the spec or on a disk: the host sends it while the gateway runs, and can replace it. Until it comes, the rule's requests are refused.
+- The sender does not get the response's `Set-Cookie`.
+- The host must not be one that sends request headers back in its responses: the gateway does not look for the value in them.
 
 ## Tests
 

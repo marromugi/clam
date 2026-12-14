@@ -1,20 +1,13 @@
 package gateway
 
 import (
-	"bufio"
 	"encoding/json"
-	"fmt"
-	"io"
-	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 
 	"clam/policy"
-	"clam/protocol"
 )
 
 // grants is what senders may GET beyond the rules.
@@ -84,12 +77,12 @@ func (g *grants) addHost(sender, raw string) error {
 }
 
 // allow returns the request to send for req if a grant covers it, and whether
-// it is a granted URL's. Every header of that one is the gateway's: one of the
+// it is a granted URL's; req itself otherwise. Every header of that one is the gateway's: one of the
 // sender's could carry data to whoever planted the link.
 func (g *grants) allow(req Request) (out Request, byURL, ok bool) {
 	if (req.Method != http.MethodGet && req.Method != http.MethodHead) ||
 		len(req.Body) > 0 || req.Port != defaultPorts[req.Scheme] {
-		return Request{}, false, false
+		return req, false, false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -100,7 +93,7 @@ func (g *grants) allow(req Request) (out Request, byURL, ok bool) {
 		req.Header = http.Header{"Accept": {"*/*"}, "User-Agent": {"clam"}}
 		return req, true, true
 	}
-	return Request{}, false, false
+	return req, false, false
 }
 
 // addRedirect grants req's sender where resp, the answer to a granted URL,
@@ -124,62 +117,23 @@ func (g *grants) addRedirect(req Request, resp *http.Response) error {
 	return g.addURL(req.Sender, to.String())
 }
 
-// maxGrantLine bounds one Grant as the host writes it.
-const maxGrantLine = 1 << 20
-
-// ServeGrants takes Grants from the host on l until l is closed. Each
-// connection opens with a protocol.Header and carries one Grant as a JSON
-// line, answered by a GrantReply.
-func (j *Judge) ServeGrants(l net.Listener) error {
-	for {
-		conn, err := l.Accept()
-		if err != nil {
-			return err
-		}
-		go func() {
-			defer conn.Close()
-			conn.SetDeadline(time.Now().Add(10 * time.Second))
-			if err := j.takeGrant(conn); err != nil {
-				log.Printf("judge: grant: %v", err)
-			}
-		}()
+// take adds add and reports what of it was refused.
+func (g *grants) take(add policy.Grant) policy.ControlReply {
+	if add.Sender == "" {
+		return policy.ControlReply{Error: "grant with no sender"}
 	}
-}
-
-func (j *Judge) takeGrant(conn net.Conn) error {
-	h, err := protocol.ReadHeader(conn)
-	if err != nil {
-		return err
-	}
-	if !h.Grants {
-		return fmt.Errorf("a stream of %q where a grant was due", h.Sender)
-	}
-	if err := protocol.WriteAccepted(conn); err != nil {
-		return err
-	}
-	line, err := bufio.NewReader(io.LimitReader(conn, maxGrantLine)).ReadBytes('\n')
-	if err != nil {
-		return err
-	}
-	var g policy.Grant
-	if err := json.Unmarshal(line, &g); err != nil {
-		return err
-	}
-	if g.Sender == "" {
-		return fmt.Errorf("no sender")
-	}
-	reply := policy.GrantReply{Refused: map[string]string{}}
-	for _, u := range g.URLs {
-		if err := j.granted.addURL(g.Sender, u); err != nil {
-			reply.Refused[u] = err.Error()
+	refused := map[string]string{}
+	for _, u := range add.URLs {
+		if err := g.addURL(add.Sender, u); err != nil {
+			refused[u] = err.Error()
 		}
 	}
-	for _, h := range g.Hosts {
-		if err := j.granted.addHost(g.Sender, h); err != nil {
-			reply.Refused[h] = err.Error()
+	for _, h := range add.Hosts {
+		if err := g.addHost(add.Sender, h); err != nil {
+			refused[h] = err.Error()
 		}
 	}
-	return json.NewEncoder(conn).Encode(reply)
+	return policy.ControlReply{Refused: refused}
 }
 
 // linksAt returns the strings at path in the JSON document doc. path names a

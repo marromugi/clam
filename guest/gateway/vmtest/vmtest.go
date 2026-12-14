@@ -6,9 +6,11 @@ package vmtest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -28,10 +30,20 @@ type check struct {
 }
 
 var rules = []policy.Rule{
-	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/"},
+	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/no-value", Credential: "no-value"},
+	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/", Credential: "token"},
 	// The judge lets this through; the connector refuses the address.
 	{Sender: "agent", Scheme: "http", Host: "192.168.65.1", Methods: []string{"GET"}, PathPrefix: "/"},
 }
+
+// Only token's value is sent to the gateway: a made-up one, which example.com
+// ignores.
+var credentials = []policy.Credential{
+	{Name: "token", Host: "example.com", Kind: policy.Bearer},
+	{Name: "no-value", Host: "example.com", Kind: policy.Bearer},
+}
+
+const token = "clam-test-made-up-token"
 
 // Test runs the sandbox on b, with image as both VMs' root. It needs the
 // internet and is skipped without it. image must have /bin/sh and the
@@ -57,6 +69,8 @@ func Test(t *testing.T, b backend.Backend, image string) {
 		Judge:     policy.Identity{UID: 802, GID: 802},
 		Connector: policy.Identity{UID: 803, GID: 803},
 		Rules:     rules,
+
+		Credentials: credentials,
 	})
 	writeFile(t, filepath.Join(gwDir, "ca.pem"), certPEM)
 	writeFile(t, filepath.Join(gwDir, "ca-key.pem"), keyPEM)
@@ -72,6 +86,10 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	})
 	if err != nil || len(refused) > 0 {
 		t.Fatalf("grant: refused %v, %v", refused, err)
+	}
+
+	if err := clamd.GiveSecret(ctx, gw, policy.Secret{Credential: "token", Value: token}); err != nil {
+		t.Fatal(err)
 	}
 
 	agentDir := filepath.Join(dir, "agent")
@@ -108,7 +126,19 @@ func Test(t *testing.T, b backend.Backend, image string) {
 			t.Errorf("FAIL %s: %s", c.Name, c.Detail)
 		}
 	}
-	if len(checks) < 18 {
+	for _, folder := range []string{"/clam", "/run", "/var"} {
+		out := filepath.Join(dir, "gw-disk", folder)
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.CopyOut(ctx, folder, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files := holding(t, filepath.Join(dir, "gw-disk"), token); len(files) > 0 {
+		t.Errorf("the token is on the gateway VM's disk: %q", files)
+	}
+	if len(checks) < 19 {
 		t.Errorf("only %d checks ran", len(checks))
 	}
 	if t.Failed() {
@@ -117,6 +147,26 @@ func Test(t *testing.T, b backend.Backend, image string) {
 			t.Logf("gateway.log:\n%s", b)
 		}
 	}
+}
+
+// holding returns the files below dir that hold want.
+func holding(t *testing.T, dir, want string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if bytes.Contains(b, []byte(want)) {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // start starts a VM whose init waits for /clam-ready, copied after src is

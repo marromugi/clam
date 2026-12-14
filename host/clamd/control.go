@@ -19,28 +19,47 @@ import (
 // refused, why. The rest are in effect once Allow returns, so a prompt's links
 // are granted before the agent is given the prompt.
 func Allow(ctx context.Context, gw backend.VM, g policy.Grant) (refused map[string]string, err error) {
-	line, err := json.Marshal(g)
+	reply, err := control(ctx, gw, policy.Control{Grant: &g})
+	return reply.Refused, err
+}
+
+// GiveSecret hands the sandbox's gateway the value of one of its credentials,
+// in place of any it had.
+func GiveSecret(ctx context.Context, gw backend.VM, s policy.Secret) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	_, err := control(ctx, gw, policy.Control{Secret: &s})
+	return err
+}
+
+// control sends c and returns the gateway's answer once c is in effect.
+func control(ctx context.Context, gw backend.VM, c policy.Control) (policy.ControlReply, error) {
+	var reply policy.ControlReply
+	line, err := json.Marshal(c)
 	if err != nil {
-		return nil, err
+		return reply, err
 	}
-	c, err := openStream(ctx, gw, protocol.Header{Grants: true})
+	conn, err := openStream(ctx, gw, protocol.Header{Control: true})
 	if err != nil {
-		return nil, err
+		return reply, err
 	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err := c.Write(append(line, '\n')); err != nil {
-		return nil, fmt.Errorf("grant: %w", err)
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return reply, fmt.Errorf("control: %w", err)
 	}
-	answer, err := bufio.NewReader(c).ReadBytes('\n')
+	answer, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
-		return nil, fmt.Errorf("grant: no answer: %w", err)
+		return reply, fmt.Errorf("control: no answer: %w", err)
 	}
-	var reply policy.GrantReply
 	if err := json.Unmarshal(answer, &reply); err != nil {
-		return nil, fmt.Errorf("grant: %w", err)
+		return reply, fmt.Errorf("control: %w", err)
 	}
-	return reply.Refused, nil
+	if reply.Error != "" {
+		return reply, fmt.Errorf("gateway: %s", reply.Error)
+	}
+	return reply, nil
 }
 
 // promptLink stops at whitespace, at what usually closes a link in text, and

@@ -49,7 +49,8 @@ type Request struct {
 // Authorization, Cookie, Host, hop-by-hop and proxy headers among them, are
 // dropped: credentials are Judge's to add.
 var sentHeaders = []string{
-	"Accept", "Accept-Encoding", "Accept-Language", "Cache-Control", "Content-Type",
+	"Accept", "Accept-Encoding", "Accept-Language", "Cache-Control", "Content-Encoding", "Content-Type",
+	"Git-Protocol",
 	"If-Match", "If-Modified-Since", "If-None-Match", "If-Unmodified-Since",
 	"Range", "User-Agent",
 }

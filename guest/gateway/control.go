@@ -1,0 +1,72 @@
+package gateway
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"time"
+
+	"clam/policy"
+	"clam/protocol"
+)
+
+// maxControlLine bounds one Control as the host writes it.
+const maxControlLine = 1 << 20
+
+// ServeControl takes Controls from the host on l until l is closed. Each
+// connection opens with a protocol.Header and carries one Control as a JSON
+// line, answered by a ControlReply.
+func (j *Judge) ServeControl(l net.Listener) error {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(10 * time.Second))
+			if err := j.takeControl(conn); err != nil {
+				log.Printf("judge: control: %v", err)
+			}
+		}()
+	}
+}
+
+func (j *Judge) takeControl(conn net.Conn) error {
+	h, err := protocol.ReadHeader(conn)
+	if err != nil {
+		return err
+	}
+	if !h.Control {
+		return fmt.Errorf("a stream of %q where a control was due", h.Sender)
+	}
+	if err := protocol.WriteAccepted(conn); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(io.LimitReader(conn, maxControlLine)).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(conn).Encode(j.control(line))
+}
+
+func (j *Judge) control(line []byte) policy.ControlReply {
+	var c policy.Control
+	if err := json.Unmarshal(line, &c); err != nil {
+		// The error could quote a secret.
+		return policy.ControlReply{Error: "not a control"}
+	}
+	switch {
+	case c.Grant != nil && c.Secret == nil:
+		return j.granted.take(*c.Grant)
+	case c.Secret != nil && c.Grant == nil:
+		if err := j.takeSecret(*c.Secret); err != nil {
+			return policy.ControlReply{Error: err.Error()}
+		}
+		return policy.ControlReply{}
+	}
+	return policy.ControlReply{Error: "want one of grant and secret"}
+}

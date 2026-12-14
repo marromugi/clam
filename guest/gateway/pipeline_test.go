@@ -48,6 +48,7 @@ func (s *seen) list() []string {
 
 type pipeline struct {
 	seen   *seen
+	caPEM  []byte
 	caPool *x509.CertPool
 	socket string // the gateway's channel: a stream opens with a header
 }
@@ -62,7 +63,14 @@ const searchAnswer = `{"query": {"original": %q}, "web": {"results": [
 // gateway-init does, in front of an upstream that answers for example.com,
 // docs.test, www.docs.test and evil.test, and at /to?l=URL redirects to URL, at a loopback address. internal.test resolves to a
 // private address.
-func start(t *testing.T, rules []policy.Rule) *pipeline {
+func start(t *testing.T, rules []policy.Rule, credentials ...policy.Credential) *pipeline {
+	t.Helper()
+	return startBefore(t, nil, rules, credentials...)
+}
+
+// startBefore is start with upstream, when set, answering in place of start's
+// own.
+func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, credentials ...policy.Credential) *pipeline {
 	t.Helper()
 	// A unix socket path must be short: t.TempDir's can be too long.
 	dir, err := os.MkdirTemp("/tmp", "gw")
@@ -72,6 +80,10 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	s := &seen{}
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if upstream != nil {
+			upstream.ServeHTTP(w, r)
+			return
+		}
 		s.add(r)
 		if r.URL.Path == "/to" {
 			w.Header().Set("Location", r.URL.Query().Get("l"))
@@ -82,6 +94,7 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 			fmt.Fprintf(w, searchAnswer, r.URL.Query().Get("q"))
 			return
 		}
+		w.Header().Set("Set-Cookie", "session=1")
 		fmt.Fprint(w, "upstream says hi")
 	}))
 	t.Cleanup(up.Close)
@@ -117,13 +130,14 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 	upPool := x509.NewCertPool()
 	upPool.AddCert(up.Certificate())
 	judge := &gateway.Judge{
-		Rules: rules,
-		Dial:  gateway.DialVia(filepath.Join(dir, "connector.sock")),
+		Rules:       rules,
+		Credentials: credentials,
+		Dial:        gateway.DialVia(filepath.Join(dir, "connector.sock")),
 		// The upstream's certificate names example.com only.
 		TLS: &tls.Config{RootCAs: upPool, ServerName: "example.com"},
 	}
 	go judge.Serve(listen("judge.sock"))
-	go judge.ServeGrants(listen("grants.sock"))
+	go judge.ServeControl(listen("control.sock"))
 
 	certPEM, keyPEM, err := clamd.NewCA()
 	if err != nil {
@@ -140,12 +154,12 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 		t.Fatal(err)
 	}
 	go front.Serve(listen("front.sock"))
-	channel := &gateway.Channel{Front: dial("front.sock"), Grants: dial("grants.sock")}
+	channel := &gateway.Channel{Front: dial("front.sock"), Control: dial("control.sock")}
 	go channel.Serve(listen("channel.sock"))
 
 	caPool := x509.NewCertPool()
 	caPool.AppendCertsFromPEM(certPEM)
-	return &pipeline{seen: s, caPool: caPool, socket: filepath.Join(dir, "channel.sock")}
+	return &pipeline{seen: s, caPEM: certPEM, caPool: caPool, socket: filepath.Join(dir, "channel.sock")}
 }
 
 // dial opens a stream to the gateway as sender, as clamd does.

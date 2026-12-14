@@ -7,19 +7,19 @@ import (
 	"clam/policy"
 )
 
-// Matching returns the rules that let req through.
-func Matching(rules []policy.Rule, req Request) []policy.Rule {
-	var match []policy.Rule
+// Match returns the first rule that lets req through.
+func Match(rules []policy.Rule, req Request) (policy.Rule, bool) {
 	for _, r := range rules {
 		if r.Sender == req.Sender &&
 			r.Scheme == req.Scheme &&
 			r.Host == req.Host &&
+			req.Port == defaultPorts[req.Scheme] &&
 			slices.Contains(r.Methods, req.Method) &&
 			underPrefix(req.Path, r.PathPrefix) {
-			match = append(match, r)
+			return r, true
 		}
 	}
-	return match
+	return policy.Rule{}, false
 }
 
 func underPrefix(path, prefix string) bool {

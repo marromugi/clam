@@ -23,13 +23,13 @@ func TestHeaderRoundTrip(t *testing.T) {
 
 func TestReadHeaderRefuses(t *testing.T) {
 	cases := map[string]string{
-		"too long":          `{"sender":"` + strings.Repeat("a", MaxHeader) + `"}` + "\n",
-		"unknown field":     `{"sender":"agent","as":"mcp"}` + "\n",
-		"bad sender":        `{"sender":"Agent/../x"}` + "\n",
-		"empty sender":      `{}` + "\n",
-		"grant as a sender": `{"sender":"agent","grants":true}` + "\n",
-		"not json":          "agent\n",
-		"no newline":        `{"sender":"agent"}`,
+		"too long":            `{"sender":"` + strings.Repeat("a", MaxHeader) + `"}` + "\n",
+		"unknown field":       `{"sender":"agent","as":"mcp"}` + "\n",
+		"bad sender":          `{"sender":"Agent/../x"}` + "\n",
+		"empty sender":        `{}` + "\n",
+		"control as a sender": `{"sender":"agent","control":true}` + "\n",
+		"not json":            "agent\n",
+		"no newline":          `{"sender":"agent"}`,
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {

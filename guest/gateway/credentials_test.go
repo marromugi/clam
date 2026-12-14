@@ -1,0 +1,289 @@
+package gateway_test
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/cgi"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"clam/host/clamd"
+	"clam/policy"
+	"clam/protocol"
+)
+
+func (p *pipeline) give(t *testing.T, name, value string) {
+	t.Helper()
+	if err := clamd.GiveSecret(t.Context(), vm{p: p}, policy.Secret{Credential: name, Value: value}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func authRule(credential, host, prefix string) policy.Rule {
+	return policy.Rule{Sender: "agent", Scheme: "https", Host: host, Methods: []string{"GET"}, PathPrefix: prefix, Credential: credential}
+}
+
+func TestCredentialKinds(t *testing.T) {
+	for _, c := range []struct {
+		credential   policy.Credential
+		header, want string
+	}{
+		{policy.Credential{Kind: policy.Bearer}, "Authorization", "Bearer s3cret"},
+		{policy.Credential{Kind: policy.Basic, User: "x-access-token"}, "Authorization", "Basic eC1hY2Nlc3MtdG9rZW46czNjcmV0"},
+		{policy.Credential{Kind: policy.Header, Header: "X-Api-Key"}, "X-Api-Key", "s3cret"},
+	} {
+		c.credential.Name, c.credential.Host = "token", "docs.test"
+		p := start(t, []policy.Rule{authRule("token", "docs.test", "/")}, c.credential)
+		p.give(t, "token", "s3cret")
+		p.want(t, "agent", map[string]int{"GET https://docs.test/a": 200})
+		if got := p.seen.last.Values(c.header); len(got) != 1 || got[0] != c.want {
+			t.Errorf("%s: upstream saw %q, want %q", c.credential.Kind, got, c.want)
+		}
+	}
+}
+
+var docsToken = policy.Credential{Name: "token", Host: "docs.test", Kind: policy.Bearer}
+
+// The credential goes with the rule that names it and with nothing else.
+func TestCredentialOnlyWithItsRule(t *testing.T) {
+	p := start(t, []policy.Rule{
+		authRule("token", "docs.test", "/private"),
+		authRule("", "docs.test", "/"),
+		authRule("", "evil.test", "/"),
+	}, docsToken)
+	p.give(t, "token", "s3cret")
+	p.allow(t, policy.Grant{Sender: "mcp", URLs: []string{"https://docs.test/private"}, Hosts: []string{"www.docs.test"}})
+	for _, c := range []struct {
+		sender, url string
+		with        bool
+	}{
+		{"agent", "https://docs.test/private/a", true},
+		{"agent", "https://docs.test/public", false},
+		{"agent", "https://evil.test/private", false},
+		{"mcp", "https://docs.test/private", false},
+		{"mcp", "https://www.docs.test/private", false},
+	} {
+		p.want(t, c.sender, map[string]int{"GET " + c.url: 200})
+		if got := p.seen.last.Get("Authorization"); (got == "Bearer s3cret") != c.with || !c.with && got != "" {
+			t.Errorf("%s %s: upstream saw Authorization %q", c.sender, c.url, got)
+		}
+	}
+}
+
+func TestCredentialWithoutValueNotSent(t *testing.T) {
+	p := start(t, []policy.Rule{authRule("token", "docs.test", "/")}, docsToken)
+	p.want(t, "agent", map[string]int{"GET https://docs.test/a": 502})
+	if got := p.seen.list(); len(got) != 0 {
+		t.Errorf("upstream saw %q", got)
+	}
+	p.give(t, "token", "first")
+	p.give(t, "token", "second")
+	p.want(t, "agent", map[string]int{"GET https://docs.test/a": 200})
+	if got := p.seen.last.Get("Authorization"); got != "Bearer second" {
+		t.Errorf("upstream saw %q, want the later value", got)
+	}
+}
+
+// A spec that names a credential for another host does not validate; the
+// judge does not count on that.
+func TestJudgeKeepsCredentialToItsHost(t *testing.T) {
+	p := start(t, []policy.Rule{authRule("token", "evil.test", "/")}, docsToken)
+	p.give(t, "token", "s3cret")
+	p.want(t, "agent", map[string]int{"GET https://evil.test/": 502})
+	if got := p.seen.list(); len(got) != 0 {
+		t.Errorf("upstream saw %q", got)
+	}
+}
+
+func TestCredentialSessionKept(t *testing.T) {
+	p := start(t, []policy.Rule{authRule("token", "docs.test", "/"), authRule("", "example.com", "/")}, docsToken)
+	p.give(t, "token", "s3cret")
+	for u, want := range map[string]string{"https://docs.test/a": "", "https://example.com/a": "session=1"} {
+		resp, err := p.client("agent").Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Set-Cookie"); got != want {
+			t.Errorf("%s: Set-Cookie %q, want %q", u, got, want)
+		}
+	}
+}
+
+func TestGiveSecretRefuses(t *testing.T) {
+	p := start(t, nil, docsToken)
+	for _, s := range []policy.Secret{
+		{Credential: "other", Value: "s3cret"},
+		{Credential: "token", Value: ""},
+		{Credential: "token", Value: "s3cret\r\nX-Other: 1"},
+	} {
+		err := clamd.GiveSecret(t.Context(), vm{p: p}, s)
+		if err == nil {
+			t.Errorf("%v: accepted", s)
+		} else if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("the error holds the secret: %v", err)
+		}
+	}
+	if s := fmt.Sprintf("%v %+v %#v", policy.Secret{Value: "s3cret"}, policy.Secret{Value: "s3cret"}, policy.Secret{Value: "s3cret"}); strings.Contains(s, "s3cret") {
+		t.Errorf("printed secret: %s", s)
+	}
+}
+
+// TestGit has the real git clone and push through the gateway, the token
+// never in git's hands.
+func TestGit(t *testing.T) {
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
+	if _, serr := os.Stat(backend); err != nil || serr != nil {
+		t.Skip("no git-http-backend")
+	}
+	root, work := t.TempDir(), t.TempDir()
+	caFile := filepath.Join(work, "ca.pem")
+	git := func(dir string, args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+			"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com"}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	must := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := git(dir, args...)
+		if err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	for _, repo := range []string{"mine", "other"} {
+		must(root, "init", "-q", "--bare", "-b", "main", "me/"+repo+".git")
+		must(filepath.Join(root, "me", repo+".git"), "config", "http.receivepack", "true")
+	}
+
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, _ := r.BasicAuth(); user != "x-access-token" || pass != "s3cret" {
+			w.Header().Set("WWW-Authenticate", "Basic")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"}}).ServeHTTP(w, r)
+	})
+	rule := authRule("git", "example.com", "/me/mine.git")
+	rule.Methods = []string{"GET", "POST"}
+	p := startBefore(t, upstream, []policy.Rule{rule},
+		policy.Credential{Name: "git", Host: "example.com", Kind: policy.Basic, User: "x-access-token"})
+	p.give(t, "git", "s3cret")
+
+	// The relay's place: a TCP proxy address for git.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			s, err := p.dial(t.Context(), "agent")
+			if err != nil {
+				c.Close()
+				return
+			}
+			go protocol.Pipe(c, s)
+		}
+	}()
+	if err := os.WriteFile(caFile, p.caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must(work, "config", "--global", "http.proxy", "http://"+l.Addr().String())
+	must(work, "config", "--global", "http.sslCAInfo", caFile)
+
+	must(work, "clone", "-q", "https://example.com/me/mine.git", "mine")
+	repo := filepath.Join(work, "mine")
+	// Larger than http.postBuffer, so git sends it in chunks.
+	big := make([]byte, 3<<20)
+	rand.Read(big)
+	if err := os.WriteFile(filepath.Join(repo, "big"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must(repo, "add", "big")
+	must(repo, "commit", "-q", "-m", "big")
+	must(repo, "push", "-q", "origin", "HEAD:main")
+	must(work, "clone", "-q", "https://example.com/me/mine.git", "again")
+	if got, _ := os.ReadFile(filepath.Join(work, "again", "big")); string(got) != string(big) {
+		t.Error("what was pushed did not come back")
+	}
+	if out, err := git(work, "clone", "-q", "https://example.com/me/other.git"); err == nil || !strings.Contains(out, "403") {
+		t.Errorf("clone of a repository outside the rule: %v %s", err, out)
+	}
+	out, _ := exec.Command("grep", "-rlE", "s3cret|x-access-token", work).Output()
+	if len(out) > 0 {
+		t.Errorf("the token reached %s", out)
+	}
+}
+
+// The gateway does not count on the host having checked a Control.
+func TestControlRefuses(t *testing.T) {
+	p := start(t, []policy.Rule{authRule("token", "docs.test", "/")}, docsToken)
+	for _, line := range []string{
+		`{"secret":{"credential":"token","value":"s3cret\r\nX-Other: 1"}}`,
+		`{"secret":{"credential":"token","value":""}}`,
+		`{"secret":{"credential":"token","value":"s3cret"},"grant":{"sender":"agent"}}`,
+		`{"secret":"s3cret"}`,
+		`{}`,
+	} {
+		c, err := vm{p: p}.Dial(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := protocol.WriteHeader(c, protocol.Header{Control: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := protocol.ReadAccepted(c); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(c, line)
+		var reply policy.ControlReply
+		if err := json.NewDecoder(c).Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Error == "" || strings.Contains(reply.Error, "s3cret") {
+			t.Errorf("%s: answer %+v, want an error that does not hold the secret", line, reply)
+		}
+	}
+	p.want(t, "agent", map[string]int{"GET https://docs.test/a": 502})
+}
+
+// git compresses what it asks for in a fetch and names its protocol version.
+func TestGitHeadersPassed(t *testing.T) {
+	rule := authRule("", "docs.test", "/")
+	rule.Methods = []string{"POST"}
+	p := start(t, []policy.Rule{rule})
+	req, err := http.NewRequest("POST", "https://docs.test/git-upload-pack", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"Content-Encoding": "gzip", "Git-Protocol": "version=2"}
+	for name, value := range want {
+		req.Header.Set(name, value)
+	}
+	resp, err := p.client("agent").Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	for name, value := range want {
+		if got := p.seen.last.Get(name); got != value {
+			t.Errorf("upstream saw %s %q, want %q", name, got, value)
+		}
+	}
+}

@@ -168,7 +168,7 @@ func TestGrantNotFromFront(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.Write([]byte(`{"grants":true}` + "\n" + `{"sender":"agent","hosts":["evil.test"]}` + "\n"))
+	c.Write([]byte(`{"control":true}` + "\n" + `{"grant":{"sender":"agent","hosts":["evil.test"]}}` + "\n"))
 	c.(*net.UnixConn).CloseWrite()
 	buf := make([]byte, 64)
 	n, _ := c.Read(buf)

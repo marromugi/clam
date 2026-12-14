@@ -46,6 +46,7 @@ func main() {
 	}
 
 	expect(c, "GET", "https://example.com/", 200, "Example Domain", "allowed GET reaches example.com")
+	expect(c, "GET", "https://example.com/no-value", 502, "has no value yet", "request whose credential has no value refused")
 	expect(c, "POST", "https://example.com/", 403, "no rule", "POST outside the rules refused")
 	expect(c, "GET", "https://example.org/", 403, "no rule", "host outside the rules refused")
 	expect(c, "GET", "http://192.168.65.1/", 502, "not public", "host address refused by the connector")

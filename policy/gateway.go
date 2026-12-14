@@ -2,6 +2,7 @@ package policy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -17,8 +18,51 @@ type Gateway struct {
 	Front     Identity `json:"front"`
 	Judge     Identity `json:"judge"`
 	Connector Identity `json:"connector"`
-	Rules     []Rule   `json:"rules"`
+	// Rules are tried in order: the first that matches a request decides how
+	// it is sent.
+	Rules       []Rule       `json:"rules"`
+	Credentials []Credential `json:"credentials,omitempty"`
 }
+
+// Credential is something the gateway adds to a sender's requests that the
+// sender never sees. Its value comes apart, as a Secret.
+type Credential struct {
+	Name string `json:"name"`
+	// Host is the only host it is ever sent to, over https.
+	Host string `json:"host"`
+	Kind Kind   `json:"kind"`
+	// User is the user name of a Basic credential.
+	User string `json:"user,omitempty"`
+	// Header is the header that holds a Header credential.
+	Header string `json:"header,omitempty"`
+}
+
+// Kind is how a credential is put in a request.
+type Kind string
+
+const (
+	Bearer Kind = "bearer" // Authorization: Bearer <value>
+	Basic  Kind = "basic"  // Authorization: Basic <User:value>, as git wants
+	Header Kind = "header" // <Header>: <value>
+)
+
+func (c Credential) validate() error {
+	switch {
+	case c.Name == "":
+		return errors.New("no name")
+	case c.Host == "" || c.Host != strings.ToLower(c.Host):
+		return fmt.Errorf("host %q must be lower case and set", c.Host)
+	case c.Kind != Bearer && c.Kind != Basic && c.Kind != Header:
+		return fmt.Errorf("kind %q", c.Kind)
+	case (c.Kind == Basic) != (c.User != "") || strings.Contains(c.User, ":"):
+		return fmt.Errorf("user %q: want one, with no colon, for basic only", c.User)
+	case (c.Kind == Header) != (c.Header != "") || c.Header != "" && !headerName.MatchString(c.Header):
+		return fmt.Errorf("header %q: want a header's name, for header only", c.Header)
+	}
+	return nil
+}
+
+var headerName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 var resultPath = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[\])?(\.[A-Za-z0-9_-]+(\[\])?)*$`)
 
@@ -38,6 +82,9 @@ type Rule struct {
 	// may GET. Name only fields the API fills with results: one that repeats
 	// the query back would let the sender allow itself any URL.
 	ResultLinks []string `json:"resultLinks,omitempty"`
+	// Credential names the Credential added to the request; its host must be
+	// the rule's, and the scheme https.
+	Credential string `json:"credential,omitempty"`
 }
 
 // Validate reports the first field that would leave the gateway unsafe.
@@ -53,6 +100,16 @@ func (g Gateway) Validate() error {
 		}
 		uids[id.UID] = name
 	}
+	credentialHost := map[string]string{}
+	for i, c := range g.Credentials {
+		if err := c.validate(); err != nil {
+			return fmt.Errorf("credential %d: %w", i, err)
+		}
+		if _, ok := credentialHost[c.Name]; ok {
+			return fmt.Errorf("credential %d: %q named twice", i, c.Name)
+		}
+		credentialHost[c.Name] = c.Host
+	}
 	for i, r := range g.Rules {
 		switch {
 		case r.Sender == "":
@@ -67,6 +124,8 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: path prefix %q must start with /", i, r.PathPrefix)
 		case slices.ContainsFunc(r.ResultLinks, func(p string) bool { return !resultPath.MatchString(p) }):
 			return fmt.Errorf("rule %d: result links %q: want keys joined by dots, such as a.b[].c", i, r.ResultLinks)
+		case r.Credential != "" && (r.Scheme != "https" || credentialHost[r.Credential] != r.Host):
+			return fmt.Errorf("rule %d: credential %q is not for https on %s", i, r.Credential, r.Host)
 		}
 	}
 	return nil

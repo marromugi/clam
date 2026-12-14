@@ -6,23 +6,33 @@ func TestGatewayValidate(t *testing.T) {
 	good := func() Gateway {
 		return Gateway{
 			Channel: Identity{800, 800}, Front: Identity{801, 801}, Judge: Identity{802, 802}, Connector: Identity{803, 803},
-			Rules: []Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/"}},
+			Rules:       []Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/", Credential: "token"}},
+			Credentials: []Credential{{Name: "token", Host: "example.com", Kind: Bearer}},
 		}
 	}
 	if err := good().Validate(); err != nil {
 		t.Fatalf("design gateway refused: %v", err)
 	}
 	for name, breakIt := range map[string]func(*Gateway){
-		"root front":        func(g *Gateway) { g.Front.UID = 0 },
-		"shared uid":        func(g *Gateway) { g.Judge.UID = g.Connector.UID },
-		"no sender":         func(g *Gateway) { g.Rules[0].Sender = "" },
-		"other scheme":      func(g *Gateway) { g.Rules[0].Scheme = "ftp" },
-		"upper case host":   func(g *Gateway) { g.Rules[0].Host = "Example.com" },
-		"no methods":        func(g *Gateway) { g.Rules[0].Methods = nil },
-		"lower case method": func(g *Gateway) { g.Rules[0].Methods = []string{"get"} },
-		"root channel":      func(g *Gateway) { g.Channel.UID = 0 },
-		"bad result path":   func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
-		"relative prefix":   func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
+		"root front":                 func(g *Gateway) { g.Front.UID = 0 },
+		"shared uid":                 func(g *Gateway) { g.Judge.UID = g.Connector.UID },
+		"no sender":                  func(g *Gateway) { g.Rules[0].Sender = "" },
+		"other scheme":               func(g *Gateway) { g.Rules[0].Scheme = "ftp" },
+		"upper case host":            func(g *Gateway) { g.Rules[0].Host = "Example.com" },
+		"no methods":                 func(g *Gateway) { g.Rules[0].Methods = nil },
+		"lower case method":          func(g *Gateway) { g.Rules[0].Methods = []string{"get"} },
+		"root channel":               func(g *Gateway) { g.Channel.UID = 0 },
+		"unknown credential":         func(g *Gateway) { g.Rules[0].Credential = "other" },
+		"credential of another host": func(g *Gateway) { g.Credentials[0].Host = "example.org" },
+		"credential over http":       func(g *Gateway) { g.Rules[0].Scheme = "http" },
+		"credential with no name":    func(g *Gateway) { g.Credentials[0].Name, g.Rules[0].Credential = "", "" },
+		"credential twice":           func(g *Gateway) { g.Credentials = append(g.Credentials, g.Credentials[0]) },
+		"credential of no kind":      func(g *Gateway) { g.Credentials[0].Kind = "" },
+		"basic with no user":         func(g *Gateway) { g.Credentials[0].Kind = Basic },
+		"header with no name":        func(g *Gateway) { g.Credentials[0].Kind = Header },
+		"header name with a newline": func(g *Gateway) { g.Credentials[0].Kind, g.Credentials[0].Header = Header, "X\r\nY" },
+		"bad result path":            func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
+		"relative prefix":            func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
 	} {
 		g := good()
 		breakIt(&g)

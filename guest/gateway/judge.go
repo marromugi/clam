@@ -21,13 +21,15 @@ import (
 // grant allows. A request on its listener is one Request as a JSON line; the answer
 // is an HTTP response.
 type Judge struct {
-	Rules []policy.Rule
+	Rules       []policy.Rule
+	Credentials []policy.Credential
 	// Dial opens a connection through Connector.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// TLS is the client TLS config for upstreams; nil is the system's.
 	TLS *tls.Config
 
 	granted   grants
+	secrets   secrets
 	once      sync.Once
 	transport *http.Transport
 }
@@ -88,24 +90,27 @@ func (j *Judge) handle(conn net.Conn) {
 // and where a granted URL redirects on its own site, are granted by the time
 // Decide returns.
 func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
-	var resultLinks []string
 	byURL := false
-	if match := Matching(j.Rules, req); len(match) > 0 {
-		for _, r := range match {
-			resultLinks = append(resultLinks, r.ResultLinks...)
+	// Under a grant rule stays empty: no credential, no links to read.
+	rule, ok := Match(j.Rules, req)
+	if !ok {
+		if req, byURL, ok = j.granted.allow(req); !ok {
+			log.Printf("judge: %s %s %s: no rule", req.Sender, req.Method, req.URL())
+			return gatewayResponse(http.StatusForbidden, "clam: no rule allows "+req.Method+" "+req.URL().String())
 		}
-	} else if granted, url, ok := j.granted.allow(req); ok {
-		req, byURL = granted, url
-	} else {
-		log.Printf("judge: %s %s %s: no rule", req.Sender, req.Method, req.URL())
-		return gatewayResponse(http.StatusForbidden, "clam: no rule allows "+req.Method+" "+req.URL().String())
 	}
 	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
 	out.Header = req.Header.Clone()
-	if len(resultLinks) > 0 {
+	if rule.Credential != "" {
+		if err := j.authorize(out, req, rule.Credential); err != nil {
+			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+			return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
+		}
+	}
+	if len(rule.ResultLinks) > 0 {
 		out.Header.Set("Accept-Encoding", "identity")
 	}
 	out.ContentLength = int64(len(req.Body))
@@ -117,8 +122,12 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
-	if len(resultLinks) > 0 && resp.StatusCode == http.StatusOK {
-		j.grantResults(req.Sender, resp, resultLinks)
+	if rule.Credential != "" {
+		// A session the credential opened is as good as the credential.
+		resp.Header.Del("Set-Cookie")
+	}
+	if len(rule.ResultLinks) > 0 && resp.StatusCode == http.StatusOK {
+		j.grantResults(req.Sender, resp, rule.ResultLinks)
 	}
 	if byURL {
 		if err := j.granted.addRedirect(req, resp); err != nil {

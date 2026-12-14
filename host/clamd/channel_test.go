@@ -172,27 +172,27 @@ func TestSenderCannotNameItself(t *testing.T) {
 	}
 }
 
-// grantingVM's channel claims to carry a grant, as only the host's may.
-type grantingVM struct {
+// controllingVM's channel claims to carry a control, as only the host's may.
+type controllingVM struct {
 	backend.VM
 	closed chan struct{}
 	once   *sync.Once
 }
 
-func (v grantingVM) Dial(ctx context.Context) (net.Conn, error) {
+func (v controllingVM) Dial(ctx context.Context) (net.Conn, error) {
 	host, guest := net.Pipe()
 	go func() {
-		protocol.WriteHeader(guest, protocol.Header{Grants: true})
+		protocol.WriteHeader(guest, protocol.Header{Control: true})
 		io.Copy(io.Discard, guest)
 		v.once.Do(func() { close(v.closed) })
 	}()
 	return host, nil
 }
 
-func TestAgentVMCannotGrant(t *testing.T) {
+func TestAgentVMCannotControl(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	vm := grantingVM{closed: make(chan struct{}), once: &sync.Once{}}
+	vm := controllingVM{closed: make(chan struct{}), once: &sync.Once{}}
 	go clamd.ServeChannel(ctx, vm, 1, []string{"agent"}, func(s clamd.Stream) {
 		t.Errorf("handed on a stream of %q", s.Sender)
 		s.Conn.Close()
@@ -200,7 +200,7 @@ func TestAgentVMCannotGrant(t *testing.T) {
 	select {
 	case <-vm.closed:
 	case <-time.After(5 * time.Second):
-		t.Error("a grant from the agent's VM was not closed")
+		t.Error("a control from the agent's VM was not closed")
 	}
 }
 

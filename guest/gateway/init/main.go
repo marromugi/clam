@@ -5,9 +5,9 @@
 // no privileges:
 //
 //   - the connector, the only one that opens outward connections;
-//   - the judge, which holds the rules and grants, in a network namespace of
+//   - the judge, which holds the rules, grants and credentials, in a network namespace of
 //     its own with only lo, as are the two below. The front alone can send it
-//     requests, the channel alone grants;
+//     requests, the channel alone grants and secrets;
 //   - the front, which reads the senders' streams and holds the CA key, which
 //     gateway-init removes from disk once open;
 //   - the channel, which takes the streams clamd opens on
@@ -47,7 +47,7 @@ const (
 	judgeSocket   = "/run/clam/judge.sock"
 	connectSocket = "/run/clam/connector.sock"
 	frontSocket   = "/run/clam/front.sock"
-	grantsSocket  = "/run/clam/grants.sock"
+	controlSocket = "/run/clam/control.sock"
 )
 
 func main() {
@@ -123,9 +123,9 @@ func run(policyPath string) error {
 	if err != nil {
 		return fmt.Errorf("judge socket: %w", err)
 	}
-	grantsLn, err := confine.ListenUnix(grantsSocket, g.Channel.UID, g.Channel.GID)
+	controlLn, err := confine.ListenUnix(controlSocket, g.Channel.UID, g.Channel.GID)
 	if err != nil {
-		return fmt.Errorf("grants socket: %w", err)
+		return fmt.Errorf("control socket: %w", err)
 	}
 	frontLn, err := confine.ListenUnix(frontSocket, g.Channel.UID, g.Channel.GID)
 	if err != nil {
@@ -143,7 +143,7 @@ func run(policyPath string) error {
 		network bool
 	}{
 		{"connector", g.Connector, []string{"--connector"}, []*os.File{connectLn}, true},
-		{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{judgeLn, grantsLn}, false},
+		{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{judgeLn, controlLn}, false},
 		{"front", g.Front, []string{"--front"}, []*os.File{frontLn, cert, key}, false},
 		{"channel", g.Channel, []string{"--channel"}, []*os.File{channel}, false},
 	} {
@@ -256,7 +256,7 @@ func dialer(path string) func(ctx context.Context) (net.Conn, error) {
 
 // runChannel serves the VM's channel on fd 3.
 func runChannel() {
-	c := &gateway.Channel{Front: dialer(frontSocket), Grants: dialer(grantsSocket)}
+	c := &gateway.Channel{Front: dialer(frontSocket), Control: dialer(controlSocket)}
 	log.Fatalf("channel: %v", c.Serve(listener(3, "channel")))
 }
 
@@ -269,16 +269,16 @@ func runFront() {
 	log.Fatalf("front: %v", f.Serve(listener(3, "front")))
 }
 
-// runJudge serves the judge socket on fd 3 and the grants socket on fd 4
+// runJudge serves the judge socket on fd 3 and the control socket on fd 4
 // with the rules in policyPath.
 func runJudge(policyPath string) {
 	g, err := policy.ReadGateway(policyPath)
 	if err != nil {
 		log.Fatalf("judge: %v", err)
 	}
-	j := &gateway.Judge{Rules: g.Rules, Dial: gateway.DialVia(connectSocket)}
-	grants := listener(4, "grants")
-	go func() { log.Fatalf("judge: grants: %v", j.ServeGrants(grants)) }()
+	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, Dial: gateway.DialVia(connectSocket)}
+	control := listener(4, "control")
+	go func() { log.Fatalf("judge: control: %v", j.ServeControl(control)) }()
 	log.Fatalf("judge: %v", j.Serve(listener(3, "judge")))
 }
 

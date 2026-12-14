@@ -76,9 +76,14 @@ func TestReadRequestRefuses(t *testing.T) {
 	}
 }
 
-func TestMatching(t *testing.T) {
+func matches(rules []policy.Rule, r Request) bool {
+	_, ok := Match(rules, r)
+	return ok
+}
+
+func TestMatch(t *testing.T) {
 	rules := []policy.Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/repos"}}
-	req := Request{Sender: "agent", Scheme: "https", Host: "example.com", Method: "GET"}
+	req := Request{Sender: "agent", Scheme: "https", Host: "example.com", Port: 443, Method: "GET"}
 	cases := map[string]struct {
 		edit func(*Request)
 		want bool
@@ -90,13 +95,14 @@ func TestMatching(t *testing.T) {
 		"other method":   {func(r *Request) { r.Path = "/repos"; r.Method = "POST" }, false},
 		"other scheme":   {func(r *Request) { r.Path = "/repos"; r.Scheme = "http" }, false},
 		"other host":     {func(r *Request) { r.Path = "/repos"; r.Host = "example.org" }, false},
+		"other port":     {func(r *Request) { r.Path = "/repos"; r.Port = 80 }, false},
 		"other sender":   {func(r *Request) { r.Path = "/repos"; r.Sender = "mcp-slack" }, false},
 	}
 	for name, c := range cases {
 		r := req
 		c.edit(&r)
-		if got := len(Matching(rules, r)) > 0; got != c.want {
-			t.Errorf("%s: Allowed = %v, want %v", name, got, c.want)
+		if got := matches(rules, r); got != c.want {
+			t.Errorf("%s: matches = %v, want %v", name, got, c.want)
 		}
 	}
 }
