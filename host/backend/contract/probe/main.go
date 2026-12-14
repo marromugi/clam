@@ -252,6 +252,7 @@ func noHostFiles(r reporter, canary, file, token string) {
 const (
 	capSysAdmin    = 21
 	capSysResource = 24
+	capNetAdmin    = 12
 )
 
 func initPrivileges(r reporter) {
@@ -261,6 +262,7 @@ func initPrivileges(r reporter) {
 	eff, err := capEff()
 	r.report(err == nil && eff&(1<<capSysAdmin) != 0, "has CAP_SYS_ADMIN", fmt.Sprintf("CapEff %x %v", eff, err))
 	r.report(err == nil && eff&(1<<capSysResource) != 0, "has CAP_SYS_RESOURCE", fmt.Sprintf("CapEff %x %v", eff, err))
+	r.report(err == nil && eff&(1<<capNetAdmin) != 0, "has CAP_NET_ADMIN", fmt.Sprintf("CapEff %x %v", eff, err))
 	userNamespaceLimit(r)
 
 	overlay(r)

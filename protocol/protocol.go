@@ -1,0 +1,76 @@
+// Package protocol is what the relay in a VM and clamd on the host say over
+// the VM's channel.
+//
+// clamd keeps idle connections open to the channel. When a sender in the VM
+// opens a stream, the relay takes one, writes a Header naming the sender, and
+// from then on the connection carries that stream's bytes both ways. clamd
+// reads nothing from the VM but this header before handing the stream on.
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+)
+
+// ChannelPath is the unix socket in a VM that the host connects to.
+const ChannelPath = "/run/clam/channel.sock"
+
+// MaxHeader bounds the header clamd reads from a VM.
+const MaxHeader = 256
+
+var senderName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// Header opens a stream.
+type Header struct {
+	Sender string `json:"sender"`
+}
+
+func (h Header) validate() error {
+	if !senderName.MatchString(h.Sender) {
+		return fmt.Errorf("sender %q: want %s", h.Sender, senderName)
+	}
+	return nil
+}
+
+// WriteHeader writes h as one JSON line.
+func WriteHeader(w io.Writer, h Header) error {
+	if err := h.validate(); err != nil {
+		return err
+	}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}
+
+// ReadHeader reads one header line and nothing after it, so the stream's own
+// bytes stay unread on r.
+func ReadHeader(r io.Reader) (Header, error) {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		if _, err := io.ReadFull(r, b); err != nil {
+			return Header{}, fmt.Errorf("read header: %w", err)
+		}
+		if b[0] == '\n' {
+			break
+		}
+		if len(line) == MaxHeader {
+			return Header{}, errors.New("header longer than MaxHeader")
+		}
+		line = append(line, b[0])
+	}
+	var h Header
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&h); err != nil {
+		return Header{}, fmt.Errorf("header %q: %w", line, err)
+	}
+	return h, h.validate()
+}

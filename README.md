@@ -8,10 +8,13 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | --- | --- |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
 | `policy` | the sandbox spec the host writes and clam-init applies |
-| `guest/clam-init` | PID 1 of the agent VM: starts the agent under its own uid, cgroup limits and mount namespace, with overlays on system folders, no capabilities, no_new_privs, and user namespaces turned off |
+| `protocol` | what the relay and clamd say over a VM's channel: one header naming the sender, then the stream |
+| `guest/clam-init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, mount namespace and network namespace, with overlays on system folders, no capabilities, no_new_privs, and user namespaces turned off |
+| `guest/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent reaches it at `127.0.0.1:3128` in its own network namespace |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
+| `host/clamd` | the host side: keeps idle connections open to each VM's channel and hands on each stream with its sender |
 
 ## Tests
 

@@ -33,7 +33,7 @@ func networkFlags(n backend.Network) []string {
 	return nil
 }
 
-var initCaps = []string{"--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SYS_RESOURCE"}
+var initCaps = []string{"--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SYS_RESOURCE", "--cap-add", "CAP_NET_ADMIN"}
 
 func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, error) {
 	// macOS limits unix socket paths to 104 bytes; temp folders of tests run long.

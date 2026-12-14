@@ -10,14 +10,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"clam/policy"
+	"clam/protocol"
 )
 
 func report(ok bool, name, detail string) {
@@ -77,12 +83,64 @@ func main() {
 	err = userns.Run()
 	report(errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EPERM), "new user namespace denied", fmt.Sprint(err))
 	denied("signal pid 1", syscall.Kill(1, syscall.SIGTERM))
+
+	ifaces, err := net.Interfaces()
+	var names []string
+	for _, i := range ifaces {
+		names = append(names, i.Name)
+	}
+	report(err == nil && len(names) == 1 && names[0] == "lo", "only lo in own network namespace", fmt.Sprint(names, err))
+	report(proxy() == "agent:ping\n", "proxy at "+policy.ProxyAddr+" reaches the host as agent", proxy())
+	_, err = net.Dial("unix", protocol.ChannelPath)
+	denied("connect to the channel", err)
+	relayPrivileges()
 	denied("setuid 0", syscall.Setuid(0))
 }
 
-func statusFields() map[string]string {
+// proxy sends one line through the relay; the test's host side answers it
+// with "<sender>:<line>".
+func proxy() string {
+	c, err := net.DialTimeout("tcp", policy.ProxyAddr, 5*time.Second)
+	if err != nil {
+		return err.Error()
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(40 * time.Second))
+	fmt.Fprint(c, "ping\n")
+	c.(*net.TCPConn).CloseWrite()
+	got, err := io.ReadAll(c)
+	if err != nil {
+		return err.Error()
+	}
+	return string(got)
+}
+
+// relayPrivileges finds the relay among the VM's processes by its uid, 900,
+// and reports that it holds no capability and has no_new_privs set.
+func relayPrivileges() {
+	procs, _ := filepath.Glob("/proc/[0-9]*/status")
+	found := 0
+	for _, p := range procs {
+		st := statusFieldsOf(p)
+		if !strings.HasPrefix(st["Uid"], "900\t") {
+			continue
+		}
+		found++
+		ok := st["NoNewPrivs"] == "1"
+		for _, f := range []string{"CapPrm", "CapEff", "CapBnd", "CapAmb"} {
+			ok = ok && st[f] == "0000000000000000"
+		}
+		report(ok, "relay "+filepath.Base(filepath.Dir(p))+" holds no privileges",
+			fmt.Sprintf("Uid %s CapEff %s CapBnd %s NoNewPrivs %s", st["Uid"], st["CapEff"], st["CapBnd"], st["NoNewPrivs"]))
+	}
+	report(found == 1, "one relay process", strconv.Itoa(found))
+}
+
+func statusFields() map[string]string { return statusFieldsOf("/proc/self/status") }
+
+func statusFieldsOf(path string) map[string]string {
 	m := map[string]string{}
-	b, _ := os.ReadFile("/proc/self/status")
+	b, _ := os.ReadFile(path)
 	for _, line := range strings.Split(string(b), "\n") {
 		if k, v, ok := strings.Cut(line, ":"); ok {
 			m[k] = strings.TrimSpace(v)

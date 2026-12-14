@@ -4,7 +4,8 @@
 //	no_network       a NoNetwork VM has no way out but its channel (VmHasNic = FALSE)
 //	no_host_files    a VM sees no host file, only what was copied in (VmSeesHostFiles = FALSE)
 //	own_channel      each VM is reached only through its own channel (SocketsIsolated = TRUE)
-//	init_privileges  Init is root PID 1 with CAP_SYS_ADMIN and CAP_SYS_RESOURCE,
+//	init_privileges  Init is root PID 1 with CAP_SYS_ADMIN, CAP_SYS_RESOURCE and
+//	                 CAP_NET_ADMIN,
 //	                 sets user.max_user_namespaces, makes an overlay in its
 //	                 own mount namespace, and writes cgroup v2 limits
 //	copy_modes       CopyIn and CopyOut keep contents and modes

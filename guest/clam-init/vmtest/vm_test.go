@@ -21,6 +21,7 @@ import (
 
 	"clam/host/backend"
 	"clam/host/backend/applecontainer"
+	"clam/host/clamd"
 	"clam/policy"
 )
 
@@ -53,7 +54,7 @@ func agentPolicy(overlays []string) policy.Sandbox {
 		Overlays:  overlays,
 		PidsMax:   pidsMax,
 		MemoryMiB: 256,
-	}}
+	}, Relay: policy.Identity{UID: 900, GID: 900}}
 }
 
 func TestClamInit(t *testing.T) {
@@ -120,6 +121,13 @@ func runInit(t *testing.T, sb policy.Sandbox) []check {
 	if err := vm.CopyIn(ctx, ready, "/clam-ready"); err != nil {
 		t.Fatal(err)
 	}
+	serveCtx, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	go clamd.ServeChannel(serveCtx, vm, 2, []string{"agent"}, func(s clamd.Stream) {
+		defer s.Conn.Close()
+		line, _ := bufio.NewReader(s.Conn).ReadString('\n')
+		fmt.Fprintf(s.Conn, "%s:%s", s.Sender, line)
+	})
 
 	logs := waitDone(t, ctx, vm, dir)
 	var checks []check
