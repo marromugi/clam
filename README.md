@@ -40,6 +40,13 @@ The first rule that matches a request decides how it is sent. A rule can name a 
 go test ./...
 ```
 
+Two fuzz tests send the gateway broken requests, one as an agent and one as a front taken over by one, and compare what reaches an upstream with what the judge decided. `go test` runs their known inputs; to search for new ones:
+
+```bash
+go test -run '^$' -fuzz '^FuzzFront$' -fuzztime 5m ./guest/gateway
+go test -run '^$' -fuzz '^FuzzJudge$' -fuzztime 5m ./guest/gateway
+```
+
 The contract tests start real VMs, so they build only with the `contract` tag:
 
 ```bash

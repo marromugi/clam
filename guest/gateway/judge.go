@@ -75,8 +75,11 @@ func (j *Judge) handle(conn net.Conn) {
 	if err == nil {
 		err = json.Unmarshal(line, &req)
 	}
+	if err == nil {
+		err = req.check()
+	}
 	if err != nil {
-		respond(conn, http.StatusBadRequest, fmt.Sprintf("bad request from front: %v", err))
+		respond(conn, http.StatusBadRequest, fmt.Sprintf("clam: bad request from front: %v", err))
 		return
 	}
 	resp := j.Decide(context.Background(), req)

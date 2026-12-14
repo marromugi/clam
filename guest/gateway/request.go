@@ -17,9 +17,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // MaxBody bounds a request body the gateway reads.
@@ -37,8 +38,7 @@ type Request struct {
 	// Host is lower case, with no port.
 	Host string `json:"host"`
 	Port int    `json:"port"`
-	// Path is decoded once and clean: it starts with "/", and has no "..",
-	// ".", empty segment, or backslash.
+	// Path is decoded once and clean, as checkPath has it.
 	Path     string      `json:"path"`
 	RawQuery string      `json:"rawQuery"`
 	Header   http.Header `json:"header"`
@@ -66,10 +66,6 @@ func refuse(format string, a ...any) error {
 // empty for a plain proxy request, which must be absolute-form "http".
 func ReadRequest(sender, connect string, r *http.Request) (Request, error) {
 	req := Request{Sender: sender, Method: r.Method}
-	if r.Method == "" || r.Method != strings.ToUpper(r.Method) || r.Method == http.MethodConnect {
-		return Request{}, refuse("method %q", r.Method)
-	}
-
 	var hostport string
 	if connect != "" {
 		if r.URL.IsAbs() {
@@ -114,7 +110,36 @@ func ReadRequest(sender, connect string, r *http.Request) (Request, error) {
 		}
 		req.Body = body
 	}
+	if err := req.check(); err != nil {
+		return Request{}, err
+	}
 	return req, nil
+}
+
+// check refuses a Request a server could read differently than Judge does, or
+// that carries a header the sender has no say in. Front makes none; Judge
+// checks again, as a sender may have taken Front over.
+func (r Request) check() error {
+	if r.Method == "" || r.Method == http.MethodConnect || strings.Trim(r.Method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ-") != "" {
+		return refuse("method %q", r.Method)
+	}
+	if err := checkPath(r.Path); err != nil {
+		return err
+	}
+	if !utf8.ValidString(r.RawQuery) || strings.ContainsFunc(r.RawQuery, func(c rune) bool { return c <= ' ' || c == 0x7f || c == '#' }) {
+		return refuse("query %q", r.RawQuery)
+	}
+	for name, values := range r.Header {
+		if !slices.Contains(sentHeaders, name) {
+			return refuse("header %q", name)
+		}
+		for _, v := range values {
+			if !utf8.ValidString(v) || strings.ContainsFunc(v, func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }) {
+				return refuse("%s %q", name, v)
+			}
+		}
+	}
+	return nil
 }
 
 // HostPort is the Request's host and port as one dial address.
@@ -152,12 +177,12 @@ func sameHost(hostHeader, connect string, defaultPort int) bool {
 }
 
 // cleanPath decodes the path once and refuses one that a server could read
-// differently: an encoded slash or backslash, a backslash, a dot or empty
-// segment, or anything still encoded after one decode.
+// differently: what is still encoded after one decode, an encoded slash or
+// backslash, and what checkPath refuses.
 func cleanPath(u *url.URL) (string, error) {
 	raw := u.EscapedPath()
 	lower := strings.ToLower(raw)
-	for _, bad := range []string{"%2f", "%5c", "%25", "\\"} {
+	for _, bad := range []string{"%2f", "%5c", "%25"} {
 		if strings.Contains(lower, bad) {
 			return "", refuse("path %q has %q", raw, bad)
 		}
@@ -166,15 +191,25 @@ func cleanPath(u *url.URL) (string, error) {
 	if p == "" {
 		p = "/"
 	}
-	if !strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
-		return "", refuse("path %q", raw)
+	return p, checkPath(p)
+}
+
+// checkPath refuses a decoded path that does not start with "/" or that has a
+// backslash, a percent sign, a control character, bytes that are not UTF-8, or
+// a segment that is empty, "." or "..", also with parameters after it: "..;x"
+// is ".." to some servers.
+func checkPath(p string) error {
+	if !strings.HasPrefix(p, "/") || !utf8.ValidString(p) ||
+		strings.ContainsFunc(p, func(c rune) bool { return c < ' ' || c == 0x7f || c == '\\' || c == '%' }) {
+		return refuse("path %q", p)
 	}
-	clean := path.Clean(p)
-	if strings.HasSuffix(p, "/") && clean != "/" {
-		clean += "/"
+	segments := strings.Split(p[1:], "/")
+	for i, s := range segments {
+		name, _, _ := strings.Cut(s, ";")
+		// The last may be empty: the path ends with "/".
+		if name == "." || name == ".." || name == "" && (s != "" || i < len(segments)-1) {
+			return refuse("path %q is not clean", p)
+		}
 	}
-	if clean != p {
-		return "", refuse("path %q is not clean", raw)
-	}
-	return p, nil
+	return nil
 }
