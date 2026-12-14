@@ -14,7 +14,8 @@
 //	agent-init <policy.json>
 //
 // It writes the agent's output to LogDir/agent.log and its own checks, as
-// JSON lines, to LogDir/init.log; LogDir/done appears once the agent exits.
+// JSON lines, to LogDir/init.log. LogDir/done appears once the agent exits,
+// holding its exit code, or nothing when it never started.
 // It refuses to start the agent when the kernel lacks what the policy needs.
 package main
 
@@ -26,6 +27,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -56,45 +58,47 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: agent-init <policy.json>")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1]); err != nil {
+	code, err := run(os.Args[1])
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "agent-init:", err)
 		note(false, "agent-init", err.Error())
 	}
-	finish()
+	finish(code)
 }
 
-func run(policyPath string) error {
+// run returns the agent's exit code once it has exited.
+func run(policyPath string) (code string, err error) {
 	if err := os.MkdirAll(LogDir, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	sb, err := policy.Read(policyPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := confine.CheckKernel(); err != nil {
-		return fmt.Errorf("kernel: %w", err)
+		return "", fmt.Errorf("kernel: %w", err)
 	}
 	// No process in this VM may make a user namespace: inside one an agent
 	// would hold every capability over the kernel code it reaches.
 	if err := confine.DenyUserNamespaces(); err != nil {
-		return fmt.Errorf("deny user namespaces: %w", err)
+		return "", fmt.Errorf("deny user namespaces: %w", err)
 	}
 	if err := confine.DelegateControllers(); err != nil {
-		return fmt.Errorf("cgroup: %w", err)
+		return "", fmt.Errorf("cgroup: %w", err)
 	}
 	cg, err := confine.NewCgroup("agent", sb.Agent.PidsMax, sb.Agent.MemoryMiB)
 	if err != nil {
-		return fmt.Errorf("cgroup: %w", err)
+		return "", fmt.Errorf("cgroup: %w", err)
 	}
 	defer cg.Close()
 	netns, proxy, err := confine.NewNetwork(policy.ProxyAddr)
 	if err != nil {
-		return fmt.Errorf("agent network: %w", err)
+		return "", fmt.Errorf("agent network: %w", err)
 	}
 	defer netns.Close()
 	channel, err := confine.ListenUnix(protocol.ChannelPath, sb.Relay.UID, sb.Relay.GID)
 	if err != nil {
-		return fmt.Errorf("channel: %w", err)
+		return "", fmt.Errorf("channel: %w", err)
 	}
 	relay, err := confine.Launch{
 		Command: []string{"/proc/self/exe", relayArg},
@@ -107,25 +111,25 @@ func run(policyPath string) error {
 	channel.Close()
 	proxy.Close()
 	if err != nil {
-		return fmt.Errorf("start relay: %w", err)
+		return "", fmt.Errorf("start relay: %w", err)
 	}
 	relayPid = relay.Process.Pid
 	ok, detail, err := confine.Check(relayPid, sb.Relay.UID)
 	if err != nil {
-		return fmt.Errorf("relay: %w", err)
+		return "", fmt.Errorf("relay: %w", err)
 	}
 	note(ok, "relay runs confined", detail)
 
 	logf, err := os.OpenFile(filepath.Join(LogDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer logf.Close()
 	a := sb.Agent
 	var bundle string
 	if sb.CA != "" {
 		if bundle, err = egress.AddCA("/", []byte(sb.CA)); err != nil {
-			return fmt.Errorf("add the sandbox's CA: %w", err)
+			return "", fmt.Errorf("add the sandbox's CA: %w", err)
 		}
 	}
 	agent, err := confine.Launch{
@@ -142,16 +146,23 @@ func run(policyPath string) error {
 		Stderr:  logf,
 	}.Start()
 	if err != nil {
-		return fmt.Errorf("start agent: %w", err)
+		return "", fmt.Errorf("start agent: %w", err)
 	}
 	waitErr := agent.Wait()
 	note(true, "agent exited", fmt.Sprint(waitErr))
-	return nil
+	code = strconv.Itoa(agent.ProcessState.ExitCode())
+	if killed := agent.ProcessState.Sys().(syscall.WaitStatus); killed.Signaled() {
+		code = strconv.Itoa(128 + int(killed.Signal()))
+	}
+	return code, nil
 }
 
 // finish marks the run done and stays PID 1, reaping orphans.
-func finish() {
-	os.WriteFile(filepath.Join(LogDir, "done"), nil, 0o644)
+func finish(code string) {
+	// Renamed into place, so done is never seen without its code.
+	part := filepath.Join(LogDir, "done.part")
+	os.WriteFile(part, []byte(code), 0o644)
+	os.Rename(part, filepath.Join(LogDir, "done"))
 	for {
 		var ws syscall.WaitStatus
 		pid, err := syscall.Wait4(-1, &ws, 0, nil)

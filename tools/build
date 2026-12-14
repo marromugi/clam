@@ -1,0 +1,9 @@
+#!/bin/sh
+# Builds clam for this machine, and the two inits it copies into its VMs, into bin/.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p bin
+go build -o bin/clam ./cmd/clam
+for vm in agent gateway; do
+	GOOS=linux GOARCH="$(go env GOHOSTARCH)" CGO_ENABLED=0 go build -o "bin/$vm-init" "./guest/$vm/init"
+done

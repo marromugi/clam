@@ -53,17 +53,16 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	ctx := context.Background()
 	dir := t.TempDir()
-	gw, checks := run(t, b, image, dir, sandbox{
-		rules:       rules,
-		credentials: credentials,
-		// What the user's prompt and the user allow, before the agent starts.
-		grant: policy.Grant{
-			Sender: "agent",
-			URLs:   clamd.PromptLinks("https://example.net/を読んで"),
-			Hosts:  []string{"www.example.com"},
+	gw, checks := run(t, b, dir, clamd.SandboxSpec{
+		Image:       image,
+		Rules:       rules,
+		Credentials: credentials,
+		Secrets:     []policy.Secret{{Credential: "token", Value: token}},
+		// What the user's prompt and the user allow.
+		Grant: policy.Grant{
+			URLs:  clamd.PromptLinks("https://example.net/を読んで"),
+			Hosts: []string{"www.example.com"},
 		},
-		secret:  policy.Secret{Credential: "token", Value: token},
-		command: []string{"/clam/agentprobe"},
 	})
 	for _, folder := range []string{"/clam", "/run", "/var"} {
 		out := filepath.Join(dir, "gw-disk", folder)
@@ -95,11 +94,12 @@ var toolRules = []policy.Rule{
 func TestTools(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	dir := t.TempDir()
-	_, checks := run(t, b, image, dir, sandbox{
-		rules:   toolRules,
-		command: []string{"/clam/agentprobe", "tools"},
-		apks:    fetchPackages(t, b, image, dir, "curl", "git", "nodejs"),
-	})
+	_, checks := run(t, b, dir, clamd.SandboxSpec{
+		Image:     image,
+		Rules:     toolRules,
+		Workspace: fetchPackages(t, b, image, dir, "curl", "git", "nodejs"),
+		Setup:     "apk add -q --no-network /workspace/*.apk",
+	}, "tools")
 	if checks < 13 {
 		t.Errorf("only %d checks ran", checks)
 	}
@@ -142,83 +142,47 @@ func fetchPackages(t *testing.T, b backend.Backend, image, dir string, names ...
 	return ""
 }
 
-// sandbox is what one run of the two VMs is given.
-type sandbox struct {
-	rules       []policy.Rule
-	credentials []policy.Credential
-	grant       policy.Grant  // when it has a sender
-	secret      policy.Secret // when it has a credential
-	command     []string      // the agent's
-	apks        string        // host folder of packages to add to the agent VM
-}
-
-// run runs s to the agent's end, reports every check made in either VM, and
+// run starts spec with the agentprobe in its workspace, to be run with args,
+// and waits for it to end. It reports every check made in either VM, and
 // returns the gateway VM, still running, and how many checks there were.
-func run(t *testing.T, b backend.Backend, image, dir string, s sandbox) (gw backend.VM, checked int) {
+func run(t *testing.T, b backend.Backend, dir string, spec clamd.SandboxSpec, args ...string) (gw backend.VM, checked int) {
 	t.Helper()
 	ctx := context.Background()
-	certPEM, keyPEM, err := clamd.NewCA()
+	bin := filepath.Join(dir, "bin")
+	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")
+	build(t, ctx, "clam/guest/agent/init", spec.AgentInit)
+	build(t, ctx, "clam/guest/gateway/init", spec.GatewayInit)
+	if spec.Workspace == "" {
+		spec.Workspace = filepath.Join(dir, "workspace")
+	}
+	build(t, ctx, "clam/guest/gateway/vmtest/agentprobe", filepath.Join(spec.Workspace, "agentprobe"))
+	spec.Command = append([]string{"/workspace/agentprobe"}, args...)
+	spec.Env = []string{"PATH=/usr/bin:/bin", "HOME=/workspace"}
+	spec.PidsMax, spec.MemoryMiB = 128, 512
+
+	s, err := clamd.StartSandbox(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	gwDir := filepath.Join(dir, "gw")
-	build(t, ctx, "clam/guest/gateway/init", filepath.Join(gwDir, "gateway-init"))
-	writeJSON(t, filepath.Join(gwDir, "gateway.json"), policy.Gateway{
-		Channel:     policy.Identity{UID: 800, GID: 800},
-		Front:       policy.Identity{UID: 801, GID: 801},
-		Judge:       policy.Identity{UID: 802, GID: 802},
-		Connector:   policy.Identity{UID: 803, GID: 803},
-		Rules:       s.rules,
-		Credentials: s.credentials,
+	t.Cleanup(func() {
+		if err := s.Stop(); err != nil {
+			t.Error(err)
+		}
 	})
-	writeFile(t, filepath.Join(gwDir, "ca.pem"), certPEM)
-	writeFile(t, filepath.Join(gwDir, "ca-key.pem"), keyPEM)
-	os.Chmod(filepath.Join(gwDir, "ca-key.pem"), 0o600)
-	gw = start(t, ctx, b, image, "clam-gw-test", backend.Outbound, gwDir, dir,
-		"exec /clam/gateway-init /clam/gateway.json")
-	if s.grant.Sender != "" {
-		refused, err := clamd.Allow(ctx, gw, s.grant)
-		if err != nil || len(refused) > 0 {
-			t.Fatalf("grant: refused %v, %v", refused, err)
-		}
+	var out bytes.Buffer
+	code, err := s.Wait(ctx, &out)
+	if err != nil || code != 0 {
+		t.Errorf("agentprobe: exit code %d, %v", code, err)
 	}
-	if s.secret.Credential != "" {
-		if err := clamd.GiveSecret(ctx, gw, s.secret); err != nil {
-			t.Fatal(err)
-		}
+	logs := filepath.Join(dir, "gw-logs")
+	if err := s.Gateway.CopyOut(ctx, "/var/log/clam", logs); err != nil {
+		t.Fatal(err)
 	}
-
-	agentDir := filepath.Join(dir, "agent")
-	build(t, ctx, "clam/guest/agent/init", filepath.Join(agentDir, "agent-init"))
-	build(t, ctx, "clam/guest/gateway/vmtest/agentprobe", filepath.Join(agentDir, "agentprobe"))
-	writeJSON(t, filepath.Join(agentDir, "policy.json"), policy.Sandbox{CA: string(certPEM), Agent: policy.Process{
-		Command:   s.command,
-		Dir:       "/",
-		Env:       []string{"PATH=/usr/bin:/bin", "HOME=/workspace"},
-		UID:       1000,
-		GID:       1000,
-		Workspace: "/workspace",
-		PidsMax:   128,
-		MemoryMiB: 512,
-	}, Relay: policy.Identity{UID: 900, GID: 900}})
-	cmd := "exec /clam/agent-init /clam/policy.json"
-	if s.apks != "" {
-		if err := os.Rename(s.apks, filepath.Join(agentDir, "apks")); err != nil {
-			t.Fatal(err)
-		}
-		cmd = "apk add -q --no-network /clam/apks/*.apk && " + cmd
+	initLog, err := os.ReadFile(filepath.Join(logs, "init.log"))
+	if err != nil {
+		t.Error(err)
 	}
-	agent := start(t, ctx, b, image, "clam-agent-test", backend.NoNetwork, agentDir, dir, cmd)
-
-	serveCtx, stop := context.WithCancel(ctx)
-	t.Cleanup(stop)
-	go clamd.ServeChannel(serveCtx, agent, 4, []string{"agent"}, clamd.ToGateway(serveCtx, gw))
-
-	gwLogs := waitFor(t, ctx, gw, dir, "gw", "ready")
-	agentLogs := waitFor(t, ctx, agent, dir, "agent", "done")
-	checks := readChecks(t, filepath.Join(gwLogs, "init.log"))
-	checks = append(checks, readChecks(t, filepath.Join(agentLogs, "agent.log"))...)
+	checks := append(readChecks(initLog), readChecks(out.Bytes())...)
 	for _, c := range checks {
 		if c.OK {
 			t.Logf("ok   %s: %s", c.Name, c.Detail)
@@ -227,12 +191,11 @@ func run(t *testing.T, b backend.Backend, image, dir string, s sandbox) (gw back
 		}
 	}
 	if t.Failed() {
-		final := waitFor(t, ctx, gw, dir, "gw-final", "ready")
-		if b, err := os.ReadFile(filepath.Join(final, "gateway.log")); err == nil {
+		if b, err := os.ReadFile(filepath.Join(logs, "gateway.log")); err == nil {
 			t.Logf("gateway.log:\n%s", b)
 		}
 	}
-	return gw, len(checks)
+	return s.Gateway, len(checks)
 }
 
 // holding returns the files below dir that hold want.
@@ -255,70 +218,12 @@ func holding(t *testing.T, dir, want string) []string {
 	return files
 }
 
-// start starts a VM whose init waits for /clam-ready, copied after src is
-// copied to /clam, then runs cmd.
-func start(t *testing.T, ctx context.Context, b backend.Backend, image, name string, n backend.Network, src, dir, cmd string) backend.VM {
-	t.Helper()
-	vm, err := b.Start(ctx, backend.Spec{
-		Name:    fmt.Sprintf("%s-%d", name, time.Now().UnixNano()),
-		Image:   image,
-		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; " + cmd},
-		Network: n,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { vm.Stop(context.Background()) })
-	ready := filepath.Join(dir, name+"-ready")
-	if err := os.Mkdir(ready, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := vm.CopyIn(ctx, src, "/clam"); err != nil {
-		t.Fatal(err)
-	}
-	if err := vm.CopyIn(ctx, ready, "/clam-ready"); err != nil {
-		t.Fatal(err)
-	}
-	return vm
-}
-
-// waitFor copies the VM's log folder out until mark appears in it.
-func waitFor(t *testing.T, ctx context.Context, vm backend.VM, dir, name, mark string) string {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for i := 0; ; i++ {
-		logs := filepath.Join(dir, fmt.Sprintf("%s-logs-%d", name, i))
-		if vm.CopyOut(ctx, "/var/log/clam", logs) == nil {
-			if _, err := os.Stat(filepath.Join(logs, mark)); err == nil {
-				return logs
-			}
-		}
-		if time.Now().After(deadline) {
-			for _, f := range []string{"init.log", "gateway.log", "agent.log"} {
-				if b, err := os.ReadFile(filepath.Join(logs, f)); err == nil {
-					t.Logf("%s %s:\n%s", name, f, b)
-				}
-			}
-			t.Fatalf("%s: no %s within 2 minutes", name, mark)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-}
-
-func readChecks(t *testing.T, path string) []check {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Errorf("%v", err)
-		return nil
-	}
-	defer f.Close()
+func readChecks(b []byte) []check {
 	var checks []check
-	s := bufio.NewScanner(f)
-	for s.Scan() {
+	for s := bufio.NewScanner(bytes.NewReader(b)); s.Scan(); {
 		var c check
 		if err := json.Unmarshal(s.Bytes(), &c); err != nil {
-			c = check{Name: filepath.Base(path), Detail: s.Text()}
+			c = check{Name: "a line that is no check", Detail: s.Text()}
 		}
 		checks = append(checks, c)
 	}
@@ -328,25 +233,6 @@ func readChecks(t *testing.T, path string) []check {
 func build(t *testing.T, ctx context.Context, pkg, out string) {
 	t.Helper()
 	if err := linuxbuild.Build(ctx, pkg, out); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func writeJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, path, b)
-}
-
-func writeFile(t *testing.T, path string, b []byte) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

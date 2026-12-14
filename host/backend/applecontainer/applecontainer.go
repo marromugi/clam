@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"clam/host/backend"
 )
@@ -63,6 +65,10 @@ func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, err
 	args = append(args, "--publish-socket", v.channel+":"+backend.ChannelPath, spec.Image)
 	args = append(args, spec.Init...)
 	if _, err := run(ctx, args...); err != nil {
+		// Cut short, it may have left the VM half made or running.
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		run(clean, "delete", "--force", spec.Name)
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
 	}
@@ -101,6 +107,11 @@ func run(ctx context.Context, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "container", args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// In a group of its own, it does not get the terminal's Ctrl-C: ctx says
+	// when it ends, and cleaning up must go on after one.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		return stdout.Bytes(), fmt.Errorf("container %s: %w: %s",
 			strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))

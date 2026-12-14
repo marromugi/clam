@@ -2,6 +2,43 @@
 
 A sandbox for coding agents: each task runs in its own Linux VM with no network of its own, and everything it sends out passes a gateway that holds the credentials and the rules.
 
+## Run a command in a sandbox
+
+On a Mac with [Apple Container](https://github.com/apple/container) running:
+
+```bash
+tools/build
+bin/clam run -config clam.json -workspace ./project -- ./agent.sh
+```
+
+The command runs in a VM with a copy of the folder at `/workspace` and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, the workspace is copied to a new folder (`-out`, or `clam-out-<time>`) and both VMs are gone; the folder it came from is not touched. clam exits with the command's exit code, 125 when clam itself failed, or 130 when interrupted.
+
+- The whole folder is copied in, `.git` and `.env` too: the command can read all of it, and send it wherever a rule lets it.
+- The command wrote what comes out. Look it over, links and git hooks included, before running or opening it.
+
+`clam.json` says what the sandbox is and what it may reach:
+
+```json
+{
+  "image": "alpine:3.22",
+  "memoryMiB": 4096,
+  "pidsMax": 1024,
+  "env": {"LANG": "C.UTF-8"},
+  "rules": [
+    {"host": "github.com", "methods": ["GET", "POST"], "pathPrefix": "/me/project.git", "credential": "github"},
+    {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
+  ],
+  "credentials": [
+    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"}
+  ],
+  "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]}
+}
+```
+
+Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+
+## Layout
+
 The guest is always Linux; only the host differs by OS. Code that runs inside VMs goes under `guest/`, one folder for each VM, since each guards different things; `guest/confine` holds the Linux mechanisms both use. It is shared by every backend; the host side depends only on the interfaces in `host/`.
 
 | Path | What |
@@ -18,7 +55,8 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
-| `host/clamd` | the host side: keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; gives the gateway its secrets; makes each sandbox's CA |
+| `cmd/clam` | the `clam` command: reads `clam.json` and runs one sandbox |
+| `host/clamd` | the host side: starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; gives the gateway its secrets; makes each sandbox's CA |
 
 ## What the gateway lets out
 
