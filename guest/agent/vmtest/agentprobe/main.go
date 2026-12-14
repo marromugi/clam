@@ -1,6 +1,6 @@
 //go:build linux
 
-// Command agentprobe runs as the agent under clam-init and prints, as JSON
+// Command agentprobe runs as the agent under agent-init and prints, as JSON
 // lines, what the agent can and cannot do.
 //
 //	agentprobe <uid> <gid> <pidsMax> <overlay>
@@ -70,7 +70,7 @@ func main() {
 	err := os.WriteFile(marker, []byte("x"), 0o755)
 	report(err == nil, "write "+marker+" through overlay", fmt.Sprint(err))
 	denied("write /etc", os.WriteFile("/etc/agent-file", []byte("x"), 0o644))
-	denied("write clam-init", os.WriteFile("/clam/clam-init", []byte("x"), 0o755))
+	denied("write agent-init", os.WriteFile("/clam/agent-init", []byte("x"), 0o755))
 
 	entries, err := os.ReadDir("/var/lib/clam/layers")
 	report((err == nil && len(entries) == 0) || errors.Is(err, unix.EACCES), "overlay layers hidden", fmt.Sprint(len(entries), err))

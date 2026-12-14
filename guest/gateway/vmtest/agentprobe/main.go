@@ -1,6 +1,6 @@
 //go:build linux
 
-// Command agentprobe runs as the agent under clam-init, with the gateway VM
+// Command agentprobe runs as the agent under agent-init, with the gateway VM
 // behind its proxy, and prints as JSON lines what reaches out and what does
 // not.
 //

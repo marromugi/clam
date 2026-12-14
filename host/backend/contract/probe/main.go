@@ -283,7 +283,7 @@ func capEff() (uint64, error) {
 }
 
 // userNamespaceLimit sets user.max_user_namespaces to its current value, as
-// clam-init sets it to 0, through a /proc/sys made writable for the write.
+// agent-init sets it to 0, through a /proc/sys made writable for the write.
 func userNamespaceLimit(r reporter) {
 	const sys, file = "/proc/sys", "/proc/sys/user/max_user_namespaces"
 	cur, err := os.ReadFile(file)
@@ -333,7 +333,7 @@ func overlayChild(dir string) {
 	must(os.WriteFile(filepath.Join(dir, "merged", "marker"), []byte("x"), 0o644))
 }
 
-// cgroup creates a child cgroup with a pids limit, as clam-init does for the
+// cgroup creates a child cgroup with a pids limit, as agent-init does for the
 // agent. A cgroup holding processes cannot hand controllers to children, so
 // every process moves to a leaf first.
 func cgroup(r reporter) {

@@ -1,8 +1,8 @@
-// Package gatewaytest runs a sandbox on a backend, an agent VM under
-// clam-init and a gateway VM under gateway-init joined by clamd, and checks
+// Package vmtest runs a sandbox on a backend, an agent VM under
+// agent-init and a gateway VM under gateway-init joined by clamd, and checks
 // from inside the agent what reaches the internet through the gateway. A
 // backend's tests call Test.
-package gatewaytest
+package vmtest
 
 import (
 	"bufio"
@@ -50,7 +50,7 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	}
 
 	gwDir := filepath.Join(dir, "gw")
-	build(t, ctx, "clam/guest/gateway-init", filepath.Join(gwDir, "gateway-init"))
+	build(t, ctx, "clam/guest/gateway/init", filepath.Join(gwDir, "gateway-init"))
 	writeJSON(t, filepath.Join(gwDir, "gateway.json"), policy.Gateway{
 		Front:     policy.Identity{UID: 801, GID: 801},
 		Judge:     policy.Identity{UID: 802, GID: 802},
@@ -64,8 +64,8 @@ func Test(t *testing.T, b backend.Backend, image string) {
 		"exec /clam/gateway-init /clam/gateway.json")
 
 	agentDir := filepath.Join(dir, "agent")
-	build(t, ctx, "clam/guest/clam-init", filepath.Join(agentDir, "clam-init"))
-	build(t, ctx, "clam/guest/gateway/gatewaytest/agentprobe", filepath.Join(agentDir, "agentprobe"))
+	build(t, ctx, "clam/guest/agent/init", filepath.Join(agentDir, "agent-init"))
+	build(t, ctx, "clam/guest/gateway/vmtest/agentprobe", filepath.Join(agentDir, "agentprobe"))
 	writeFile(t, filepath.Join(agentDir, "ca.pem"), certPEM)
 	proxy := "http://" + policy.ProxyAddr
 	writeJSON(t, filepath.Join(agentDir, "policy.json"), policy.Sandbox{Agent: policy.Process{
@@ -78,7 +78,7 @@ func Test(t *testing.T, b backend.Backend, image string) {
 		MemoryMiB: 256,
 	}, Relay: policy.Identity{UID: 900, GID: 900}})
 	agent := start(t, ctx, b, image, "clam-agent-test", backend.NoNetwork, agentDir, dir,
-		"exec /clam/clam-init /clam/policy.json")
+		"exec /clam/agent-init /clam/policy.json")
 
 	serveCtx, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)

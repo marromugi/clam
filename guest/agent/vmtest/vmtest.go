@@ -1,7 +1,7 @@
-// Package inittest runs clam-init as PID 1 of a VM on a backend and checks,
+// Package vmtest runs agent-init as PID 1 of a VM on a backend and checks,
 // from inside the agent and from the host, what the agent can and cannot do.
 // A backend's tests call Test.
-package inittest
+package vmtest
 
 import (
 	"bufio"
@@ -50,7 +50,7 @@ func agentPolicy(overlays []string) policy.Sandbox {
 	}, Relay: policy.Identity{UID: 900, GID: 900}}
 }
 
-// Test runs clam-init on b, with image as the VM's root, as subtests of t:
+// Test runs agent-init on b, with image as the VM's root, as subtests of t:
 // "policy" runs the design's policy and expects every check to pass;
 // "no_overlay" leaves the overlay out and expects exactly its check to fail.
 // image must have /bin/sh.
@@ -84,14 +84,14 @@ func testNoOverlay(t *testing.T, b backend.Backend, image string) {
 	}
 }
 
-// runInit starts a VM with clam-init as PID 1 under sb and returns the checks
-// of clam-init and of the agent once the agent has exited.
+// runInit starts a VM with agent-init as PID 1 under sb and returns the checks
+// of agent-init and of the agent once the agent has exited.
 func runInit(t *testing.T, b backend.Backend, image string, sb policy.Sandbox) []check {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	clam := filepath.Join(dir, "clam")
-	for name, pkg := range map[string]string{"clam-init": "clam/guest/clam-init", "agentprobe": "clam/guest/clam-init/inittest/agentprobe"} {
+	for name, pkg := range map[string]string{"agent-init": "clam/guest/agent/init", "agentprobe": "clam/guest/agent/vmtest/agentprobe"} {
 		build(t, ctx, pkg, filepath.Join(clam, name))
 	}
 	spec, _ := json.Marshal(sb)
@@ -104,11 +104,11 @@ func runInit(t *testing.T, b backend.Backend, image string, sb policy.Sandbox) [
 	}
 
 	vm, err := b.Start(ctx, backend.Spec{
-		Name:  fmt.Sprintf("clam-init-test-%d", time.Now().UnixNano()),
+		Name:  fmt.Sprintf("agent-init-test-%d", time.Now().UnixNano()),
 		Image: image,
 		// /clam-ready is copied once /clam is complete: a binary still being
 		// written cannot be run.
-		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; exec /clam/clam-init /clam/policy.json"},
+		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; exec /clam/agent-init /clam/policy.json"},
 		Network: backend.NoNetwork,
 	})
 	if err != nil {
@@ -166,7 +166,7 @@ func overlayUnseen(t *testing.T, ctx context.Context, vm backend.VM, dir string)
 	return check{"agent writes to " + overlay + " unseen outside its namespace", errors.Is(err, fs.ErrNotExist), fmt.Sprint(err)}
 }
 
-// waitDone copies the log folder out until clam-init has marked it done.
+// waitDone copies the log folder out until agent-init has marked it done.
 func waitDone(t *testing.T, ctx context.Context, vm backend.VM, dir string) string {
 	t.Helper()
 	deadline := time.Now().Add(time.Minute)
@@ -178,7 +178,7 @@ func waitDone(t *testing.T, ctx context.Context, vm backend.VM, dir string) stri
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("clam-init did not finish within a minute")
+			t.Fatal("agent-init did not finish within a minute")
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

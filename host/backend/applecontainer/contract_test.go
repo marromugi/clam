@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"clam/guest/clam-init/inittest"
-	"clam/guest/gateway/gatewaytest"
+	agentvm "clam/guest/agent/vmtest"
+	gatewayvm "clam/guest/gateway/vmtest"
 	"clam/host/backend"
 	"clam/host/backend/contract"
 )
@@ -28,12 +28,12 @@ func TestContract(t *testing.T) {
 	contract.Test(t, New(), image())
 }
 
-func TestGateway(t *testing.T) {
-	gatewaytest.Test(t, New(), image())
+func TestGatewayVM(t *testing.T) {
+	gatewayvm.Test(t, New(), image())
 }
 
-func TestClamInit(t *testing.T) {
-	inittest.Test(t, New(), image())
+func TestAgentVM(t *testing.T) {
+	agentvm.Test(t, New(), image())
 }
 
 // TestContractCatches breaks one guarantee at a time and expects exactly the

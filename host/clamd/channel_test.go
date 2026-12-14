@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"clam/guest/relay"
+	"clam/guest/agent/relay"
 	"clam/host/backend"
 	"clam/host/clamd"
 	"clam/protocol"

@@ -1,6 +1,6 @@
 //go:build linux
 
-// Command clam-init is PID 1 of the agent VM. It applies a policy.Sandbox.
+// Command agent-init is PID 1 of the agent VM. It applies a policy.Sandbox.
 // It starts the relay as its own uid with no privileges, listening on
 // protocol.ChannelPath for the host and on policy.ProxyAddr in the agent's
 // network namespace for the agent.
@@ -9,7 +9,7 @@
 // writable to it alone, with no capabilities and no_new_privs set. No
 // process in the VM may make a user namespace.
 //
-//	clam-init <policy.json>
+//	agent-init <policy.json>
 //
 // It writes the agent's output to LogDir/agent.log and its own checks, as
 // JSON lines, to LogDir/init.log; LogDir/done appears once the agent exits.
@@ -27,15 +27,15 @@ import (
 	"syscall"
 	"time"
 
+	"clam/guest/agent/relay"
 	"clam/guest/confine"
-	"clam/guest/relay"
 	"clam/policy"
 	"clam/protocol"
 )
 
 const (
 	LogDir = "/var/log/clam"
-	// relayArg runs clam-init as the relay, with the channel listener on fd 3
+	// relayArg runs agent-init as the relay, with the channel listener on fd 3
 	// and the agent's proxy listener on fd 4.
 	relayArg = "--relay"
 )
@@ -50,12 +50,12 @@ func main() {
 		return
 	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: clam-init <policy.json>")
+		fmt.Fprintln(os.Stderr, "usage: agent-init <policy.json>")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1]); err != nil {
-		fmt.Fprintln(os.Stderr, "clam-init:", err)
-		note(false, "clam-init", err.Error())
+		fmt.Fprintln(os.Stderr, "agent-init:", err)
+		note(false, "agent-init", err.Error())
 	}
 	finish()
 }
@@ -171,7 +171,7 @@ func runRelay() {
 	listener := func(fd uintptr, name string) net.Listener {
 		l, err := net.FileListener(os.NewFile(fd, name))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "clam-init: relay: %s: %v\n", name, err)
+			fmt.Fprintf(os.Stderr, "agent-init: relay: %s: %v\n", name, err)
 			os.Exit(1)
 		}
 		return l
@@ -182,6 +182,6 @@ func runRelay() {
 		Wait:    30 * time.Second,
 	}
 	err := r.Run(context.Background())
-	fmt.Fprintln(os.Stderr, "clam-init: relay:", err)
+	fmt.Fprintln(os.Stderr, "agent-init: relay:", err)
 	os.Exit(1)
 }

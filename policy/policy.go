@@ -1,4 +1,4 @@
-// Package policy is the sandbox spec the host writes and clam-init applies
+// Package policy is the sandbox spec the host writes and agent-init applies
 // inside the agent VM. Host and guest share it; it depends on neither.
 package policy
 
@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 )
 
-// Sandbox is what clam-init sets up.
+// Sandbox is what agent-init sets up.
 type Sandbox struct {
 	Agent Process `json:"agent"`
 	// Relay is who the relay runs as. It must differ from every sender.
@@ -27,7 +27,7 @@ type Identity struct {
 // network namespace: only the agent reaches it.
 const ProxyAddr = "127.0.0.1:3128"
 
-// Process is one sender clam-init starts.
+// Process is one sender agent-init starts.
 type Process struct {
 	Command []string `json:"command"`
 	Dir     string   `json:"dir"`
