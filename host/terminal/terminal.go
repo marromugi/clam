@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -120,3 +121,30 @@ func leaves(typed []byte) bool {
 // output, a hidden cursor and its shape, colours.
 const reset = "\x1b[?2026l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[?2031l" +
 	"\x1b[<u\x1b[>4m\x1b[?1l\x1b>\x1b[?1049l\x1b[r\x1b[?25h\x1b[0 q\x1b[0m\x1b(B\r\n"
+
+// ReadSecret writes prompt to out and reads a line from in without showing it.
+func ReadSecret(in, out *os.File, prompt string) (string, error) {
+	fd := int(in.Fd())
+	before, err := term.GetState(fd)
+	if err != nil {
+		return "", err
+	}
+	// Ctrl-C ends clam here, and must not leave typing unshown.
+	interrupted, done := make(chan os.Signal, 1), make(chan struct{})
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer close(done)
+	defer signal.Stop(interrupted)
+	go func() {
+		select {
+		case <-interrupted:
+			term.Restore(fd, before)
+			out.WriteString("\r\n")
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	out.WriteString(prompt)
+	b, err := term.ReadPassword(fd)
+	out.WriteString("\r\n")
+	return strings.TrimSpace(string(b)), err
+}

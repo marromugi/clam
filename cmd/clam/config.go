@@ -105,8 +105,9 @@ func readConfig(r io.Reader, image string, repo *clamd.Repo, getenv func(string)
 }
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
-// empty, with what Claude Code needs.
-func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(string) string) (clamd.SandboxSpec, error) {
+// empty, with what Claude Code needs. ask is for a variable that is needed and
+// not set.
+func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(string) string, ask func(name, what string) (string, error)) (clamd.SandboxSpec, error) {
 	var spec clamd.SandboxSpec
 	var err error
 	if path == "" {
@@ -118,7 +119,9 @@ func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(strin
 		return spec, err
 	}
 	if c.Key = getenv("ANTHROPIC_API_KEY"); c.Key == "" {
-		return spec, errors.New("$ANTHROPIC_API_KEY is not set")
+		if c.Key, err = ask("ANTHROPIC_API_KEY", "an API key of the Claude Console"); err != nil {
+			return spec, err
+		}
 	}
 	if err := c.Apply(&spec); err != nil {
 		return spec, err
@@ -128,7 +131,9 @@ func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(strin
 	}
 	token := getenv("GITHUB_TOKEN")
 	if token == "" && repo.Branch != "" {
-		return spec, errors.New("-push: $GITHUB_TOKEN is not set")
+		if token, err = ask("GITHUB_TOKEN", "a GitHub token that may write to "+repo.Name); err != nil {
+			return spec, err
+		}
 	}
 	if token != "" {
 		repo.Credential = "clam-github"

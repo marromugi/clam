@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -95,10 +96,35 @@ func TestParseClaude(t *testing.T) {
 	}
 }
 
+func noAsk(name, _ string) (string, error) { return "", errors.New(name) }
+
+func TestClaudeSpecAsks(t *testing.T) {
+	var asked []string
+	ask := func(name, _ string) (string, error) {
+		asked = append(asked, name)
+		return "typed-" + name, nil
+	}
+	none := func(string) string { return "" }
+	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{}, none, ask)
+	if err != nil || !slices.Equal(asked, []string{"ANTHROPIC_API_KEY", "GITHUB_TOKEN"}) {
+		t.Fatalf("asked %q, %v", asked, err)
+	}
+	for i, name := range asked {
+		if got := spec.Secrets[i].Value; got != "typed-"+name {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	// A public repository needs no token to fetch.
+	asked = nil
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{}, none, ask); err != nil || len(asked) != 1 {
+		t.Errorf("asked %q, %v", asked, err)
+	}
+}
+
 func TestClaudeSpec(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
 	get := func(name string) string { return env[name] }
-	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "fix it"}, get)
+	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "fix it"}, get, noAsk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,14 +145,14 @@ func TestClaudeSpec(t *testing.T) {
 	}
 
 	delete(env, "GITHUB_TOKEN")
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{Prompt: "p"}, get); err != nil {
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{Prompt: "p"}, get, noAsk); err != nil {
 		t.Errorf("public repository: %v", err)
 	}
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "p"}, get); err == nil {
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "p"}, get, noAsk); err == nil {
 		t.Error("push with no token accepted")
 	}
 	delete(env, "ANTHROPIC_API_KEY")
-	if _, err := claudeSpec("", nil, clamd.Claude{Prompt: "p"}, get); err == nil {
+	if _, err := claudeSpec("", nil, clamd.Claude{Prompt: "p"}, get, noAsk); err == nil {
 		t.Error("no key accepted")
 	}
 }

@@ -49,7 +49,7 @@ bin/clam claude -repo owner/name -push -p "fix the failing test"
 
 With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
 
-- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. Both stay in the gateway VM.
+- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. clam asks for one that is needed and not set. Both stay in the gateway VM.
 - No `clam.json` is needed. One given with `-config` adds to what the sandbox may reach: a package registry, for example. Without it that is the model, the key's organization settings for Claude Code, and the repository.
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none.
 - Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.

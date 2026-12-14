@@ -11,6 +11,8 @@
 // a copy of the folder. With -push its work ends up on a new branch under
 // clam/; otherwise, or when the push fails, what it left is copied to a new
 // folder. clam prints what the command prints and exits with its exit code.
+// clam claude asks for a key it needs and does not find in the environment.
+//
 // clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
 // key in $ANTHROPIC_API_KEY stays in the gateway VM. No clam.json is needed: one
@@ -170,7 +172,7 @@ func run(verb string, args []string) (code int, err error) {
 		Flush() error
 	}
 	if o.claude != nil {
-		spec, err = claudeSpec(o.config, o.repo, *o.claude, os.Getenv)
+		spec, err = claudeSpec(o.config, o.repo, *o.claude, os.Getenv, askSecret)
 		stdout = &progress{w: os.Stdout}
 	} else {
 		spec, err = openConfig(o.config, "", o.repo, os.Getenv)
@@ -286,4 +288,17 @@ func terminalEnv(getenv func(string) string) []string {
 		}
 	}
 	return env
+}
+
+// askSecret asks in this terminal for what the variable name would hold.
+func askSecret(name, what string) (string, error) {
+	missing := fmt.Errorf("$%s is not set: want %s", name, what)
+	if !terminal.Is(os.Stdin) {
+		return "", missing
+	}
+	value, err := terminal.ReadSecret(os.Stdin, os.Stderr, fmt.Sprintf("$%s is not set. Paste %s (not shown): ", name, what))
+	if err == nil && value == "" {
+		err = missing
+	}
+	return value, err
 }
