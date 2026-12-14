@@ -1,0 +1,9 @@
+{
+  "image": "clam-git:latest",
+  "memoryMiB": 1024,
+  "pidsMax": 256,
+  "repo": {"credential": "github"},
+  "credentials": [
+    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"}
+  ]
+}

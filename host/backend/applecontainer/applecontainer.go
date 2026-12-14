@@ -38,6 +38,9 @@ func networkFlags(n backend.Network) []string {
 var initCaps = []string{"--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SYS_RESOURCE", "--cap-add", "CAP_NET_ADMIN"}
 
 func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, error) {
+	if len(spec.Init) == 0 {
+		return nil, fmt.Errorf("start %s: no init", spec.Name)
+	}
 	// macOS limits unix socket paths to 104 bytes; temp folders of tests run long.
 	dir, err := os.MkdirTemp("", "clam-")
 	if err != nil {
@@ -45,6 +48,20 @@ func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, err
 	}
 	v := &vm{name: spec.Name, dir: dir, channel: filepath.Join(dir, "channel.sock")}
 
+	if _, err := run(ctx, b.runArgs(spec, v.channel)...); err != nil {
+		// Cut short, it may have left the VM half made or running.
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		run(clean, "delete", "--force", spec.Name)
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
+	}
+	return v, nil
+}
+
+// runArgs are the arguments of `container` that start spec's VM with its
+// channel at the host path channel.
+func (b *Backend) runArgs(spec backend.Spec, channel string) []string {
 	nf, caps := networkFlags, initCaps
 	if b.networkFlags != nil {
 		nf = b.networkFlags
@@ -62,17 +79,10 @@ func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, err
 	if spec.MemoryMiB > 0 {
 		args = append(args, "--memory", strconv.Itoa(spec.MemoryMiB)+"M")
 	}
-	args = append(args, "--publish-socket", v.channel+":"+backend.ChannelPath, spec.Image)
-	args = append(args, spec.Init...)
-	if _, err := run(ctx, args...); err != nil {
-		// Cut short, it may have left the VM half made or running.
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		run(clean, "delete", "--force", spec.Name)
-		os.RemoveAll(dir)
-		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
-	}
-	return v, nil
+	args = append(args, "--publish-socket", channel+":"+backend.ChannelPath)
+	// Init is PID 1 and root whatever entrypoint and user the image names.
+	args = append(args, "--user", "0:0", "--entrypoint", spec.Init[0], spec.Image)
+	return append(args, spec.Init[1:]...)
 }
 
 type vm struct {
