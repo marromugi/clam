@@ -14,6 +14,9 @@ import (
 // CAP_SYS_RESOURCE. The backend mounts /proc/sys read-only; it is made
 // writable for the write and read-only again.
 func DenyUserNamespaces() error {
+	if leftOut("user_namespaces") {
+		return nil
+	}
 	const sys = "/proc/sys"
 	if err := unix.Mount("", sys, "", unix.MS_REMOUNT|unix.MS_BIND, ""); err != nil {
 		return fmt.Errorf("remount %s writable: %w", sys, err)

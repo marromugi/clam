@@ -157,37 +157,17 @@ func run(policyPath string) error {
 			return fmt.Errorf("start %s: %w", p.name, err)
 		}
 		pids[cmd.Process.Pid] = p.name
-		if err := noteConfined(p.name, cmd.Process.Pid, p.id.UID); err != nil {
-			return err
+		ok, detail, err := confine.Check(cmd.Process.Pid, p.id.UID)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
 		}
+		note(ok, p.name+" runs confined", detail)
 		if !p.network {
 			ifs := interfaces(cmd.Process.Pid)
 			note(len(ifs) == 1 && ifs[0] == "lo", p.name+" sees only lo", strings.Join(ifs, ","))
 		}
 	}
 	return os.WriteFile(filepath.Join(LogDir, "ready"), nil, 0o644)
-}
-
-// noteConfined waits until pid runs as uid, past confine's stage, and notes
-// the privileges it runs with.
-func noteConfined(name string, pid, uid int) error {
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		st := status(pid)
-		if strings.HasPrefix(st["Uid"], fmt.Sprintf("%d\t", uid)) {
-			ok := st["NoNewPrivs"] == "1"
-			for _, f := range []string{"CapPrm", "CapEff", "CapBnd", "CapAmb"} {
-				ok = ok && st[f] == "0000000000000000"
-			}
-			note(ok, name+" runs confined", fmt.Sprintf("pid %d Uid %s CapEff %s CapBnd %s NoNewPrivs %s",
-				pid, st["Uid"], st["CapEff"], st["CapBnd"], st["NoNewPrivs"]))
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s: not running as uid %d after 10s: %v", name, uid, st)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 // interfaces lists the network interfaces pid's network namespace holds.
@@ -200,17 +180,6 @@ func interfaces(pid int) []string {
 		}
 	}
 	return ifs
-}
-
-func status(pid int) map[string]string {
-	m := map[string]string{}
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	for _, line := range strings.Split(string(b), "\n") {
-		if k, v, ok := strings.Cut(line, ":"); ok {
-			m[k] = strings.TrimSpace(v)
-		}
-	}
-	return m
 }
 
 // reap stays PID 1, reaping orphans and noting when a gateway process ends.

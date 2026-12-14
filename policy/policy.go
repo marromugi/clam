@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // Sandbox is what agent-init sets up.
@@ -35,12 +36,19 @@ type Process struct {
 	// UID and GID the process runs as. Never 0.
 	UID int `json:"uid"`
 	GID int `json:"gid"`
-	// Overlays are system folders the process sees as writable: its writes go
-	// to a layer of its own, unseen by every other process in the VM.
-	Overlays []string `json:"overlays"`
+	// Workspace is the folder the process shares with the rest of the VM, so
+	// the host can copy it out; agent-init gives it to UID and GID. What the
+	// process writes anywhere else only it sees.
+	Workspace string `json:"workspace"`
 	// PidsMax and MemoryMiB limit the process's cgroup. Both must be set.
 	PidsMax   int `json:"pidsMax"`
 	MemoryMiB int `json:"memoryMiB"`
+}
+
+// systemFolders are what a Linux root and clam use.
+var systemFolders = []string{
+	"/bin", "/boot", "/clam", "/clam-layers", "/clam-ready", "/dev", "/etc", "/home", "/lib", "/lib64",
+	"/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var",
 }
 
 // Validate reports the first field that would leave the process unconfined.
@@ -60,10 +68,9 @@ func (s Sandbox) Validate() error {
 	if s.Relay.UID == p.UID {
 		return fmt.Errorf("relay: uid %d is the agent's", p.UID)
 	}
-	for _, o := range p.Overlays {
-		if !filepath.IsAbs(o) || filepath.Clean(o) != o || o == "/" {
-			return fmt.Errorf("agent: overlay %q: must be a clean absolute path below /", o)
-		}
+	// A system folder here would be handed to the agent for the whole VM.
+	if w := p.Workspace; filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
+		return fmt.Errorf("agent: workspace %q: must be a top-level folder of its own", w)
 	}
 	return nil
 }

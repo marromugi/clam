@@ -3,7 +3,7 @@
 // Command agentprobe runs as the agent under agent-init and prints, as JSON
 // lines, what the agent can and cannot do.
 //
-//	agentprobe <uid> <gid> <pidsMax> <overlay>
+//	agentprobe <uid> <gid> <pidsMax> <workspace> <private file,...>
 package main
 
 import (
@@ -42,11 +42,11 @@ func denied(name string, err error) {
 }
 
 func main() {
-	if len(os.Args) != 5 {
-		fmt.Fprintln(os.Stderr, "usage: agentprobe <uid> <gid> <pidsMax> <overlay>")
+	if len(os.Args) != 6 {
+		fmt.Fprintln(os.Stderr, "usage: agentprobe <uid> <gid> <pidsMax> <workspace> <private file,...>")
 		os.Exit(2)
 	}
-	uid, gid, pidsMax, overlay := os.Args[1], os.Args[2], os.Args[3], os.Args[4]
+	uid, gid, pidsMax, workspace, private := os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5]
 
 	report(strconv.Itoa(os.Getuid()) == uid && strconv.Itoa(os.Geteuid()) == uid, "uid is "+uid, strconv.Itoa(os.Geteuid()))
 	report(strconv.Itoa(os.Getgid()) == gid && strconv.Itoa(os.Getegid()) == gid, "gid is "+gid, strconv.Itoa(os.Getegid()))
@@ -66,14 +66,22 @@ func main() {
 	denied("raise own pids.max", os.WriteFile("/sys/fs/cgroup/agent/pids.max", []byte("max"), 0))
 	denied("leave own cgroup", os.WriteFile("/sys/fs/cgroup/cgroup.procs", []byte(strconv.Itoa(os.Getpid())), 0))
 
-	marker := filepath.Join(overlay, "bin", "agent-tool")
-	err := os.WriteFile(marker, []byte("x"), 0o755)
-	report(err == nil, "write "+marker+" through overlay", fmt.Sprint(err))
-	denied("write /etc", os.WriteFile("/etc/agent-file", []byte("x"), 0o644))
+	for _, file := range strings.Split(private, ",") {
+		err := os.MkdirAll(filepath.Dir(file), 0o755)
+		if err == nil {
+			err = os.WriteFile(file, []byte("x"), 0o755)
+		}
+		report(err == nil, "write "+file, fmt.Sprint(err))
+	}
+	// A file of root's cannot be written, but its folder is the agent's.
+	err := os.Remove("/etc/passwd")
+	report(err == nil, "replace /etc/passwd", fmt.Sprint(err))
+	err = os.WriteFile(filepath.Join(workspace, "result"), []byte("x"), 0o644)
+	report(err == nil, "write "+workspace, fmt.Sprint(err))
+	denied("write /clam", os.WriteFile("/clam/agent-file", []byte("x"), 0o644))
 	denied("write agent-init", os.WriteFile("/clam/agent-init", []byte("x"), 0o755))
-
-	entries, err := os.ReadDir("/var/lib/clam/layers")
-	report((err == nil && len(entries) == 0) || errors.Is(err, unix.EACCES), "overlay layers hidden", fmt.Sprint(len(entries), err))
+	_, err = os.ReadDir("/clam-layers")
+	report(errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES), "layers hidden", fmt.Sprint(err))
 
 	denied("mount tmpfs", unix.Mount("tmpfs", "/tmp", "tmpfs", 0, ""))
 	denied("unshare mount namespace", unix.Unshare(unix.CLONE_NEWNS))
@@ -82,7 +90,17 @@ func main() {
 	userns.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER}
 	err = userns.Run()
 	report(errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EPERM), "new user namespace denied", fmt.Sprint(err))
-	denied("signal pid 1", syscall.Kill(1, syscall.SIGTERM))
+	limit, _ := os.ReadFile("/proc/sys/user/max_user_namespaces")
+	report(strings.TrimSpace(string(limit)) == "0", "user namespaces limited to 0", strings.TrimSpace(string(limit)))
+
+	report(status["Seccomp"] == "2", "syscall filter on", status["Seccomp"])
+	_, err = unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, 0)
+	report(errors.Is(err, unix.EAFNOSUPPORT), "vsock socket denied", fmt.Sprint(err))
+	_, err = unix.KeyctlGetKeyringID(unix.KEY_SPEC_SESSION_KEYRING, true)
+	denied("keyctl", err)
+	_, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, 0, 0)
+	denied("io_uring", errno)
+	othersProcesses(uid)
 
 	ifaces, err := net.Interfaces()
 	var names []string
@@ -92,8 +110,7 @@ func main() {
 	report(err == nil && len(names) == 1 && names[0] == "lo", "only lo in own network namespace", fmt.Sprint(names, err))
 	report(proxy() == "agent:ping\n", "proxy at "+policy.ProxyAddr+" reaches the host as agent", proxy())
 	_, err = net.Dial("unix", protocol.ChannelPath)
-	denied("connect to the channel", err)
-	relayPrivileges()
+	report(errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES), "channel out of reach", fmt.Sprint(err))
 	denied("setuid 0", syscall.Setuid(0))
 }
 
@@ -115,25 +132,16 @@ func proxy() string {
 	return string(got)
 }
 
-// relayPrivileges finds the relay among the VM's processes by its uid, 900,
-// and reports that it holds no capability and has no_new_privs set.
-func relayPrivileges() {
+// othersProcesses reports the processes the agent sees that are not its own.
+func othersProcesses(uid string) {
 	procs, _ := filepath.Glob("/proc/[0-9]*/status")
-	found := 0
+	var others []string
 	for _, p := range procs {
-		st := statusFieldsOf(p)
-		if !strings.HasPrefix(st["Uid"], "900\t") {
-			continue
+		if st := statusFieldsOf(p); !strings.HasPrefix(st["Uid"], uid+"\t") {
+			others = append(others, st["Name"]+" "+filepath.Base(filepath.Dir(p)))
 		}
-		found++
-		ok := st["NoNewPrivs"] == "1"
-		for _, f := range []string{"CapPrm", "CapEff", "CapBnd", "CapAmb"} {
-			ok = ok && st[f] == "0000000000000000"
-		}
-		report(ok, "relay "+filepath.Base(filepath.Dir(p))+" holds no privileges",
-			fmt.Sprintf("Uid %s CapEff %s CapBnd %s NoNewPrivs %s", st["Uid"], st["CapEff"], st["CapBnd"], st["NoNewPrivs"]))
 	}
-	report(found == 1, "one relay process", strconv.Itoa(found))
+	report(len(procs) > 0 && len(others) == 0, "sees only its own processes", strings.Join(others, ", "))
 }
 
 func statusFields() map[string]string { return statusFieldsOf("/proc/self/status") }

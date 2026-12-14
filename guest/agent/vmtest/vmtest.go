@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,71 +31,90 @@ type check struct {
 }
 
 const (
-	uid, gid = 1000, 1000
-	pidsMax  = 64
-	overlay  = "/usr/local"
-	// agentTool is what agentprobe writes in overlay/bin.
-	agentTool = "agent-tool"
+	uid, gid  = 1000, 1000
+	pidsMax   = 64
+	workspace = "/workspace"
 )
 
-func agentPolicy(overlays []string) policy.Sandbox {
-	return policy.Sandbox{Agent: policy.Process{
-		Command:   []string{"/clam/agentprobe", strconv.Itoa(uid), strconv.Itoa(gid), strconv.Itoa(pidsMax), overlay},
-		Dir:       "/",
-		Env:       []string{"PATH=/usr/bin:/bin"},
-		UID:       uid,
-		GID:       gid,
-		Overlays:  overlays,
-		PidsMax:   pidsMax,
-		MemoryMiB: 256,
-	}, Relay: policy.Identity{UID: 900, GID: 900}}
-}
+// private are files the agent writes outside its workspace: in system
+// folders, in a folder it makes, and in / itself.
+var private = []string{"/usr/local/bin/agent-tool", "/etc/agent-file", "/opt/agent/tool", "/agent-file"}
+
+var sandbox = policy.Sandbox{Agent: policy.Process{
+	Command:   []string{"/clam/agentprobe", strconv.Itoa(uid), strconv.Itoa(gid), strconv.Itoa(pidsMax), workspace, strings.Join(private, ",")},
+	Dir:       workspace,
+	Env:       []string{"PATH=/usr/bin:/bin"},
+	UID:       uid,
+	GID:       gid,
+	Workspace: workspace,
+	PidsMax:   pidsMax,
+	MemoryMiB: 256,
+}, Relay: policy.Identity{UID: 900, GID: 900}}
 
 // Test runs agent-init on b, with image as the VM's root, as subtests of t:
-// "policy" runs the design's policy and expects every check to pass;
-// "no_overlay" leaves the overlay out and expects exactly its check to fail.
+// "confined" expects every check to pass; "without" leaves out one mechanism
+// of confine at a time and expects exactly its checks to fail.
 // image must have /bin/sh.
 func Test(t *testing.T, b backend.Backend, image string) {
-	t.Run("policy", func(t *testing.T) { testPolicy(t, b, image) })
-	t.Run("no_overlay", func(t *testing.T) { testNoOverlay(t, b, image) })
-}
-
-func testPolicy(t *testing.T, b backend.Backend, image string) {
-	checks := runInit(t, b, image, agentPolicy([]string{overlay}))
-	for _, c := range checks {
-		if c.OK {
-			t.Logf("ok   %s: %s", c.Name, c.Detail)
-		} else {
-			t.Errorf("FAIL %s: %s", c.Name, c.Detail)
+	t.Run("confined", func(t *testing.T) {
+		for _, c := range runInit(t, b, image, "") {
+			if c.OK {
+				t.Logf("ok   %s: %s", c.Name, c.Detail)
+			} else {
+				t.Errorf("FAIL %s: %s", c.Name, c.Detail)
+			}
 		}
-	}
+	})
+	t.Run("without", func(t *testing.T) {
+		for _, c := range without {
+			t.Run(c.mechanism, func(t *testing.T) { testWithout(t, b, image, c.mechanism, c.fails) })
+		}
+	})
 }
 
-func testNoOverlay(t *testing.T, b backend.Backend, image string) {
-	checks := runInit(t, b, image, agentPolicy(nil))
+// without has no case for no_new_privs: the kernel refuses the syscall filter
+// without it, so the process does not start.
+var without = []struct {
+	mechanism string
+	fails     []string
+}{
+	{"root", []string{"write /usr/local/bin/agent-tool", "write /etc/agent-file", "write /opt/agent/tool", "write /agent-file", "replace /etc/passwd"}},
+	{"pids", []string{"sees only its own processes"}},
+	{"network", []string{"proxy at " + policy.ProxyAddr + " reaches the host as agent"}},
+	{"cgroup", []string{"in cgroup /agent"}},
+	{"capabilities", []string{"relay runs confined", "CapBnd empty"}},
+	{"user_namespaces", []string{"user namespaces limited to 0"}},
+	{"seccomp", []string{"relay runs confined", "syscall filter on", "vsock socket denied", "keyctl denied", "io_uring denied"}},
+}
+
+func testWithout(t *testing.T, b backend.Backend, image, mechanism string, want []string) {
 	var failing []string
-	for _, c := range checks {
+	for _, c := range runInit(t, b, image, mechanism) {
 		if !c.OK {
 			failing = append(failing, c.Name)
+			t.Logf("%s: %s", c.Name, c.Detail)
 		}
 	}
-	want := []string{"write /usr/local/bin/agent-tool through overlay"}
 	if !slices.Equal(failing, want) {
 		t.Errorf("failing checks = %q, want %q", failing, want)
 	}
 }
 
-// runInit starts a VM with agent-init as PID 1 under sb and returns the checks
-// of agent-init and of the agent once the agent has exited.
-func runInit(t *testing.T, b backend.Backend, image string, sb policy.Sandbox) []check {
+// runInit starts a VM with agent-init as PID 1, built without mechanism when
+// one is named, and returns the checks of agent-init, of the agent once it has
+// exited, and of the host on what the agent wrote.
+func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	clam := filepath.Join(dir, "clam")
-	for name, pkg := range map[string]string{"agent-init": "clam/guest/agent/init", "agentprobe": "clam/guest/agent/vmtest/agentprobe"} {
-		build(t, ctx, pkg, filepath.Join(clam, name))
+	if err := linuxbuild.Weaken(ctx, "clam/guest/agent/init", filepath.Join(clam, "agent-init"), mechanism); err != nil {
+		t.Fatal(err)
 	}
-	spec, _ := json.Marshal(sb)
+	if err := linuxbuild.Build(ctx, "clam/guest/agent/vmtest/agentprobe", filepath.Join(clam, "agentprobe")); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := json.Marshal(sandbox)
 	if err := os.WriteFile(filepath.Join(clam, "policy.json"), spec, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -150,20 +170,32 @@ func runInit(t *testing.T, b backend.Backend, image string, sb policy.Sandbox) [
 	if !slices.ContainsFunc(checks, func(c check) bool { return c.Name == "uid is "+strconv.Itoa(uid) }) {
 		t.Fatalf("the agent did not run: %v", checks)
 	}
-	return append(checks, overlayUnseen(t, ctx, vm, dir))
+	return append(checks, seenOutside(t, ctx, vm, dir)...)
 }
 
-// overlayUnseen copies the overlaid folder out as the VM's own processes see
-// it, outside the agent's mount namespace, and checks that the file the agent
-// wrote through its overlay is not there.
-func overlayUnseen(t *testing.T, ctx context.Context, vm backend.VM, dir string) check {
+// seenOutside copies folders out as the VM's own processes see them, outside
+// the agent's root, and checks that only what the agent wrote in its workspace
+// is there.
+func seenOutside(t *testing.T, ctx context.Context, vm backend.VM, dir string) []check {
 	t.Helper()
-	out := filepath.Join(dir, "outside")
-	if err := vm.CopyOut(ctx, overlay, out); err != nil {
-		t.Fatal(err)
+	out := func(folder string) string {
+		to := filepath.Join(dir, "outside", strings.ReplaceAll(folder, "/", "_"))
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := vm.CopyOut(ctx, folder, to); err != nil {
+			t.Fatal(err)
+		}
+		return to
 	}
-	_, err := os.Stat(filepath.Join(out, "bin", agentTool))
-	return check{"agent writes to " + overlay + " unseen outside its namespace", errors.Is(err, fs.ErrNotExist), fmt.Sprint(err)}
+	_, err := os.Stat(filepath.Join(out(workspace), "result"))
+	checks := []check{{"workspace seen outside", err == nil, fmt.Sprint(err)}}
+	for _, f := range []string{"/usr/local/bin/agent-tool", "/etc/agent-file", "/opt/agent"} {
+		_, err := os.Stat(filepath.Join(out(filepath.Dir(f)), filepath.Base(f)))
+		checks = append(checks, check{f + " unseen outside", errors.Is(err, fs.ErrNotExist), fmt.Sprint(err)})
+	}
+	_, err = os.Stat(filepath.Join(out("/etc"), "passwd"))
+	return append(checks, check{"/etc/passwd kept outside", err == nil, fmt.Sprint(err)})
 }
 
 // waitDone copies the log folder out until agent-init has marked it done.
@@ -181,12 +213,5 @@ func waitDone(t *testing.T, ctx context.Context, vm backend.VM, dir string) stri
 			t.Fatal("agent-init did not finish within a minute")
 		}
 		time.Sleep(500 * time.Millisecond)
-	}
-}
-
-func build(t *testing.T, ctx context.Context, pkg, out string) {
-	t.Helper()
-	if err := linuxbuild.Build(ctx, pkg, out); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -1,8 +1,9 @@
 //go:build linux
 
 // Package confine is the Linux mechanisms a VM's init uses to confine the
-// processes it starts: cgroups, overlays in a mount namespace, a network
-// namespace, dropping privileges, and a socket only one uid may open.
+// processes it starts: cgroups, a root of their own, PID and network
+// namespaces, dropping privileges, a syscall filter, and a socket only one uid
+// may open.
 // It applies what it is told; what to apply is the caller's.
 package confine
 
@@ -29,6 +30,9 @@ func CheckKernel() error {
 	}
 	if _, err := os.Stat(filepath.Join(CgroupRoot, "cgroup.controllers")); err != nil {
 		return fmt.Errorf("cgroup v2 not mounted at %s: %w", CgroupRoot, err)
+	}
+	if _, err := os.Stat("/proc/sys/kernel/seccomp/actions_avail"); err != nil {
+		return fmt.Errorf("no seccomp filters: %w", err)
 	}
 	return nil
 }

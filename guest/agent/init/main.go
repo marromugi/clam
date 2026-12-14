@@ -5,9 +5,10 @@
 // protocol.ChannelPath for the host and on policy.ProxyAddr in the agent's
 // network namespace for the agent.
 // It starts the agent under its own uid, in its own cgroup with limits, in
-// its own mount namespace where the policy's overlays make system folders
-// writable to it alone, with no capabilities and no_new_privs set. No
-// process in the VM may make a user namespace.
+// its own PID namespace, and with a root of its own: it may write anywhere in
+// it, and only its workspace is seen by the rest of the VM. It has no
+// capabilities, no_new_privs set, and the syscall filter on. No process in the
+// VM may make a user namespace.
 //
 //	agent-init <policy.json>
 //
@@ -84,9 +85,6 @@ func run(policyPath string) error {
 		return fmt.Errorf("cgroup: %w", err)
 	}
 	defer cg.Close()
-	if err := confine.PrepareOverlays(sb.Agent.Overlays, sb.Agent.UID, sb.Agent.GID); err != nil {
-		return err
-	}
 	netns, proxy, err := confine.NewNetwork(policy.ProxyAddr)
 	if err != nil {
 		return fmt.Errorf("agent network: %w", err)
@@ -110,6 +108,11 @@ func run(policyPath string) error {
 		return fmt.Errorf("start relay: %w", err)
 	}
 	relayPid = relay.Process.Pid
+	ok, detail, err := confine.Check(relayPid, sb.Relay.UID)
+	if err != nil {
+		return fmt.Errorf("relay: %w", err)
+	}
+	note(ok, "relay runs confined", detail)
 
 	logf, err := os.OpenFile(filepath.Join(LogDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -118,16 +121,17 @@ func run(policyPath string) error {
 	defer logf.Close()
 	a := sb.Agent
 	agent, err := confine.Launch{
-		Command:  a.Command,
-		Dir:      a.Dir,
-		Env:      a.Env,
-		UID:      a.UID,
-		GID:      a.GID,
-		Network:  netns,
-		Overlays: a.Overlays,
-		Cgroup:   cg,
-		Stdout:   logf,
-		Stderr:   logf,
+		Command: a.Command,
+		Dir:     a.Dir,
+		Env:     a.Env,
+		UID:     a.UID,
+		GID:     a.GID,
+		Network: netns,
+		Root:    &confine.Root{ReadOnly: []string{filepath.Dir(policyPath)}, Shared: []string{a.Workspace}},
+		OwnPIDs: true,
+		Cgroup:  cg,
+		Stdout:  logf,
+		Stderr:  logf,
 	}.Start()
 	if err != nil {
 		return fmt.Errorf("start agent: %w", err)

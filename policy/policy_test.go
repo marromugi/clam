@@ -8,7 +8,7 @@ import (
 func valid() Sandbox {
 	return Sandbox{Agent: Process{
 		Command: []string{"/bin/agent"}, UID: 1000, GID: 1000,
-		Overlays: []string{"/usr/local"}, PidsMax: 64, MemoryMiB: 256,
+		Workspace: "/workspace", PidsMax: 64, MemoryMiB: 256,
 	}, Relay: Identity{UID: 900, GID: 900}}
 }
 
@@ -26,11 +26,14 @@ func TestValidate(t *testing.T) {
 		{"root gid", func(s *Sandbox) { s.Agent.GID = 0 }, "must not be root"},
 		{"no pids limit", func(s *Sandbox) { s.Agent.PidsMax = 0 }, "both must be set"},
 		{"no memory limit", func(s *Sandbox) { s.Agent.MemoryMiB = 0 }, "both must be set"},
-		{"overlay on /", func(s *Sandbox) { s.Agent.Overlays = []string{"/"} }, "below /"},
-		{"relative overlay", func(s *Sandbox) { s.Agent.Overlays = []string{"usr/local"} }, "below /"},
+		{"no workspace", func(s *Sandbox) { s.Agent.Workspace = "" }, "workspace"},
+		{"workspace is /", func(s *Sandbox) { s.Agent.Workspace = "/" }, "workspace"},
+		{"relative workspace", func(s *Sandbox) { s.Agent.Workspace = "workspace" }, "workspace"},
+		{"nested workspace", func(s *Sandbox) { s.Agent.Workspace = "/usr/local" }, "workspace"},
+		{"system workspace", func(s *Sandbox) { s.Agent.Workspace = "/etc" }, "workspace"},
 		{"root relay", func(s *Sandbox) { s.Relay.UID = 0 }, "must not be root"},
 		{"relay as agent", func(s *Sandbox) { s.Relay.UID = s.Agent.UID }, "is the agent's"},
-		{"unclean overlay", func(s *Sandbox) { s.Agent.Overlays = []string{"/usr/../etc"} }, "below /"},
+		{"unclean workspace", func(s *Sandbox) { s.Agent.Workspace = "/../etc" }, "workspace"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

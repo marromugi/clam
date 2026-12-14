@@ -28,7 +28,7 @@ func DropPrivileges(uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	for c := 0; c <= n; c++ {
+	for c := 0; c <= n && !leftOut("capabilities"); c++ {
 		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0); err != nil {
 			return fmt.Errorf("drop cap %d from bounding set: %w", c, err)
 		}

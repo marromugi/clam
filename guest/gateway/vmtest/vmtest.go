@@ -74,6 +74,7 @@ func Test(t *testing.T, b backend.Backend, image string) {
 		Env:       []string{"PATH=/usr/bin:/bin", "HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy},
 		UID:       1000,
 		GID:       1000,
+		Workspace: "/workspace",
 		PidsMax:   64,
 		MemoryMiB: 256,
 	}, Relay: policy.Identity{UID: 900, GID: 900}})
