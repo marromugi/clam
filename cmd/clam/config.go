@@ -105,23 +105,20 @@ func readConfig(r io.Reader, image string, repo *clamd.Repo, getenv func(string)
 }
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
-// empty, with what Claude Code needs. ask is for a variable that is needed and
-// not set.
-func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(string) string, ask func(name, what string) (string, error)) (clamd.SandboxSpec, error) {
+// empty, with what Claude Code needs.
+func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, ks keys) (clamd.SandboxSpec, error) {
 	var spec clamd.SandboxSpec
 	var err error
 	if path == "" {
-		spec, err = readConfig(strings.NewReader("{}"), claudeImage, repo, getenv)
+		spec, err = readConfig(strings.NewReader("{}"), claudeImage, repo, ks.getenv)
 	} else {
-		spec, err = openConfig(path, claudeImage, repo, getenv)
+		spec, err = openConfig(path, claudeImage, repo, ks.getenv)
 	}
 	if err != nil {
 		return spec, err
 	}
-	if c.Key = getenv("ANTHROPIC_API_KEY"); c.Key == "" {
-		if c.Key, err = ask("ANTHROPIC_API_KEY", "an API key of the Claude Console"); err != nil {
-			return spec, err
-		}
+	if c.Key, err = ks.get(anthropicKey, true); err != nil {
+		return spec, err
 	}
 	if err := c.Apply(&spec); err != nil {
 		return spec, err
@@ -129,17 +126,15 @@ func claudeSpec(path string, repo *clamd.Repo, c clamd.Claude, getenv func(strin
 	if repo == nil || repo.Credential != "" {
 		return spec, nil
 	}
-	token := getenv("GITHUB_TOKEN")
-	if token == "" && repo.Branch != "" {
-		if token, err = ask("GITHUB_TOKEN", "a GitHub token that may write to "+repo.Name); err != nil {
-			return spec, err
-		}
+	token, err := ks.get(githubKey(repo.Name), repo.Branch != "")
+	if err != nil {
+		return spec, err
 	}
 	if token != "" {
 		repo.Credential = "clam-github"
 		secret := policy.Secret{Credential: repo.Credential, Value: token}
 		if err := secret.Validate(); err != nil {
-			return spec, fmt.Errorf("$GITHUB_TOKEN: %w", err)
+			return spec, fmt.Errorf("GitHub token: %w", err)
 		}
 		spec.Credentials = append(spec.Credentials,
 			policy.Credential{Name: repo.Credential, Host: "github.com", Kind: policy.Basic, User: "x-access-token"})

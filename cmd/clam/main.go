@@ -6,17 +6,22 @@
 //	clam run -dir folder [-config clam.json] [-out folder] -- command...
 //	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
 //	clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
+//	clam key set|delete anthropic
+//	clam key set|delete github owner/name
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
 // a copy of the folder. With -push its work ends up on a new branch under
 // clam/; otherwise, or when the push fails, what it left is copied to a new
 // folder. clam prints what the command prints and exits with its exit code.
-// clam claude asks for a key it needs and does not find in the environment.
 //
 // clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
 // key in $ANTHROPIC_API_KEY stays in the gateway VM. No clam.json is needed: one
 // given with -config adds to what the sandbox may reach.
+//
+// clam claude takes its keys from the environment, else from the macOS
+// keychain, else asks for them. clam key puts one in the keychain, or takes it
+// out.
 //
 // Ctrl-C ends the command; what it left is still copied out. agent-init and
 // gateway-init must lie beside clam, as tools/build puts them.
@@ -55,9 +60,18 @@ const usage = `usage:
   clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
   clam run -dir folder [-config clam.json] [-out folder] -- command...
   clam claude -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
-  clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]`
+  clam claude -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
+  clam key set|delete anthropic
+  clam key set|delete github owner/name`
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "key" {
+		if err := runKey(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "clam:", err)
+			os.Exit(failed)
+		}
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "run" && os.Args[1] != "claude" {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -172,7 +186,7 @@ func run(verb string, args []string) (code int, err error) {
 		Flush() error
 	}
 	if o.claude != nil {
-		spec, err = claudeSpec(o.config, o.repo, *o.claude, os.Getenv, askSecret)
+		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout}
 	} else {
 		spec, err = openConfig(o.config, "", o.repo, os.Getenv)
@@ -288,17 +302,4 @@ func terminalEnv(getenv func(string) string) []string {
 		}
 	}
 	return env
-}
-
-// askSecret asks in this terminal for what the variable name would hold.
-func askSecret(name, what string) (string, error) {
-	missing := fmt.Errorf("$%s is not set: want %s", name, what)
-	if !terminal.Is(os.Stdin) {
-		return "", missing
-	}
-	value, err := terminal.ReadSecret(os.Stdin, os.Stderr, fmt.Sprintf("$%s is not set. Paste %s (not shown): ", name, what))
-	if err == nil && value == "" {
-		err = missing
-	}
-	return value, err
 }

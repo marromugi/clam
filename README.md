@@ -49,7 +49,8 @@ bin/clam claude -repo owner/name -push -p "fix the failing test"
 
 With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
 
-- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. clam asks for one that is needed and not set. Both stay in the gateway VM.
+- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. Both stay in the gateway VM.
+- A key that is not in the environment is taken from the macOS keychain. One that is in neither is asked for, and kept there if you say so. `clam key set anthropic` and `clam key set github owner/name` put one there or replace it, and `clam key delete` takes it out. A GitHub token is kept for one repository and used for no other. Any program you run on this Mac can read what is kept, as it can read the environment.
 - No `clam.json` is needed. One given with `-config` adds to what the sandbox may reach: a package registry, for example. Without it that is the model, the key's organization settings for Claude Code, and the repository.
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none.
 - Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.
@@ -101,6 +102,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
 | `cmd/clam` | the `clam` command: reads `clam.json` and runs one sandbox |
+| `host/keychain` | keeps clam's keys in the macOS keychain |
 | `host/terminal` | shows an agent's terminal in the one clam runs in, leaving out what would act outside the window |
 | `host/clamd` | the host side: starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; gives the gateway its secrets; makes each sandbox's CA |
 

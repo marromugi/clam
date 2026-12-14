@@ -96,35 +96,80 @@ func TestParseClaude(t *testing.T) {
 	}
 }
 
-func noAsk(name, _ string) (string, error) { return "", errors.New(name) }
+// keysFrom is keys from env, then kept, then ask.
+func keysFrom(env, kept map[string]string, ask func(key) (string, error)) keys {
+	return keys{
+		getenv: func(name string) string { return env[name] },
+		kept:   func(name string) (string, error) { return kept[name], nil },
+		ask:    ask,
+	}
+}
 
-func TestClaudeSpecAsks(t *testing.T) {
-	var asked []string
-	ask := func(name, _ string) (string, error) {
-		asked = append(asked, name)
-		return "typed-" + name, nil
+func noAsk(k key) (string, error) { return "", errors.New(k.env) }
+
+func TestKeys(t *testing.T) {
+	env := map[string]string{"ANTHROPIC_API_KEY": "env", "GITHUB_TOKEN": "env"}
+	kept := map[string]string{"anthropic": "kept", "github me/x": "kept"}
+	typed := func(key) (string, error) { return "typed", nil }
+	for _, c := range []struct {
+		name      string
+		env, kept map[string]string
+		repo      clamd.Repo
+		key       string
+		token     string
+	}{
+		{"environment first", env, kept, clamd.Repo{Name: "me/x", Branch: "clam/a"}, "env", "env"},
+		{"then the keychain", nil, kept, clamd.Repo{Name: "Me/X", Branch: "clam/a"}, "kept", "kept"},
+		{"a kept token, to fetch", nil, kept, clamd.Repo{Name: "me/x"}, "kept", "kept"},
+		{"another repository's token", nil, kept, clamd.Repo{Name: "me/y", Branch: "clam/a"}, "kept", "typed"},
+		{"then asked", nil, nil, clamd.Repo{Name: "me/x", Branch: "clam/a"}, "typed", "typed"},
+		{"no token needed to fetch", nil, nil, clamd.Repo{Name: "me/x"}, "typed", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			spec, err := claudeSpec("", &c.repo, clamd.Claude{}, keysFrom(c.env, c.kept, typed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []string{spec.Secrets[0].Value, ""}
+			if len(spec.Secrets) > 1 {
+				got[1] = spec.Secrets[1].Value
+			}
+			if !slices.Equal(got, []string{c.key, c.token}) {
+				t.Errorf("%q, want %q and %q", got, c.key, c.token)
+			}
+		})
 	}
-	none := func(string) string { return "" }
-	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{}, none, ask)
-	if err != nil || !slices.Equal(asked, []string{"ANTHROPIC_API_KEY", "GITHUB_TOKEN"}) {
-		t.Fatalf("asked %q, %v", asked, err)
+	locked := keysFrom(nil, nil, typed)
+	locked.kept = func(string) (string, error) { return "", errors.New("locked") }
+	if _, err := claudeSpec("", nil, clamd.Claude{}, locked); err == nil {
+		t.Error("a keychain that cannot be read went unsaid")
 	}
-	for i, name := range asked {
-		if got := spec.Secrets[i].Value; got != "typed-"+name {
-			t.Errorf("%s: %q", name, got)
+}
+
+func TestParseKey(t *testing.T) {
+	for args, want := range map[string]string{
+		"set anthropic":        "anthropic",
+		"delete github Me/X":   "github me/x",
+		"set":                  "",
+		"get anthropic":        "",
+		"set anthropic sk-a":   "",
+		"set github":           "",
+		"set github me":        "",
+		"set github me/x y":    "",
+		"set other":            "",
+		"delete github me/x\n": "",
+	} {
+		_, k, err := parseKey(strings.Split(args, " "))
+		if (err == nil) != (want != "") || err == nil && k.name != want {
+			t.Errorf("%q: %q, %v, want %q", args, k.name, err, want)
 		}
-	}
-	// A public repository needs no token to fetch.
-	asked = nil
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{}, none, ask); err != nil || len(asked) != 1 {
-		t.Errorf("asked %q, %v", asked, err)
 	}
 }
 
 func TestClaudeSpec(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
-	get := func(name string) string { return env[name] }
-	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "fix it"}, get, noAsk)
+	ks := keysFrom(env, nil, noAsk)
+	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "fix it"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,14 +190,14 @@ func TestClaudeSpec(t *testing.T) {
 	}
 
 	delete(env, "GITHUB_TOKEN")
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{Prompt: "p"}, get, noAsk); err != nil {
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{Prompt: "p"}, ks); err != nil {
 		t.Errorf("public repository: %v", err)
 	}
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "p"}, get, noAsk); err == nil {
+	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("push with no token accepted")
 	}
 	delete(env, "ANTHROPIC_API_KEY")
-	if _, err := claudeSpec("", nil, clamd.Claude{Prompt: "p"}, get, noAsk); err == nil {
+	if _, err := claudeSpec("", nil, clamd.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }
