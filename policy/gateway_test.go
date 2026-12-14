@@ -31,8 +31,12 @@ func TestGatewayValidate(t *testing.T) {
 		"basic with no user":         func(g *Gateway) { g.Credentials[0].Kind = Basic },
 		"header with no name":        func(g *Gateway) { g.Credentials[0].Kind = Header },
 		"header name with a newline": func(g *Gateway) { g.Credentials[0].Kind, g.Credentials[0].Header = Header, "X\r\nY" },
-		"bad result path":            func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
-		"relative prefix":            func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
+		"push prefix with GET": func(g *Gateway) {
+			g.Rules[0].PushPrefix, g.Rules[0].PathPrefix = "refs/heads/clam/", "/a.git/git-receive-pack"
+		},
+		"push prefix elsewhere": func(g *Gateway) { g.Rules[0].PushPrefix, g.Rules[0].Methods = "refs/heads/clam/", []string{"POST"} },
+		"bad result path":       func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
+		"relative prefix":       func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
 	} {
 		g := good()
 		breakIt(&g)

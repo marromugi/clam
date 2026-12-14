@@ -95,14 +95,59 @@ func TestTools(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	dir := t.TempDir()
 	_, checks := run(t, b, dir, clamd.SandboxSpec{
-		Image:     image,
-		Rules:     toolRules,
-		Workspace: fetchPackages(t, b, image, dir, "curl", "git", "nodejs"),
-		Setup:     "apk add -q --no-network /workspace/*.apk",
+		Image:      image,
+		Rules:      toolRules,
+		SetupFiles: fetchPackages(t, b, image, dir, "curl", "git", "nodejs"),
+		Setup:      "apk add -q --no-network /clam-setup/*.apk",
 	}, "tools")
 	if checks < 13 {
 		t.Errorf("only %d checks ran", checks)
 	}
+}
+
+// TestRepo checks that the agent gets a clone of a public repository, made in
+// its VM, reaches no other, and that its work comes out. image must be an
+// Alpine, as for TestTools.
+func TestRepo(t *testing.T, b backend.Backend, image string) {
+	needInternet(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	spec := clamd.SandboxSpec{
+		Image:      image,
+		Repo:       &clamd.Repo{Name: "octocat/Hello-World"},
+		Setup:      "apk add -q --no-network /clam-setup/*.apk",
+		SetupFiles: fetchPackages(t, b, image, dir, "git"),
+		Command: []string{"/bin/sh", "-c", `cat README; echo mine > mine.txt
+			git ls-remote https://github.com/octocat/Spoon-Knife.git 2>&1; exit 7`},
+		Env:     []string{"PATH=/usr/bin:/bin", "HOME=" + clamd.Home},
+		PidsMax: 128, MemoryMiB: 512,
+	}
+	buildInits(t, ctx, dir, &spec)
+	s, err := clamd.StartSandbox(ctx, b, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	var out bytes.Buffer
+	if code, err := s.Wait(ctx, &out); code != 7 || err != nil {
+		t.Errorf("exit code %d, %v, want the command's 7", code, err)
+	}
+	for _, want := range []string{
+		"Hello World!",
+		"no rule allows GET https://github.com/octocat/Spoon-Knife.git/info/refs",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in the output", want)
+		}
+	}
+	work := filepath.Join(dir, "out")
+	if err := s.CopyWorkspace(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(work, "mine.txt")); string(got) != "mine\n" {
+		t.Errorf("mine.txt %q, %v", got, err)
+	}
+	t.Logf("output:\n%s", out.String())
 }
 
 func needInternet(t *testing.T) {
@@ -148,13 +193,8 @@ func fetchPackages(t *testing.T, b backend.Backend, image, dir string, names ...
 func run(t *testing.T, b backend.Backend, dir string, spec clamd.SandboxSpec, args ...string) (gw backend.VM, checked int) {
 	t.Helper()
 	ctx := context.Background()
-	bin := filepath.Join(dir, "bin")
-	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")
-	build(t, ctx, "clam/guest/agent/init", spec.AgentInit)
-	build(t, ctx, "clam/guest/gateway/init", spec.GatewayInit)
-	if spec.Workspace == "" {
-		spec.Workspace = filepath.Join(dir, "workspace")
-	}
+	buildInits(t, ctx, dir, &spec)
+	spec.Workspace = filepath.Join(dir, "workspace")
 	build(t, ctx, "clam/guest/gateway/vmtest/agentprobe", filepath.Join(spec.Workspace, "agentprobe"))
 	spec.Command = append([]string{"/workspace/agentprobe"}, args...)
 	spec.Env = []string{"PATH=/usr/bin:/bin", "HOME=/workspace"}
@@ -228,6 +268,14 @@ func readChecks(b []byte) []check {
 		checks = append(checks, c)
 	}
 	return checks
+}
+
+func buildInits(t *testing.T, ctx context.Context, dir string, spec *clamd.SandboxSpec) {
+	t.Helper()
+	bin := filepath.Join(dir, "bin")
+	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")
+	build(t, ctx, "clam/guest/agent/init", spec.AgentInit)
+	build(t, ctx, "clam/guest/gateway/init", spec.GatewayInit)
 }
 
 func build(t *testing.T, ctx context.Context, pkg, out string) {

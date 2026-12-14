@@ -8,13 +8,24 @@ On a Mac with [Apple Container](https://github.com/apple/container) running:
 
 ```bash
 tools/build
-bin/clam run -config clam.json -workspace ./project -- ./agent.sh
+bin/clam run -repo owner/name -push -- ./agent.sh
+bin/clam run -dir ./project -- ./agent.sh
 ```
 
-The command runs in a VM with a copy of the folder at `/workspace` and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, the workspace is copied to a new folder (`-out`, or `clam-out-<time>`) and both VMs are gone; the folder it came from is not touched. clam exits with the command's exit code, 125 when clam itself failed, or 130 when interrupted.
+The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
-- The whole folder is copied in, `.git` and `.env` too: the command can read all of it, and send it wherever a rule lets it.
-- The command wrote what comes out. Look it over, links and git hooks included, before running or opening it.
+| | `-repo owner/name` | `-dir folder` |
+| --- | --- | --- |
+| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the whole folder, `.git` and `.env` too: the command can read all of it, and send it wherever a rule lets it |
+| It may reach | that repository, to fetch; with `-push`, to push to branches under `clam/` | what `clam.json` says |
+| Its work goes | with `-push`, to a new branch `clam/<time>-<number>`, what the command did not commit included; otherwise, or when the push fails or on Ctrl-C, to a new folder | to a new folder; the one it came from is not touched |
+
+The new folder is `-out`, or `clam-out-<time>`. The command wrote what is in it: look it over, links and git hooks included, before running or opening it.
+
+Before using `-push`:
+
+- A push can start the repository's CI, which then runs code the command wrote. Keep secrets from workflows on `clam/` branches.
+- The gateway refuses a request over 16 MiB, so a larger push fails.
 
 `clam.json` says what the sandbox is and what it may reach:
 
@@ -24,8 +35,8 @@ The command runs in a VM with a copy of the folder at `/workspace` and prints he
   "memoryMiB": 4096,
   "pidsMax": 1024,
   "env": {"LANG": "C.UTF-8"},
+  "repo": {"credential": "github"},
   "rules": [
-    {"host": "github.com", "methods": ["GET", "POST"], "pathPrefix": "/me/project.git", "credential": "github"},
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
   "credentials": [
@@ -35,7 +46,7 @@ The command runs in a VM with a copy of the folder at `/workspace` and prints he
 }
 ```
 
-Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+`repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
 
 ## Layout
 
@@ -62,7 +73,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 
 A request goes out when one of these allows it, for its sender alone:
 
-- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix.
+- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes can also say which branches: the judge reads the refs a push changes and refuses any other, and any push it cannot read.
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
 
@@ -93,7 +104,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM joined by clamd, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test` and `TestTools` from `guest/gateway/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` wants an Alpine).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM joined by clamd, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `guest/gateway/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
 
 ## Limits of the contract tests
 

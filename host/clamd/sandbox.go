@@ -45,11 +45,14 @@ type SandboxSpec struct {
 	Env     []string
 	// PidsMax and MemoryMiB limit the agent.
 	PidsMax, MemoryMiB int
-	// Workspace is the host folder the agent gets a copy of.
+	// Workspace is the host folder the agent gets a copy of, and Repo the
+	// repository it gets a clone of: one of them is set.
 	Workspace string
+	Repo      *Repo
 	// Setup, when set, is a shell command run as root in the agent VM before
-	// the agent starts. The VM has no network.
-	Setup string
+	// the agent starts. The VM has no network. SetupFiles is a host folder it
+	// finds at /clam-setup.
+	Setup, SetupFiles string
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -68,6 +71,20 @@ type Sandbox struct {
 // StartSandbox starts both VMs and the agent. When it fails, or ctx ends
 // before it returns, it leaves nothing running.
 func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *Sandbox, err error) {
+	if (spec.Workspace == "") == (spec.Repo == nil) {
+		return nil, errors.New("want a workspace or a repository, not both")
+	}
+	if len(spec.Command) == 0 {
+		return nil, errors.New("no command")
+	}
+	if spec.Repo != nil {
+		if err := spec.Repo.Validate(); err != nil {
+			return nil, err
+		}
+		spec.Command = spec.Repo.command(spec.Command)
+		// First, so that no rule of the caller's lets a push past its branches.
+		spec.Rules = append(spec.Repo.Rules(), spec.Rules...)
+	}
 	s := &Sandbox{}
 	defer func() {
 		if err != nil {
@@ -107,7 +124,7 @@ func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *
 
 	s.Gateway, err = s.startVM(ctx, b, backend.Spec{Name: name + "-gateway", Image: spec.Image, Network: backend.Outbound},
 		"exec /clam/gateway-init /clam/gateway.json",
-		files{"gateway-init": binary(spec.GatewayInit), "gateway.json": data(gateway), "ca.pem": contents(certPEM), "ca-key.pem": secret(keyPEM)}, "")
+		files{"gateway-init": binary(spec.GatewayInit), "gateway.json": data(gateway), "ca.pem": contents(certPEM), "ca-key.pem": secret(keyPEM)}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +153,8 @@ func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *
 	}
 	// Besides the agent's own limit, the VM needs room for its init and relay.
 	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: spec.MemoryMiB + 512},
-		cmd, files{"agent-init": binary(spec.AgentInit), "policy.json": data(agent)}, spec.Workspace)
+		cmd, files{"agent-init": binary(spec.AgentInit), "policy.json": data(agent)},
+		map[string]string{workspace: spec.Workspace, "/clam-setup": spec.SetupFiles})
 	if err != nil {
 		return nil, err
 	}
@@ -177,9 +195,9 @@ func secret(b []byte) func(string) error {
 	return func(path string) error { return os.WriteFile(path, b, 0o600) }
 }
 
-// startVM starts spec's VM, copies f to its /clam and work, when set, to its
-// workspace, and then has it run cmd as its init.
-func (s *Sandbox) startVM(ctx context.Context, b backend.Backend, spec backend.Spec, cmd string, f files, work string) (_ backend.VM, err error) {
+// startVM starts spec's VM, copies f to its /clam and each host folder in folders
+// to where its key says, unless it is empty, and then has it run cmd as its init.
+func (s *Sandbox) startVM(ctx context.Context, b backend.Backend, spec backend.Spec, cmd string, f files, folders map[string]string) (_ backend.VM, err error) {
 	clam, ready := filepath.Join(s.dir, spec.Name), filepath.Join(s.dir, spec.Name+"-ready")
 	for _, dir := range []string{clam, ready} {
 		if err := os.Mkdir(dir, 0o755); err != nil {
@@ -199,8 +217,10 @@ func (s *Sandbox) startVM(ctx context.Context, b backend.Backend, spec backend.S
 		return nil, err
 	}
 	err = vm.CopyIn(ctx, clam, "/clam")
-	if err == nil && work != "" {
-		err = vm.CopyIn(ctx, work, workspace)
+	for dst, src := range folders {
+		if err == nil && src != "" {
+			err = vm.CopyIn(ctx, src, dst)
+		}
 	}
 	if err == nil {
 		err = vm.CopyIn(ctx, ready, "/clam-ready")

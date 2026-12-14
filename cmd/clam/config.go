@@ -23,6 +23,10 @@ type config struct {
 	// is https.
 	Rules       []policy.Rule `json:"rules"`
 	Credentials []credential  `json:"credentials"`
+	// Repo names the credential -repo is cloned, and pushed to, with.
+	Repo struct {
+		Credential string `json:"credential"`
+	} `json:"repo"`
 	// Allow lets the agent GET single URLs, and all of a host over https.
 	Allow struct {
 		URLs  []string `json:"urls"`
@@ -37,8 +41,8 @@ type credential struct {
 }
 
 // readConfig reads r into a spec that lacks what the command line gives.
-// getenv looks up credentials' values.
-func readConfig(r io.Reader, getenv func(string) string) (clamd.SandboxSpec, error) {
+// getenv looks up credentials' values. repo, when set, gets its credential.
+func readConfig(r io.Reader, repo *clamd.Repo, getenv func(string) string) (clamd.SandboxSpec, error) {
 	c := config{PidsMax: 1024, MemoryMiB: 4096}
 	d := json.NewDecoder(r)
 	// A misspelt field would otherwise leave a rule or limit out unsaid.
@@ -57,6 +61,10 @@ func readConfig(r io.Reader, getenv func(string) string) (clamd.SandboxSpec, err
 		PidsMax:   c.PidsMax,
 		MemoryMiB: c.MemoryMiB,
 		Grant:     policy.Grant{URLs: c.Allow.URLs, Hosts: c.Allow.Hosts},
+		Repo:      repo,
+	}
+	if repo != nil {
+		repo.Credential = c.Repo.Credential
 	}
 	for i, r := range c.Rules {
 		if r.Sender != "" {
@@ -95,13 +103,13 @@ func readConfig(r io.Reader, getenv func(string) string) (clamd.SandboxSpec, err
 	return spec, nil
 }
 
-func openConfig(path string) (clamd.SandboxSpec, error) {
+func openConfig(path string, repo *clamd.Repo) (clamd.SandboxSpec, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return clamd.SandboxSpec{}, err
 	}
 	defer f.Close()
-	spec, err := readConfig(f, os.Getenv)
+	spec, err := readConfig(f, repo, os.Getenv)
 	if err != nil {
 		return clamd.SandboxSpec{}, fmt.Errorf("%s: %w", path, err)
 	}

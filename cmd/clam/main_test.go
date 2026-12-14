@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"clam/host/clamd"
 	"clam/policy"
 )
 
@@ -18,7 +19,7 @@ func TestReadConfig(t *testing.T) {
 		"rules": [{"host": "api.test", "methods": ["GET"], "pathPrefix": "/v1", "credential": "api"}],
 		"credentials": [{"name": "api", "host": "api.test", "kind": "bearer", "fromEnv": "TOKEN"}],
 		"allow": {"urls": ["https://a.test/x"], "hosts": ["b.test"]}
-	}`), getenv)
+	}`), nil, getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +45,38 @@ func TestReadConfig(t *testing.T) {
 	}
 }
 
+func TestReadConfigRepo(t *testing.T) {
+	spec, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), &clamd.Repo{Name: "me/x"}, getenv)
+	if err != nil || spec.Repo == nil || spec.Repo.Credential != "gh" || spec.Repo.Name != "me/x" {
+		t.Errorf("%+v, %v", spec.Repo, err)
+	}
+}
+
+func TestParse(t *testing.T) {
+	for args, want := range map[string]string{
+		"-dir . -- true":                   "",
+		"-repo me/x -- true":               "",
+		"-repo me/x -ref v1 -push -- true": "",
+		"-- true":                          "want -dir or -repo",
+		"-dir . -repo me/x -- true":        "want -dir or -repo",
+		"-dir . -push -- true":             "only with -repo",
+		"-dir . -ref v1 -- true":           "only with -repo",
+		"-dir .":                           "no command",
+		"-dir /no/such -- true":            "no such file",
+		"-dir main.go -- true":             "not a folder",
+		"-dir . -out /tmp -- true":         "already there",
+		"-dir . -out /no/such/out -- true": "no such file",
+	} {
+		o, err := parse(strings.Fields(args))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", args, err, want)
+		}
+		if err == nil && strings.Contains(args, "-push") != (o.repo != nil && strings.HasPrefix(o.repo.Branch, clamd.PushPrefix)) {
+			t.Errorf("%s: repo %+v", args, o.repo)
+		}
+	}
+}
+
 func TestReadConfigRefuses(t *testing.T) {
 	const cred = `{"image": "i", "credentials": [{"name": "a", "host": "h", "kind": "bearer"`
 	for name, c := range map[string]string{
@@ -58,7 +91,7 @@ func TestReadConfigRefuses(t *testing.T) {
 		"value no header holds":  cred + `, "fromEnv": "BAD"}]}`,
 		"env name":               `{"image": "i", "env": {"A=B": "c"}}`,
 	} {
-		if _, err := readConfig(strings.NewReader(c), getenv); err == nil {
+		if _, err := readConfig(strings.NewReader(c), nil, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "a b") {
 			t.Errorf("%s: the error holds the value: %v", name, err)

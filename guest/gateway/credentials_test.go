@@ -174,9 +174,7 @@ func TestGit(t *testing.T) {
 		}
 		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"}}).ServeHTTP(w, r)
 	})
-	rule := authRule("git", "example.com", "/me/mine.git")
-	rule.Methods = []string{"GET", "POST"}
-	p := startBefore(t, upstream, []policy.Rule{rule},
+	p := startBefore(t, upstream, clamd.Repo{Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}.Rules(),
 		policy.Credential{Name: "git", Host: "example.com", Kind: policy.Basic, User: "x-access-token"})
 	p.give(t, "git", "s3cret")
 
@@ -216,8 +214,25 @@ func TestGit(t *testing.T) {
 	}
 	must(repo, "add", "big")
 	must(repo, "commit", "-q", "-m", "big")
-	must(repo, "push", "-q", "origin", "HEAD:main")
-	must(work, "clone", "-q", "https://example.com/me/mine.git", "again")
+	// A large push, after git's probe, and then small ones.
+	must(repo, "push", "-q", "origin", "HEAD:clam/work")
+	must(repo, "push", "-q", "origin", "HEAD:clam/other")
+	must(repo, "push", "-q", "origin", ":clam/other")
+	for _, ref := range []string{"main", "refs/tags/v1", "clamx"} {
+		if !strings.HasPrefix(ref, "refs/") {
+			ref = "refs/heads/" + ref
+		}
+		if out, err := git(repo, "push", "-q", "origin", "HEAD:"+ref); err == nil || !strings.Contains(out, "403") {
+			t.Errorf("push to %s: %v %s", ref, err, out)
+		}
+	}
+	if out, err := git(repo, "push", "-q", "origin", "HEAD:clam/both", "HEAD:main"); err == nil {
+		t.Errorf("push to main beside an allowed branch went through: %s", out)
+	}
+	if got := must(root, "-C", "me/mine.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\n" {
+		t.Errorf("refs after the pushes: %q", got)
+	}
+	must(work, "clone", "-q", "-b", "clam/work", "https://example.com/me/mine.git", "again")
 	if got, _ := os.ReadFile(filepath.Join(work, "again", "big")); string(got) != string(big) {
 		t.Error("what was pushed did not come back")
 	}

@@ -1,0 +1,122 @@
+package clamd
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"clam/policy"
+)
+
+func TestRepoValidate(t *testing.T) {
+	for _, r := range []Repo{{Name: "me/a.b-c_d"}, {Name: "me/x", Ref: "release/1.2"}, {Name: "me/x", Credential: "c", Branch: "clam/a"}} {
+		if err := r.Validate(); err != nil {
+			t.Errorf("%+v: %v", r, err)
+		}
+	}
+	for _, r := range []Repo{
+		{}, {Name: "me"}, {Name: "me/x/y"}, {Name: "me/.."}, {Name: "../x"}, {Name: "me/x.git"}, {Name: "me/x?y"}, {Name: "https://github.com/me/x"},
+		{Name: "me/x", Ref: "--upload-pack=x"}, {Name: "me/x", Ref: "a b"},
+		{Name: "me/x", Credential: "c", Branch: "main"}, {Name: "me/x", Credential: "c", Branch: "clam/a b"}, {Name: "me/x", Branch: "clam/a"},
+	} {
+		if r.Validate() == nil {
+			t.Errorf("%+v: accepted", r)
+		}
+	}
+}
+
+func TestRepoRules(t *testing.T) {
+	var pushes int
+	for _, r := range []Repo{{Name: "me/x"}, {Name: "me/x", Credential: "c", Branch: "clam/a"}} {
+		g := policy.Gateway{
+			Channel: policy.Identity{UID: 1, GID: 1}, Front: policy.Identity{UID: 2, GID: 2},
+			Judge: policy.Identity{UID: 3, GID: 3}, Connector: policy.Identity{UID: 4, GID: 4},
+			Credentials: []policy.Credential{{Name: "c", Host: "github.com", Kind: policy.Bearer}}, Rules: r.Rules(),
+		}
+		if err := g.Validate(); err != nil {
+			t.Errorf("%+v: %v", r, err)
+		}
+		for _, rule := range r.Rules() {
+			if strings.HasSuffix(rule.PathPrefix, "git-receive-pack") {
+				pushes++
+				if r.Branch == "" || rule.PushPrefix != "refs/heads/clam/" {
+					t.Errorf("%+v: rule %+v", r, rule)
+				}
+			}
+		}
+	}
+	if pushes != 1 {
+		t.Errorf("%d rules allow a push, want one, for the repository with a branch", pushes)
+	}
+}
+
+// TestCloneScript runs the script here with the real git, its remote a folder.
+func TestCloneScript(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	for _, c := range []struct {
+		name, ref, branch, command string
+		code                       int
+		refs                       string // the remote's, after
+		file                       string // a.txt on clam/work
+	}{
+		{name: "read only", command: "cat a.txt; echo changed > a.txt; exit 3", code: 3, refs: "main old"},
+		{name: "ref", ref: "old", command: "grep first a.txt", refs: "main old"},
+		{name: "no such ref", ref: "none", command: "true", code: CloneFailed, refs: "main old"},
+		{name: "committed", branch: "clam/work", command: "echo new > a.txt; git commit -qam x; exit 3", code: 3, refs: "clam/work main old", file: "new\n"},
+		{name: "not committed", branch: "clam/work", command: "echo new > a.txt; echo b > b.txt", refs: "clam/work main old", file: "new\n"},
+		{name: "pushed by the command", branch: "clam/work", command: "echo new > a.txt; git commit -qam x; git push -q", refs: "clam/work main old", file: "new\n"},
+		{name: "nothing done", branch: "clam/work", command: "true", refs: "main old"},
+		{name: "failing hooks", branch: "clam/work", command: "echo new > a.txt; for h in pre-commit pre-push; do printf '#!/bin/sh\nexit 1\n' > .git/hooks/$h; chmod +x .git/hooks/$h; done", refs: "clam/work main old", file: "new\n"},
+		{name: "repository removed", branch: "clam/work", command: "rm -r -f .git", code: PushFailed, refs: "main old"},
+		{name: "push refused", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed, refs: "main old"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			run := func(in string, args ...string) (string, error) {
+				cmd := exec.Command(args[0], args[1:]...)
+				cmd.Dir = in
+				// Not this machine's git settings, nor a repository above dir.
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES=" + dir}
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			}
+			must := func(in string, args ...string) string {
+				t.Helper()
+				out, err := run(in, args...)
+				if err != nil {
+					t.Fatalf("%q: %v\n%s", args, err, out)
+				}
+				return out
+			}
+			remote, work := filepath.Join(dir, "remote.git"), filepath.Join(dir, "work")
+			must(dir, "git", "init", "-q", "-b", "main", "seed")
+			must(dir, "/bin/sh", "-c", `cd seed && git config user.name a && git config user.email a@example.com &&
+				echo first > a.txt && git add . && git commit -qm 1 && git branch old && echo second > a.txt && git commit -qam 2`)
+			must(dir, "git", "clone", "-q", "--bare", "seed", remote)
+			if err := os.Mkdir(work, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := run(work, "/bin/sh", "-c", cloneScript, "clam", remote, c.ref, c.branch, "/bin/sh", "-c", c.command)
+			code := 0
+			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+				code = exit.ExitCode()
+			}
+			if code != c.code {
+				t.Errorf("exit code %d, want %d\n%s", code, c.code, out)
+			}
+			if refs := strings.Fields(must(remote, "git", "for-each-ref", "--format=%(refname:short)")); strings.Join(refs, " ") != c.refs {
+				t.Errorf("remote has %q, want %q\n%s", refs, c.refs, out)
+			}
+			if c.file != "" {
+				if got := must(remote, "git", "show", "clam/work:a.txt"); got != c.file {
+					t.Errorf("pushed a.txt %q, want %q", got, c.file)
+				}
+			}
+		})
+	}
+}

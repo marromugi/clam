@@ -36,6 +36,10 @@ func TestTools(t *testing.T) {
 	gatewayvm.TestTools(t, New(), image())
 }
 
+func TestRepo(t *testing.T) {
+	gatewayvm.TestRepo(t, New(), image())
+}
+
 func TestAgentVM(t *testing.T) {
 	agentvm.Test(t, New(), image())
 }
