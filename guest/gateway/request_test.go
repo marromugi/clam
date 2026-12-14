@@ -76,7 +76,7 @@ func TestReadRequestRefuses(t *testing.T) {
 	}
 }
 
-func TestAllowed(t *testing.T) {
+func TestMatching(t *testing.T) {
 	rules := []policy.Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/repos"}}
 	req := Request{Sender: "agent", Scheme: "https", Host: "example.com", Method: "GET"}
 	cases := map[string]struct {
@@ -95,7 +95,7 @@ func TestAllowed(t *testing.T) {
 	for name, c := range cases {
 		r := req
 		c.edit(&r)
-		if got := Allowed(rules, r); got != c.want {
+		if got := len(Matching(rules, r)) > 0; got != c.want {
 			t.Errorf("%s: Allowed = %v, want %v", name, got, c.want)
 		}
 	}

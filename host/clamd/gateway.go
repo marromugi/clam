@@ -2,10 +2,8 @@ package clamd
 
 import (
 	"context"
-	"io"
 	"log"
 	"net"
-	"sync"
 	"time"
 
 	"clam/host/backend"
@@ -19,30 +17,25 @@ import (
 func ToGateway(ctx context.Context, gw backend.VM) func(Stream) {
 	return func(s Stream) {
 		defer s.Conn.Close()
-		g, err := openStream(ctx, gw, s.Sender)
+		g, err := openStream(ctx, gw, protocol.Header{Sender: s.Sender})
 		if err != nil {
 			log.Printf("clamd: gateway: %v", err)
 			return
 		}
-		defer g.Close()
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); copyHalf(g, s.Conn) }()
-		go func() { defer wg.Done(); copyHalf(s.Conn, g) }()
-		wg.Wait()
+		protocol.Pipe(g, s.Conn)
 	}
 }
 
-// openStream opens a stream for sender on vm's channel, retrying until the
+// openStream opens a stream with h on vm's channel, retrying until the
 // listener there answers the header: until then nothing of the stream has
 // been sent, so nothing is lost.
-func openStream(ctx context.Context, vm backend.VM, sender string) (net.Conn, error) {
+func openStream(ctx context.Context, vm backend.VM, h protocol.Header) (net.Conn, error) {
 	wait := backoff{}
 	for {
 		c, err := vm.Dial(ctx)
 		if err == nil {
 			c.SetDeadline(time.Now().Add(10 * time.Second))
-			err = protocol.WriteHeader(c, protocol.Header{Sender: sender})
+			err = protocol.WriteHeader(c, h)
 			if err == nil {
 				err = protocol.ReadAccepted(c)
 			}
@@ -57,13 +50,4 @@ func openStream(ctx context.Context, vm backend.VM, sender string) (net.Conn, er
 		}
 		wait.sleep(ctx)
 	}
-}
-
-func copyHalf(dst, src net.Conn) {
-	io.Copy(dst, src)
-	if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
-		return
-	}
-	dst.Close()
 }

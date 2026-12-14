@@ -52,6 +52,7 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	gwDir := filepath.Join(dir, "gw")
 	build(t, ctx, "clam/guest/gateway/init", filepath.Join(gwDir, "gateway-init"))
 	writeJSON(t, filepath.Join(gwDir, "gateway.json"), policy.Gateway{
+		Channel:   policy.Identity{UID: 800, GID: 800},
 		Front:     policy.Identity{UID: 801, GID: 801},
 		Judge:     policy.Identity{UID: 802, GID: 802},
 		Connector: policy.Identity{UID: 803, GID: 803},
@@ -62,6 +63,16 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	os.Chmod(filepath.Join(gwDir, "ca-key.pem"), 0o600)
 	gw := start(t, ctx, b, image, "clam-gw-test", backend.Outbound, gwDir, dir,
 		"exec /clam/gateway-init /clam/gateway.json")
+
+	// What the user's prompt and the user allow, before the agent starts.
+	refused, err := clamd.Allow(ctx, gw, policy.Grant{
+		Sender: "agent",
+		URLs:   clamd.PromptLinks("https://example.net/を読んで"),
+		Hosts:  []string{"www.example.com"},
+	})
+	if err != nil || len(refused) > 0 {
+		t.Fatalf("grant: refused %v, %v", refused, err)
+	}
 
 	agentDir := filepath.Join(dir, "agent")
 	build(t, ctx, "clam/guest/agent/init", filepath.Join(agentDir, "agent-init"))
@@ -97,7 +108,7 @@ func Test(t *testing.T, b backend.Backend, image string) {
 			t.Errorf("FAIL %s: %s", c.Name, c.Detail)
 		}
 	}
-	if len(checks) < 11 {
+	if len(checks) < 18 {
 		t.Errorf("only %d checks ran", len(checks))
 	}
 	if t.Failed() {

@@ -4,19 +4,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 )
 
 // Gateway is what gateway-init sets up in a sandbox's gateway VM.
 type Gateway struct {
-	// Front, Judge and Connector are who the three gateway processes run
-	// as; all three differ.
+	// Channel, Front, Judge and Connector are who the four gateway processes
+	// run as; all four differ.
+	Channel   Identity `json:"channel"`
 	Front     Identity `json:"front"`
 	Judge     Identity `json:"judge"`
 	Connector Identity `json:"connector"`
 	Rules     []Rule   `json:"rules"`
 }
+
+var resultPath = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[\])?(\.[A-Za-z0-9_-]+(\[\])?)*$`)
 
 // Rule lets one sender send one kind of request.
 type Rule struct {
@@ -29,11 +33,16 @@ type Rule struct {
 	// PathPrefix matches a path equal to it or below it: "/repos" matches
 	// "/repos" and "/repos/x", not "/reposx". "/" matches every path.
 	PathPrefix string `json:"pathPrefix"`
+	// ResultLinks says where a search API's JSON response holds the links of
+	// its results, such as "web.results[].url"; each becomes a URL the sender
+	// may GET. Name only fields the API fills with results: one that repeats
+	// the query back would let the sender allow itself any URL.
+	ResultLinks []string `json:"resultLinks,omitempty"`
 }
 
 // Validate reports the first field that would leave the gateway unsafe.
 func (g Gateway) Validate() error {
-	ids := map[string]Identity{"front": g.Front, "judge": g.Judge, "connector": g.Connector}
+	ids := map[string]Identity{"channel": g.Channel, "front": g.Front, "judge": g.Judge, "connector": g.Connector}
 	uids := map[int]string{}
 	for name, id := range ids {
 		if id.UID <= 0 || id.GID <= 0 {
@@ -56,6 +65,8 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: methods %q must be upper case and set", i, r.Methods)
 		case !strings.HasPrefix(r.PathPrefix, "/"):
 			return fmt.Errorf("rule %d: path prefix %q must start with /", i, r.PathPrefix)
+		case slices.ContainsFunc(r.ResultLinks, func(p string) bool { return !resultPath.MatchString(p) }):
+			return fmt.Errorf("rule %d: result links %q: want keys joined by dots, such as a.b[].c", i, r.ResultLinks)
 		}
 	}
 	return nil

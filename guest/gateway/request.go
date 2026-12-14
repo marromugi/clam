@@ -1,8 +1,10 @@
-// Package gateway is the three processes of a sandbox's gateway VM.
+// Package gateway is the four processes of a sandbox's gateway VM.
 //
+// Channel takes the host's streams and hands each to Front or, with what the
+// user allowed, to Judge.
 // Front reads what senders send, terminates their TLS, and turns each HTTP
 // request into a Request, refusing any it cannot read one way only. Judge
-// reads only Requests, decides each by the rules, and sends the one it
+// reads only Requests, decides each by the rules and grants, and sends the one it
 // decided, rebuilt from the Request, through Connector. Connector opens TCP
 // to public addresses only and copies bytes; it holds no credential and
 // reads no HTTP.
@@ -22,6 +24,8 @@ import (
 
 // MaxBody bounds a request body the gateway reads.
 const MaxBody = 16 << 20
+
+var defaultPorts = map[string]int{"https": 443, "http": 80}
 
 // Request is a request as Front read it: the only thing Judge decides on, and
 // the only thing it sends.
@@ -80,7 +84,7 @@ func ReadRequest(sender, connect string, r *http.Request) (Request, error) {
 		}
 		req.Scheme, hostport = "http", r.URL.Host
 	}
-	host, port, err := splitHostPort(hostport, map[string]int{"https": 443, "http": 80}[req.Scheme])
+	host, port, err := splitHostPort(hostport, defaultPorts[req.Scheme])
 	if err != nil {
 		return Request{}, err
 	}
@@ -118,7 +122,7 @@ func (r Request) HostPort() string { return net.JoinHostPort(r.Host, strconv.Ito
 // URL is the Request's target.
 func (r Request) URL() *url.URL {
 	u := &url.URL{Scheme: r.Scheme, Host: r.Host, Path: r.Path, RawQuery: r.RawQuery}
-	if r.Port != map[string]int{"https": 443, "http": 80}[r.Scheme] {
+	if r.Port != defaultPorts[r.Scheme] {
 		u.Host = r.HostPort()
 	}
 	return u

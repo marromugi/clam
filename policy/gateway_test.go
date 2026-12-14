@@ -5,7 +5,7 @@ import "testing"
 func TestGatewayValidate(t *testing.T) {
 	good := func() Gateway {
 		return Gateway{
-			Front: Identity{801, 801}, Judge: Identity{802, 802}, Connector: Identity{803, 803},
+			Channel: Identity{800, 800}, Front: Identity{801, 801}, Judge: Identity{802, 802}, Connector: Identity{803, 803},
 			Rules: []Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/"}},
 		}
 	}
@@ -20,6 +20,8 @@ func TestGatewayValidate(t *testing.T) {
 		"upper case host":   func(g *Gateway) { g.Rules[0].Host = "Example.com" },
 		"no methods":        func(g *Gateway) { g.Rules[0].Methods = nil },
 		"lower case method": func(g *Gateway) { g.Rules[0].Methods = []string{"get"} },
+		"root channel":      func(g *Gateway) { g.Channel.UID = 0 },
+		"bad result path":   func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
 		"relative prefix":   func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
 	} {
 		g := good()

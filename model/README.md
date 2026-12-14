@@ -50,6 +50,6 @@ The design does not assume these never happen; it limits what they reach. Each i
 - Domains the user allowed are in `DataSinks`: they can receive repository data (`witness-user-domain`).
 - The search API is in `DataSinks`: a search query carries whatever the agent puts in it.
 - Configuring an MCP server puts the hosts in its rules in `DataSinks`: the agent can hand the server repository data to send there (`witness-mcp-data`). Without that, `NoDataLeak` breaks (`mcp-hosts-not-sinks`).
-- A fetch of an allowed URL carries no data, but which allowed URLs get fetched, and when, can still encode a few bits. Not modelled.
+- A fetch of an allowed URL carries no data (the gateway drops the sender's headers), but which allowed URLs get fetched, and when, can still encode a few bits. Not modelled.
 - That the judge sends exactly what it decided (no request smuggling, no host or path read differently from the upstream) is not modelled: the model assumes it. Gateway tests check it by fuzzing against a test upstream.
 - Credentialed hosts must not reflect request headers back (`EchoHosts = {}`, case `cred-host-echoes`). This holds for each host only as far as that host's API does.

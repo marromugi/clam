@@ -172,6 +172,38 @@ func TestSenderCannotNameItself(t *testing.T) {
 	}
 }
 
+// grantingVM's channel claims to carry a grant, as only the host's may.
+type grantingVM struct {
+	backend.VM
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func (v grantingVM) Dial(ctx context.Context) (net.Conn, error) {
+	host, guest := net.Pipe()
+	go func() {
+		protocol.WriteHeader(guest, protocol.Header{Grants: true})
+		io.Copy(io.Discard, guest)
+		v.once.Do(func() { close(v.closed) })
+	}()
+	return host, nil
+}
+
+func TestAgentVMCannotGrant(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	vm := grantingVM{closed: make(chan struct{}), once: &sync.Once{}}
+	go clamd.ServeChannel(ctx, vm, 1, []string{"agent"}, func(s clamd.Stream) {
+		t.Errorf("handed on a stream of %q", s.Sender)
+		s.Conn.Close()
+	})
+	select {
+	case <-vm.closed:
+	case <-time.After(5 * time.Second):
+		t.Error("a grant from the agent's VM was not closed")
+	}
+}
+
 // lateVM's Dial completes only after ctx has ended, with a connection that
 // never sends a byte. dialing is closed once a Dial has started.
 type lateVM struct {

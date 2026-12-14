@@ -1,14 +1,17 @@
 //go:build linux
 
 // Command gateway-init is PID 1 of a sandbox's gateway VM. It starts the
-// gateway's three processes, each through confine.Launch as its own uid with
+// gateway's four processes, each through confine.Launch as its own uid with
 // no privileges:
 //
 //   - the connector, the only one that opens outward connections;
-//   - the judge, which holds the rules, reached by the front only, in a
-//     network namespace of its own with only lo, as is the front;
-//   - the front, which takes the streams clamd opens on protocol.ChannelPath
-//     and holds the CA key, which gateway-init removes from disk once open.
+//   - the judge, which holds the rules and grants, in a network namespace of
+//     its own with only lo, as are the two below. The front alone can send it
+//     requests, the channel alone grants;
+//   - the front, which reads the senders' streams and holds the CA key, which
+//     gateway-init removes from disk once open;
+//   - the channel, which takes the streams clamd opens on
+//     protocol.ChannelPath and hands each to the front or the judge.
 //
 // No process in the VM may make a user namespace.
 //
@@ -16,7 +19,7 @@
 //
 // ca.pem and ca-key.pem sit beside gateway.json. Its processes' output goes
 // to LogDir/gateway.log, its own notes to LogDir/init.log, and LogDir/ready
-// appears once all three run confined.
+// appears once all four run confined.
 package main
 
 import (
@@ -43,12 +46,17 @@ const (
 	LogDir        = "/var/log/clam"
 	judgeSocket   = "/run/clam/judge.sock"
 	connectSocket = "/run/clam/connector.sock"
+	frontSocket   = "/run/clam/front.sock"
+	grantsSocket  = "/run/clam/grants.sock"
 )
 
 func main() {
 	confine.RunStageIfAsked()
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
+		case "--channel":
+			runChannel()
+			return
 		case "--front":
 			runFront()
 			return
@@ -115,7 +123,15 @@ func run(policyPath string) error {
 	if err != nil {
 		return fmt.Errorf("judge socket: %w", err)
 	}
-	channel, err := confine.ListenUnix(protocol.ChannelPath, g.Front.UID, g.Front.GID)
+	grantsLn, err := confine.ListenUnix(grantsSocket, g.Channel.UID, g.Channel.GID)
+	if err != nil {
+		return fmt.Errorf("grants socket: %w", err)
+	}
+	frontLn, err := confine.ListenUnix(frontSocket, g.Channel.UID, g.Channel.GID)
+	if err != nil {
+		return fmt.Errorf("front socket: %w", err)
+	}
+	channel, err := confine.ListenUnix(protocol.ChannelPath, g.Channel.UID, g.Channel.GID)
 	if err != nil {
 		return fmt.Errorf("channel: %w", err)
 	}
@@ -127,8 +143,9 @@ func run(policyPath string) error {
 		network bool
 	}{
 		{"connector", g.Connector, []string{"--connector"}, []*os.File{connectLn}, true},
-		{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{judgeLn}, false},
-		{"front", g.Front, []string{"--front"}, []*os.File{channel, cert, key}, false},
+		{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{judgeLn, grantsLn}, false},
+		{"front", g.Front, []string{"--front"}, []*os.File{frontLn, cert, key}, false},
+		{"channel", g.Channel, []string{"--channel"}, []*os.File{channel}, false},
 	} {
 		var netns *os.File
 		if !p.network {
@@ -229,25 +246,39 @@ func readFD(fd uintptr, name string) []byte {
 	return b
 }
 
-// runFront serves the channel on fd 3 with the CA in fds 4 and 5.
-func runFront() {
-	f, err := gateway.NewFront(readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), func(ctx context.Context) (net.Conn, error) {
+// dialer opens connections to the unix socket at path.
+func dialer(path string) func(ctx context.Context) (net.Conn, error) {
+	return func(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
-		return d.DialContext(ctx, "unix", judgeSocket)
-	})
+		return d.DialContext(ctx, "unix", path)
+	}
+}
+
+// runChannel serves the VM's channel on fd 3.
+func runChannel() {
+	c := &gateway.Channel{Front: dialer(frontSocket), Grants: dialer(grantsSocket)}
+	log.Fatalf("channel: %v", c.Serve(listener(3, "channel")))
+}
+
+// runFront serves the front socket on fd 3 with the CA in fds 4 and 5.
+func runFront() {
+	f, err := gateway.NewFront(readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), dialer(judgeSocket))
 	if err != nil {
 		log.Fatalf("front: %v", err)
 	}
-	log.Fatalf("front: %v", f.Serve(listener(3, "channel")))
+	log.Fatalf("front: %v", f.Serve(listener(3, "front")))
 }
 
-// runJudge serves the judge socket on fd 3 with the rules in policyPath.
+// runJudge serves the judge socket on fd 3 and the grants socket on fd 4
+// with the rules in policyPath.
 func runJudge(policyPath string) {
 	g, err := policy.ReadGateway(policyPath)
 	if err != nil {
 		log.Fatalf("judge: %v", err)
 	}
 	j := &gateway.Judge{Rules: g.Rules, Dial: gateway.DialVia(connectSocket)}
+	grants := listener(4, "grants")
+	go func() { log.Fatalf("judge: grants: %v", j.ServeGrants(grants)) }()
 	log.Fatalf("judge: %v", j.Serve(listener(3, "judge")))
 }
 

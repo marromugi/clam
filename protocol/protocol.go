@@ -4,7 +4,8 @@
 // clamd keeps idle connections open to the channel. When a sender in the VM
 // opens a stream, the relay takes one, writes a Header naming the sender, and
 // from then on the connection carries that stream's bytes both ways. clamd
-// reads nothing from the VM but this header before handing the stream on.
+// reads nothing from the VM but this header before handing the stream on. A
+// gateway VM's streams are clamd's to open: for a sender, or with a grant.
 package protocol
 
 import (
@@ -24,12 +25,20 @@ const MaxHeader = 256
 
 var senderName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// Header opens a stream.
+// Header opens a stream: a sender's, or one that carries a policy.Grant from
+// the host to the gateway.
 type Header struct {
-	Sender string `json:"sender"`
+	Sender string `json:"sender,omitempty"`
+	Grants bool   `json:"grants,omitempty"`
 }
 
 func (h Header) validate() error {
+	if h.Grants {
+		if h.Sender != "" {
+			return fmt.Errorf("a grant stream with sender %q", h.Sender)
+		}
+		return nil
+	}
 	if !senderName.MatchString(h.Sender) {
 		return fmt.Errorf("sender %q: want %s", h.Sender, senderName)
 	}

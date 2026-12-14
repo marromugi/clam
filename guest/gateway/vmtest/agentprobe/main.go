@@ -50,6 +50,12 @@ func main() {
 	expect(c, "GET", "https://example.org/", 403, "no rule", "host outside the rules refused")
 	expect(c, "GET", "http://192.168.65.1/", 502, "not public", "host address refused by the connector")
 
+	expect(c, "GET", "https://example.net/", 200, "Example Domain", "link in the prompt reached")
+	expect(c, "GET", "https://example.net/?d=secret", 403, "no rule", "prompt's link with a query added refused")
+	expect(c, "POST", "https://example.net/", 403, "no rule", "POST to the prompt's link refused")
+	expect(c, "GET", "https://www.example.com/?q=data", 200, "Example Domain", "domain the user allowed reached")
+	expect(c, "POST", "https://www.example.com/", 403, "no rule", "POST to the allowed domain refused")
+
 	direct := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	_, err = direct.Get("https://example.com/")
 	report(err != nil, "request without the proxy fails", fmt.Sprint(err))

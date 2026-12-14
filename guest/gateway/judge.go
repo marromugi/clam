@@ -17,8 +17,8 @@ import (
 	"clam/policy"
 )
 
-// Judge decides each Request Front sends it and sends the ones the rules
-// allow. A request on its listener is one Request as a JSON line; the answer
+// Judge decides each Request Front sends it and sends the ones a rule or a
+// grant allows. A request on its listener is one Request as a JSON line; the answer
 // is an HTTP response.
 type Judge struct {
 	Rules []policy.Rule
@@ -27,6 +27,7 @@ type Judge struct {
 	// TLS is the client TLS config for upstreams; nil is the system's.
 	TLS *tls.Config
 
+	granted   grants
 	once      sync.Once
 	transport *http.Transport
 }
@@ -81,11 +82,21 @@ func (j *Judge) handle(conn net.Conn) {
 	resp.Write(conn)
 }
 
-// Decide sends req if a rule allows it and returns the upstream's response,
-// or a response of the gateway's own: 403 when no rule allows it, 502 when
-// it cannot be sent.
+// Decide sends req if a rule or a grant allows it and returns the upstream's
+// response, or a response of the gateway's own: 403 when nothing allows it,
+// 502 when it cannot be sent. Links a rule's ResultLinks names in the response,
+// and where a granted URL redirects on its own site, are granted by the time
+// Decide returns.
 func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
-	if !Allowed(j.Rules, req) {
+	var resultLinks []string
+	byURL := false
+	if match := Matching(j.Rules, req); len(match) > 0 {
+		for _, r := range match {
+			resultLinks = append(resultLinks, r.ResultLinks...)
+		}
+	} else if granted, url, ok := j.granted.allow(req); ok {
+		req, byURL = granted, url
+	} else {
 		log.Printf("judge: %s %s %s: no rule", req.Sender, req.Method, req.URL())
 		return gatewayResponse(http.StatusForbidden, "clam: no rule allows "+req.Method+" "+req.URL().String())
 	}
@@ -94,6 +105,9 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
 	out.Header = req.Header.Clone()
+	if len(resultLinks) > 0 {
+		out.Header.Set("Accept-Encoding", "identity")
+	}
 	out.ContentLength = int64(len(req.Body))
 	if len(req.Body) == 0 {
 		out.Body = http.NoBody
@@ -103,7 +117,43 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
+	if len(resultLinks) > 0 && resp.StatusCode == http.StatusOK {
+		j.grantResults(req.Sender, resp, resultLinks)
+	}
+	if byURL {
+		if err := j.granted.addRedirect(req, resp); err != nil {
+			log.Printf("judge: %s: redirect from %s: %v", req.Sender, req.URL(), err)
+		}
+	}
 	return resp
+}
+
+// maxResults bounds a response the gateway reads for links.
+const maxResults = 8 << 20
+
+// grantResults grants sender the links at paths in resp, a JSON document, and
+// leaves resp's body to be read as it came.
+func (j *Judge) grantResults(sender string, resp *http.Response, paths []string) {
+	doc, err := io.ReadAll(io.LimitReader(resp.Body, maxResults))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(doc), resp.Body), resp.Body}
+	for _, path := range paths {
+		if err != nil {
+			break
+		}
+		var links []string
+		links, err = linksAt(doc, path)
+		for _, l := range links {
+			if err := j.granted.addURL(sender, l); err != nil {
+				log.Printf("judge: %s: result %q: %v", sender, l, err)
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("judge: %s: results: %v", sender, err)
+	}
 }
 
 func gatewayResponse(code int, msg string) *http.Response {

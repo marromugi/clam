@@ -7,15 +7,19 @@ import (
 	"clam/policy"
 )
 
-// Allowed reports whether a rule lets req through.
-func Allowed(rules []policy.Rule, req Request) bool {
-	return slices.ContainsFunc(rules, func(r policy.Rule) bool {
-		return r.Sender == req.Sender &&
+// Matching returns the rules that let req through.
+func Matching(rules []policy.Rule, req Request) []policy.Rule {
+	var match []policy.Rule
+	for _, r := range rules {
+		if r.Sender == req.Sender &&
 			r.Scheme == req.Scheme &&
 			r.Host == req.Host &&
 			slices.Contains(r.Methods, req.Method) &&
-			underPrefix(req.Path, r.PathPrefix)
-	})
+			underPrefix(req.Path, r.PathPrefix) {
+			match = append(match, r)
+		}
+	}
+	return match
 }
 
 func underPrefix(path, prefix string) bool {

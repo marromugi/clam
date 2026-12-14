@@ -29,12 +29,14 @@ import (
 type seen struct {
 	mu   sync.Mutex
 	reqs []string
+	last http.Header
 }
 
 func (s *seen) add(r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.last = r.Header
 	s.reqs = append(s.reqs, fmt.Sprintf("%s %s auth=%q body=%q", r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), body))
 }
 
@@ -47,12 +49,19 @@ func (s *seen) list() []string {
 type pipeline struct {
 	seen   *seen
 	caPool *x509.CertPool
-	front  string // the front's listener: a stream opens with a header
+	socket string // the gateway's channel: a stream opens with a header
 }
 
-// start runs Front, Judge and Connector on unix sockets, as gateway-init
-// does, in front of an upstream that answers for example.com at a loopback
-// address. internal.test resolves to a private address.
+// searchAnswer is what the upstream answers at /search: the query as it came,
+// and two results.
+const searchAnswer = `{"query": {"original": %q}, "web": {"results": [
+	{"title": "https://evil.test/title", "url": "https://docs.test/page?id=1"},
+	{"title": "t", "url": "https://docs.test/other"}]}}`
+
+// start runs Channel, Front, Judge and Connector on unix sockets, as
+// gateway-init does, in front of an upstream that answers for example.com,
+// docs.test, www.docs.test and evil.test, and at /to?l=URL redirects to URL, at a loopback address. internal.test resolves to a
+// private address.
 func start(t *testing.T, rules []policy.Rule) *pipeline {
 	t.Helper()
 	// A unix socket path must be short: t.TempDir's can be too long.
@@ -64,6 +73,15 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 	s := &seen{}
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.add(r)
+		if r.URL.Path == "/to" {
+			w.Header().Set("Location", r.URL.Query().Get("l"))
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/search" {
+			fmt.Fprintf(w, searchAnswer, r.URL.Query().Get("q"))
+			return
+		}
 		fmt.Fprint(w, "upstream says hi")
 	}))
 	t.Cleanup(up.Close)
@@ -81,7 +99,7 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 	conn := &gateway.Connector{
 		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
 			switch host {
-			case "example.com":
+			case "example.com", "docs.test", "www.docs.test", "evil.test":
 				return []netip.Addr{loopback}, nil
 			case "internal.test":
 				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
@@ -101,32 +119,39 @@ func start(t *testing.T, rules []policy.Rule) *pipeline {
 	judge := &gateway.Judge{
 		Rules: rules,
 		Dial:  gateway.DialVia(filepath.Join(dir, "connector.sock")),
-		TLS:   &tls.Config{RootCAs: upPool},
+		// The upstream's certificate names example.com only.
+		TLS: &tls.Config{RootCAs: upPool, ServerName: "example.com"},
 	}
 	go judge.Serve(listen("judge.sock"))
+	go judge.ServeGrants(listen("grants.sock"))
 
 	certPEM, keyPEM, err := clamd.NewCA()
 	if err != nil {
 		t.Fatal(err)
 	}
-	front, err := gateway.NewFront(certPEM, keyPEM, func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", filepath.Join(dir, "judge.sock"))
-	})
+	dial := func(name string) func(context.Context) (net.Conn, error) {
+		return func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", filepath.Join(dir, name))
+		}
+	}
+	front, err := gateway.NewFront(certPEM, keyPEM, dial("judge.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	go front.Serve(listen("front.sock"))
+	channel := &gateway.Channel{Front: dial("front.sock"), Grants: dial("grants.sock")}
+	go channel.Serve(listen("channel.sock"))
 
 	caPool := x509.NewCertPool()
 	caPool.AppendCertsFromPEM(certPEM)
-	return &pipeline{seen: s, caPool: caPool, front: filepath.Join(dir, "front.sock")}
+	return &pipeline{seen: s, caPool: caPool, socket: filepath.Join(dir, "channel.sock")}
 }
 
-// dial opens a stream to the front as sender, as clamd does.
+// dial opens a stream to the gateway as sender, as clamd does.
 func (p *pipeline) dial(ctx context.Context, sender string) (net.Conn, error) {
 	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", p.front)
+	c, err := d.DialContext(ctx, "unix", p.socket)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +289,16 @@ func TestGatewayTunnelHostMismatch(t *testing.T) {
 	out := p.raw(t, "GET /a HTTP/1.1\r\nHost: internal.test\r\nConnection: close\r\n\r\n")
 	if !strings.HasPrefix(out, "HTTP/1.1 400") {
 		t.Errorf("got %q, want 400", firstLine(out))
+	}
+}
+
+// A HEAD's answer has a length and no body; the next request on the connection
+// still gets its own.
+func TestGatewayHead(t *testing.T) {
+	p := start(t, []policy.Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET", "HEAD"}, PathPrefix: "/"}})
+	out := p.raw(t, "HEAD /a HTTP/1.1\r\nHost: example.com\r\n\r\nGET /a HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	if strings.Count(out, "HTTP/1.1 200") != 2 || strings.Count(out, "upstream says hi") != 1 {
+		t.Errorf("got %q, want two answers and one body", out)
 	}
 }
 

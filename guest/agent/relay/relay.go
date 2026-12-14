@@ -7,10 +7,8 @@ package relay
 
 import (
 	"context"
-	"io"
 	"log"
 	"net"
-	"sync"
 	"time"
 
 	"clam/protocol"
@@ -85,32 +83,11 @@ func (r *Relay) forward(name string, s net.Conn, idle <-chan net.Conn) {
 				h.Close()
 				continue
 			}
-			pipe(s, h)
+			protocol.Pipe(s, h)
 			return
 		case <-timeout:
 			log.Printf("relay: %s: no host connection within %s", name, r.Wait)
 			return
 		}
 	}
-}
-
-// pipe copies both ways until both directions end. Each direction's end is
-// passed on as a half-close, so a request-then-response stream completes.
-func pipe(a, b net.Conn) {
-	defer a.Close()
-	defer b.Close()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); copyHalf(a, b) }()
-	go func() { defer wg.Done(); copyHalf(b, a) }()
-	wg.Wait()
-}
-
-func copyHalf(dst, src net.Conn) {
-	io.Copy(dst, src)
-	if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
-		return
-	}
-	dst.Close()
 }

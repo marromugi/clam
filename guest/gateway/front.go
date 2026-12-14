@@ -168,7 +168,8 @@ func (f *Front) forward(w io.Writer, req Request) (closeAfter bool, err error) {
 		respond(w, http.StatusBadGateway, "clam: judge: "+err.Error())
 		return true, err
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(jc), nil)
+	// The method tells whether a body follows: none does after HEAD.
+	resp, err := http.ReadResponse(bufio.NewReader(jc), &http.Request{Method: req.Method})
 	if err != nil {
 		respond(w, http.StatusBadGateway, "clam: judge: "+err.Error())
 		return true, err
@@ -176,7 +177,7 @@ func (f *Front) forward(w io.Writer, req Request) (closeAfter bool, err error) {
 	defer resp.Body.Close()
 	// The upstream's connection ends with each request; the sender's goes on
 	// unless the body has no length of its own and only closing ends it.
-	untilClose := resp.ContentLength < 0 && len(resp.TransferEncoding) == 0
+	untilClose := req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0
 	resp.Close = untilClose
 	resp.Header.Del("Connection")
 	if err := resp.Write(w); err != nil {
