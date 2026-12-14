@@ -10,6 +10,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `policy` | the sandbox spec the host writes and clam-init applies |
 | `protocol` | what the relay and clamd say over a VM's channel: one header naming the sender, then the stream |
 | `guest/clam-init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, mount namespace and network namespace, with overlays on system folders, no capabilities, no_new_privs, and user namespaces turned off |
+| `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, overlays in a mount namespace, a network namespace, dropping privileges, a socket only one uid may open |
 | `guest/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent reaches it at `127.0.0.1:3128` in its own network namespace |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
