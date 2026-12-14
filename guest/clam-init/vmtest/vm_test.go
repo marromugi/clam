@@ -1,0 +1,173 @@
+//go:build contract
+
+// Package vmtest runs clam-init as PID 1 of a real VM and checks, from inside
+// the agent, what the agent can and cannot do.
+package vmtest
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"clam/host/backend"
+	"clam/host/backend/applecontainer"
+	"clam/policy"
+)
+
+type check struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+func image() string {
+	if img := os.Getenv("CLAM_CONTRACT_IMAGE"); img != "" {
+		return img
+	}
+	return "alpine:3.22"
+}
+
+const (
+	uid, gid = 1000, 1000
+	pidsMax  = 64
+	overlay  = "/usr/local"
+)
+
+func agentPolicy(overlays []string) policy.Sandbox {
+	return policy.Sandbox{Agent: policy.Process{
+		Command:   []string{"/clam/agentprobe", strconv.Itoa(uid), strconv.Itoa(gid), strconv.Itoa(pidsMax), overlay},
+		Dir:       "/",
+		Env:       []string{"PATH=/usr/bin:/bin"},
+		UID:       uid,
+		GID:       gid,
+		Overlays:  overlays,
+		PidsMax:   pidsMax,
+		MemoryMiB: 256,
+	}}
+}
+
+func TestClamInit(t *testing.T) {
+	checks := runInit(t, agentPolicy([]string{overlay}))
+	for _, c := range checks {
+		if c.OK {
+			t.Logf("ok   %s: %s", c.Name, c.Detail)
+		} else {
+			t.Errorf("FAIL %s: %s", c.Name, c.Detail)
+		}
+	}
+}
+
+// TestClamInitCatches runs a policy that leaves one thing out and expects
+// exactly the checks named to fail.
+func TestClamInitCatches(t *testing.T) {
+	checks := runInit(t, agentPolicy(nil))
+	var failing []string
+	for _, c := range checks {
+		if !c.OK {
+			failing = append(failing, c.Name)
+		}
+	}
+	want := []string{"write /usr/local/bin/agent-tool through overlay"}
+	if !slices.Equal(failing, want) {
+		t.Errorf("failing checks = %q, want %q", failing, want)
+	}
+}
+
+// runInit starts a VM with clam-init as PID 1 under sb and returns the checks
+// of clam-init and of the agent once the agent has exited.
+func runInit(t *testing.T, sb policy.Sandbox) []check {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	clam := filepath.Join(dir, "clam")
+	for name, pkg := range map[string]string{"clam-init": "clam/guest/clam-init", "agentprobe": "clam/guest/clam-init/vmtest/agentprobe"} {
+		build(t, ctx, pkg, filepath.Join(clam, name))
+	}
+	spec, _ := json.Marshal(sb)
+	if err := os.WriteFile(filepath.Join(clam, "policy.json"), spec, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(dir, "ready")
+	if err := os.Mkdir(ready, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	vm, err := applecontainer.New().Start(ctx, backend.Spec{
+		Name:  fmt.Sprintf("clam-init-test-%d", time.Now().UnixNano()),
+		Image: image(),
+		// /clam-ready is copied once /clam is complete: a binary still being
+		// written cannot be run.
+		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; exec /clam/clam-init /clam/policy.json"},
+		Network: backend.NoNetwork,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { vm.Stop(context.Background()) })
+	if err := vm.CopyIn(ctx, clam, "/clam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.CopyIn(ctx, ready, "/clam-ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := waitDone(t, ctx, vm, dir)
+	var checks []check
+	for _, name := range []string{"init.log", "agent.log"} {
+		f, err := os.Open(filepath.Join(logs, name))
+		if err != nil {
+			// Without agent.log the agent never started; init.log says why.
+			continue
+		}
+		s := bufio.NewScanner(f)
+		for s.Scan() {
+			var c check
+			if err := json.Unmarshal(s.Bytes(), &c); err != nil {
+				c = check{Name: name, Detail: s.Text()}
+			}
+			checks = append(checks, c)
+		}
+		f.Close()
+	}
+	if !slices.ContainsFunc(checks, func(c check) bool { return c.Name == "uid is "+strconv.Itoa(uid) }) {
+		t.Fatalf("the agent did not run: %v", checks)
+	}
+	return checks
+}
+
+// waitDone copies the log folder out until clam-init has marked it done.
+func waitDone(t *testing.T, ctx context.Context, vm backend.VM, dir string) string {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for i := 0; ; i++ {
+		logs := filepath.Join(dir, fmt.Sprintf("logs-%d", i))
+		if vm.CopyOut(ctx, "/var/log/clam", logs) == nil {
+			if _, err := os.Stat(filepath.Join(logs, "done")); err == nil {
+				return logs
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("clam-init did not finish within a minute")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func build(t *testing.T, ctx context.Context, pkg, out string) {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg)
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v: %s", pkg, err, strings.TrimSpace(string(msg)))
+	}
+}

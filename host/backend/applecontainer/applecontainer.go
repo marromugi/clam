@@ -1,0 +1,109 @@
+// Package applecontainer runs sandbox VMs with Apple Container (the
+// `container` CLI).
+package applecontainer
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"clam/host/backend"
+)
+
+// Backend starts VMs with the `container` CLI.
+type Backend struct {
+	// Tests break one guarantee at a time through these; nil keeps the real flags.
+	networkFlags func(backend.Network) []string
+	initCaps     []string
+	extraFlags   []string
+}
+
+func New() *Backend { return &Backend{} }
+
+func networkFlags(n backend.Network) []string {
+	if n == backend.NoNetwork {
+		return []string{"--network", "none"}
+	}
+	return nil
+}
+
+var initCaps = []string{"--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SYS_RESOURCE"}
+
+func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, error) {
+	// macOS limits unix socket paths to 104 bytes; temp folders of tests run long.
+	dir, err := os.MkdirTemp("", "clam-")
+	if err != nil {
+		return nil, err
+	}
+	v := &vm{name: spec.Name, dir: dir, channel: filepath.Join(dir, "channel.sock")}
+
+	nf, caps := networkFlags, initCaps
+	if b.networkFlags != nil {
+		nf = b.networkFlags
+	}
+	if b.initCaps != nil {
+		caps = b.initCaps
+	}
+	args := []string{"run", "--detach", "--rm", "--name", spec.Name}
+	args = append(args, nf(spec.Network)...)
+	args = append(args, caps...)
+	args = append(args, b.extraFlags...)
+	if spec.CPUs > 0 {
+		args = append(args, "--cpus", strconv.Itoa(spec.CPUs))
+	}
+	if spec.MemoryMiB > 0 {
+		args = append(args, "--memory", strconv.Itoa(spec.MemoryMiB)+"M")
+	}
+	args = append(args, "--publish-socket", v.channel+":"+backend.ChannelPath, spec.Image)
+	args = append(args, spec.Init...)
+	if _, err := run(ctx, args...); err != nil {
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
+	}
+	return v, nil
+}
+
+type vm struct {
+	name    string
+	dir     string
+	channel string
+}
+
+func (v *vm) Dial(ctx context.Context) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "unix", v.channel)
+}
+
+// A single file loses its mode in `container copy`; a folder keeps every mode.
+func (v *vm) CopyIn(ctx context.Context, src, dst string) error {
+	_, err := run(ctx, "copy", src, v.name+":"+dst)
+	return err
+}
+
+func (v *vm) CopyOut(ctx context.Context, src, dst string) error {
+	_, err := run(ctx, "copy", v.name+":"+src, dst)
+	return err
+}
+
+func (v *vm) Stop(ctx context.Context) error {
+	_, err := run(ctx, "stop", v.name)
+	os.RemoveAll(v.dir)
+	return err
+}
+
+func run(ctx context.Context, args ...string) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "container", args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.Bytes(), fmt.Errorf("container %s: %w: %s",
+			strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}

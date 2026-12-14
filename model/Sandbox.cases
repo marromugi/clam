@@ -1,0 +1,42 @@
+# name | overrides of Sandbox.cfg | expected
+# Format: tools/tlc-cases.
+
+# The design keeps every invariant.
+design | | pass
+
+# Witnesses: the allowed behaviour happens.
+witness-push        | | CanPush
+witness-search-link | | CanFetchSearchLink
+witness-user-domain | | UserDomainGetsData
+witness-copy-back   | | CanCopyBackSrc
+witness-mcp-data    | | McpHostGetsData
+
+# Backend contract broken.
+vm-has-nic         | VmHasNic = TRUE        | NoDataLeak
+vm-sees-host-files | VmSeesHostFiles = TRUE | NoSecretInVm
+sockets-shared     | SocketsIsolated = FALSE | SenderIsOrigin
+
+# Design choices flipped.
+sender-from-claim    | SenderFromSocket = FALSE       | SenderIsOrigin
+mcp-hosts-not-sinks  | McpHostsAreSinks = FALSE       | NoDataLeak
+search-by-domain     | SearchGranularity = "domain"   | NoDataLeak
+prompt-by-domain     | PromptGranularity = "domain"   | NoDataLeak
+prompt-through-vm    | PromptFromHost = FALSE         | DynFromTrustedSources
+private-links-kept   | FilterPrivateDyn = FALSE       | NoPrivateReach
+dyn-passthrough      | DynPassthrough = TRUE          | NoDataLeak
+resolve-before-check | ResolveAfterCheck = FALSE      | NoDnsLeak
+cred-host-echoes     | EchoHosts = {"github"}         | NoSecretInVm
+ignore-from-vm       | IgnoreFrom = "vm"              | HostRunsNothingFromVm
+hooks-copied         | AlwaysExcluded = {}            | HostRunsNothingFromVm
+copy-in-env          | CopyInHonorsIgnore = FALSE     | NoSecretInVm
+
+# Breaches: what breaks, and what still holds.
+vm-separation-broken       | BreakVmSeparation = TRUE                          | SenderIsOrigin
+vm-separation-contained    | BreakVmSeparation = TRUE                          | holds StaysInSandbox
+gateway-front-taken        | BreakGatewayFront = TRUE                           | pass
+gateway-front-unsplit      | BreakGatewayFront = TRUE; GatewaySplit = FALSE     | NoSecretInVm
+gateway-judge-taken        | BreakGatewayJudge = TRUE                           | NoSecretInVm
+gateway-judge-contained    | BreakGatewayJudge = TRUE                           | holds StaysInSandbox
+gateway-judge-no-private   | BreakGatewayJudge = TRUE                           | holds NoPrivateReach
+gateway-judge-unsplit      | BreakGatewayJudge = TRUE; GatewaySplit = FALSE     | NoPrivateReach
+gateway-shared-judge-taken | BreakGatewayJudge = TRUE; GatewayPerSandbox = FALSE | StaysInSandbox

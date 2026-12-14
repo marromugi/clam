@@ -1,0 +1,143 @@
+//go:build contract
+
+package applecontainer
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+
+	"clam/host/backend"
+	"clam/host/backend/contract"
+)
+
+func image() string {
+	if img := os.Getenv("CLAM_CONTRACT_IMAGE"); img != "" {
+		return img
+	}
+	return "alpine:3.22"
+}
+
+func TestContract(t *testing.T) {
+	contract.Test(t, New(), image())
+}
+
+// TestContractCatches breaks one guarantee at a time and expects exactly the
+// tests named to fail.
+func TestContractCatches(t *testing.T) {
+	cases := []struct {
+		name string
+		make func(dir string) backend.Backend
+		want []string
+	}{
+		{
+			name: "network",
+			make: func(string) backend.Backend {
+				return &Backend{networkFlags: func(backend.Network) []string { return nil }}
+			},
+			want: []string{"no_network", "own_channel"},
+		},
+		{
+			name: "mount",
+			make: func(dir string) backend.Backend {
+				return &Backend{extraFlags: []string{"--volume", dir + ":/mnt/host"}}
+			},
+			want: []string{"no_host_files", "gateway_vm"},
+		},
+		{
+			name: "no-cap",
+			make: func(string) backend.Backend { return &Backend{initCaps: []string{}} },
+			want: []string{"init_privileges"},
+		},
+		{
+			// Every request meant for the first VM reaches the second, and back.
+			name: "swapped-channels",
+			make: func(string) backend.Backend { return &swapped{Backend: New()} },
+			want: []string{"no_host_files", "own_channel", "copy_modes"},
+		},
+		{
+			name: "file-by-file",
+			make: func(string) backend.Backend { return fileByFile{New()} },
+			want: []string{"copy_modes"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			got, err := contract.Failing(context.Background(), c.make(dir), image(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("failing tests = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// swapped dials the second VM for the first and the first for the second.
+type swapped struct {
+	*Backend
+	mu  sync.Mutex
+	vms []*swappedVM
+}
+
+type swappedVM struct {
+	backend.VM
+	other backend.VM
+}
+
+func (s *swapped) Start(ctx context.Context, spec backend.Spec) (backend.VM, error) {
+	vm, err := s.Backend.Start(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := &swappedVM{VM: vm, other: vm}
+	if len(s.vms) == 1 {
+		w.other, s.vms[0].other = s.vms[0].VM, vm
+	}
+	s.vms = append(s.vms, w)
+	return w, nil
+}
+
+func (w *swappedVM) Dial(ctx context.Context) (net.Conn, error) { return w.other.Dial(ctx) }
+
+// fileByFile copies the workspace one file at a time, which drops modes in
+// `container copy`.
+type fileByFile struct{ *Backend }
+
+type fileByFileVM struct {
+	*vm
+}
+
+func (f fileByFile) Start(ctx context.Context, spec backend.Spec) (backend.VM, error) {
+	v, err := f.Backend.Start(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return fileByFileVM{v.(*vm)}, nil
+}
+
+func (f fileByFileVM) CopyIn(ctx context.Context, src, dst string) error {
+	if dst != "/workspace" {
+		return f.vm.CopyIn(ctx, src, dst)
+	}
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		target := filepath.ToSlash(filepath.Join(dst, rel))
+		if _, err := run(ctx, "exec", f.name, "mkdir", "-p", filepath.ToSlash(filepath.Dir(target))); err != nil {
+			return err
+		}
+		_, err = run(ctx, "copy", p, f.name+":"+target)
+		return err
+	})
+}

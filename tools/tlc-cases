@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Runs TLC on every case of a TLA+ spec and compares each with what is expected.
+#
+#   tools/tlc-cases model/Sandbox.tla
+#
+# Reads, beside the spec:
+#   <Spec>.cfg    the base config
+#   <Spec>.cases  one case per line: name | overrides | expected
+#                 overrides: "Const = value" pairs joined by ";", empty for none;
+#                   each must name a constant already set in <Spec>.cfg
+#                 expected: "pass" (the base config's checks all hold),
+#                   "holds <Invariant>" (that invariant, checked alone, holds),
+#                   or the name of one invariant, checked alone, that must be
+#                   violated
+#                 blank lines and lines starting with # are skipped
+#
+# Exits 1 if any case ends otherwise, 2 on a setup error.
+# TLA2TOOLS: path to tla2tools.jar. KEEP_LOGS=1: keep every case's TLC output
+# in out/ beside the spec (failed cases are always kept).
+set -euo pipefail
+
+[[ $# -eq 1 ]] || { echo "usage: $0 <Spec.tla>" >&2; exit 2; }
+
+spec="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+dir="$(dirname "$spec")"
+module="$(basename "$spec" .tla)"
+cfg="$dir/$module.cfg"
+cases="$dir/$module.cases"
+jar="${TLA2TOOLS:-$HOME/.cache/mai/tla2tools-1.7.4.jar}"
+
+for f in "$spec" "$cfg" "$cases" "$jar"; do
+  [[ -f "$f" ]] || { echo "not found: $f" >&2; exit 2; }
+done
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+trim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' <<< "$1"; }
+
+# Writes the case's config: overrides replace the base lines that set the same
+# constant; a named invariant replaces every check of the base config.
+case_cfg() {
+  local overrides="$1" only="$2"
+  awk -v overrides="$overrides" -v only="$only" '
+    BEGIN {
+      n = split(overrides, pairs, ";")
+      for (i = 1; i <= n; i++) {
+        p = pairs[i]; gsub(/^[ \t]+|[ \t]+$/, "", p)
+        if (p == "") continue
+        k = p; sub(/[ \t]*=.*/, "", k)
+        want[k] = p
+      }
+    }
+    ($1 in want) && $2 == "=" { print "    " want[$1]; used[$1] = 1; next }
+    only != "" && ($1 == "INVARIANT" || $1 == "INVARIANTS" || $1 == "PROPERTY" || $1 == "PROPERTIES") { skip = 1; next }
+    skip && /^[ \t]+[A-Za-z_]/ { next }
+    { skip = 0; print }
+    END {
+      if (only != "") print "INVARIANT " only
+      for (k in want) if (!(k in used)) { print "unknown constant: " k > "/dev/stderr"; exit 3 }
+    }
+  ' "$cfg"
+}
+
+failed=0
+printf '%-28s %-28s %-24s %s\n' CASE EXPECTED GOT RESULT
+while IFS='|' read -r name overrides expected || [[ -n "$name" ]]; do
+  name="$(trim "$name")"
+  [[ -z "$name" || "$name" == \#* ]] && continue
+  overrides="$(trim "$overrides")"
+  expected="$(trim "$expected")"
+  only="$expected"; want="$expected"
+  case "$expected" in
+    pass) only="" ;;
+    holds\ *) only="$(trim "${expected#holds }")"; want=pass ;;
+  esac
+
+  run="$work/$name"
+  mkdir -p "$run"
+  cp "$dir"/*.tla "$run/"
+  if ! case_cfg "$overrides" "$only" > "$run/$module.cfg"; then
+    echo "$name: bad overrides in $cases" >&2; exit 2
+  fi
+
+  # TLC reads the config only from beside the spec.
+  out="$(cd "$run" && java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+          -workers auto -metadir states "$module.tla" 2>&1 || true)"
+
+  if grep -q 'No error has been found' <<< "$out"; then
+    got=pass
+  elif got="$(grep -oE 'Invariant [A-Za-z0-9_]+ is violated' <<< "$out" | head -1 | awk '{print $2}')" && [[ -n "$got" ]]; then
+    :
+  elif grep -q 'Deadlock reached' <<< "$out"; then
+    got=deadlock
+  elif grep -q 'Temporal properties were violated' <<< "$out"; then
+    got=temporal
+  else
+    got=error
+  fi
+
+  if [[ "$got" == "$want" ]]; then result=ok; else result=FAIL; failed=1; fi
+  printf '%-28s %-28s %-24s %s\n' "$name" "$expected" "$got" "$result"
+  if [[ "$result" == FAIL || "${KEEP_LOGS:-}" == 1 ]]; then
+    mkdir -p "$dir/out"
+    printf '%s\n' "$out" > "$dir/out/$name.log"
+  fi
+done < "$cases"
+
+exit "$failed"
