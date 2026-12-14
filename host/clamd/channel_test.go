@@ -171,3 +171,37 @@ func TestSenderCannotNameItself(t *testing.T) {
 		t.Errorf("agent writing a header got %q, want it seen as agent", got)
 	}
 }
+
+// lateVM's Dial completes only after ctx has ended, with a connection that
+// never sends a byte. dialing is closed once a Dial has started.
+type lateVM struct {
+	backend.VM
+	once    *sync.Once
+	dialing chan struct{}
+}
+
+func (v lateVM) Dial(ctx context.Context) (net.Conn, error) {
+	v.once.Do(func() { close(v.dialing) })
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	c, _ := net.Pipe()
+	return c, nil
+}
+
+// A connection opened after ctx ends is closed too, so ServeChannel returns.
+func TestStopsWithLateDial(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	vm := lateVM{once: &sync.Once{}, dialing: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		clamd.ServeChannel(ctx, vm, 2, []string{"agent"}, func(clamd.Stream) {})
+		close(done)
+	}()
+	<-vm.dialing
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeChannel did not return after ctx ended")
+	}
+}

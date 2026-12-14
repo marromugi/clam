@@ -27,12 +27,16 @@ type Stream struct {
 // returns when ctx ends, after closing the idle connections; handle owns the
 // streams it was given.
 func ServeChannel(ctx context.Context, vm backend.VM, idle int, senders []string, handle func(Stream)) {
+	// Once ctx ends, every connection waiting for a header is closed, and
+	// so is any opened after.
 	var mu sync.Mutex
 	open := map[net.Conn]bool{}
+	stopped := false
 	go func() {
 		<-ctx.Done()
 		mu.Lock()
 		defer mu.Unlock()
+		stopped = true
 		for c := range open {
 			c.Close()
 		}
@@ -51,6 +55,11 @@ func ServeChannel(ctx context.Context, vm backend.VM, idle int, senders []string
 					continue
 				}
 				mu.Lock()
+				if stopped {
+					mu.Unlock()
+					c.Close()
+					return
+				}
 				open[c] = true
 				mu.Unlock()
 				h, err := protocol.ReadHeader(c)
