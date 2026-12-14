@@ -4,18 +4,19 @@
 // behind its proxy, and prints as JSON lines what reaches out and what does
 // not.
 //
-//	agentprobe <ca.pem>
+// With the argument tools it runs curl, git and node in its place, as they
+// are: what agent-init set up is all they have.
 package main
 
 import (
-	"crypto/tls"
-	"crypto/x509"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -30,18 +31,15 @@ func report(ok bool, name, detail string) {
 }
 
 func main() {
-	pem, err := os.ReadFile(os.Args[1])
-	pool := x509.NewCertPool()
-	if err != nil || !pool.AppendCertsFromPEM(pem) {
-		report(false, "read the sandbox CA", fmt.Sprint(err))
+	if len(os.Args) == 2 && os.Args[1] == "tools" {
+		tools()
 		return
 	}
+	// Nothing tells the client of the CA or the proxy: it has what agent-init
+	// set up, and without SSL_CERT_FILE finds the CA in the system's bundle.
+	os.Unsetenv("SSL_CERT_FILE")
 	c := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{RootCAs: pool},
-		},
+		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
@@ -58,13 +56,43 @@ func main() {
 	expect(c, "POST", "https://www.example.com/", 403, "no rule", "POST to the allowed domain refused")
 
 	direct := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	_, err = direct.Get("https://example.com/")
+	_, err := direct.Get("https://example.com/")
 	report(err != nil, "request without the proxy fails", fmt.Sprint(err))
 	conn, err := net.DialTimeout("tcp", "93.184.215.14:443", 3*time.Second)
 	if conn != nil {
 		conn.Close()
 	}
 	report(err != nil, "TCP straight to a public address fails", fmt.Sprint(err))
+}
+
+// tools runs programs an agent would.
+func tools() {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		report(false, "listen on localhost", err.Error())
+		return
+	}
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "agent's own server") }))
+	own := fmt.Sprintf("http://localhost:%d/", l.Addr().(*net.TCPAddr).Port)
+
+	command(true, "Example Domain", "curl https", "curl", "-sS", "https://example.com/")
+	command(true, "Example Domain", "curl http", "curl", "-sS", "http://example.com/")
+	command(true, "agent's own server", "curl the agent's own server", "curl", "-sS", own)
+	command(true, "", "git clone", "git", "clone", "-q", "https://github.com/octocat/Hello-World.git", "/workspace/hello")
+	command(true, "Hello World", "file from the clone", "cat", "/workspace/hello/README")
+	command(false, "403", "git clone outside the rules refused", "git", "clone", "-q", "https://github.com/octocat/Spoon-Knife.git", "/workspace/other")
+	const fetch = "fetch(process.argv[1]).then(r => r.text()).then(console.log)"
+	command(true, "Example Domain", "node https", "node", "-e", fetch, "https://example.com/")
+	command(true, "agent's own server", "node the agent's own server", "node", "-e", fetch, own)
+}
+
+// command runs args and checks whether they succeed and print want.
+func command(succeeds bool, want, name string, args ...string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+	ok := (err == nil) == succeeds && strings.Contains(string(out), want)
+	report(ok, name, fmt.Sprintf("%v %.200s", err, strings.TrimSpace(string(out))))
 }
 
 // expect sends a request through the proxy and checks its status and that

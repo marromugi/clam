@@ -3,7 +3,10 @@
 package policy
 
 import (
+	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +19,9 @@ type Sandbox struct {
 	Agent Process `json:"agent"`
 	// Relay is who the relay runs as. It must differ from every sender.
 	Relay Identity `json:"relay"`
+	// CA is the sandbox's CA certificate in PEM, without its key. Every program
+	// in the VM trusts it; empty adds none.
+	CA string `json:"ca,omitempty"`
 }
 
 // Identity is a uid and gid, never 0.
@@ -32,7 +38,9 @@ const ProxyAddr = "127.0.0.1:3128"
 type Process struct {
 	Command []string `json:"command"`
 	Dir     string   `json:"dir"`
-	Env     []string `json:"env"`
+	// Env is the process's environment. agent-init adds what programs need to
+	// reach out through the gateway, but changes nothing set here.
+	Env []string `json:"env"`
 	// UID and GID the process runs as. Never 0.
 	UID int `json:"uid"`
 	GID int `json:"gid"`
@@ -71,6 +79,28 @@ func (s Sandbox) Validate() error {
 	// A system folder here would be handed to the agent for the whole VM.
 	if w := p.Workspace; filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
 		return fmt.Errorf("agent: workspace %q: must be a top-level folder of its own", w)
+	}
+	if s.CA != "" {
+		if err := checkCA([]byte(s.CA)); err != nil {
+			return fmt.Errorf("ca: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkCA takes one CA certificate and nothing else: the agent can read it,
+// so a key must not come along.
+func checkCA(b []byte) error {
+	block, rest := pem.Decode(b)
+	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) > 0 || !bytes.HasPrefix(b, []byte("-----BEGIN ")) {
+		return errors.New("want one PEM certificate and nothing else")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	if !cert.IsCA {
+		return errors.New("not a CA certificate")
 	}
 	return nil
 }

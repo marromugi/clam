@@ -9,6 +9,7 @@
 // it, and only its workspace is seen by the rest of the VM. It has no
 // capabilities, no_new_privs set, and the syscall filter on. No process in the
 // VM may make a user namespace.
+// It has the VM's programs trust the sandbox's CA and use the relay.
 //
 //	agent-init <policy.json>
 //
@@ -28,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"clam/guest/agent/egress"
 	"clam/guest/agent/relay"
 	"clam/guest/confine"
 	"clam/policy"
@@ -120,10 +122,16 @@ func run(policyPath string) error {
 	}
 	defer logf.Close()
 	a := sb.Agent
+	var bundle string
+	if sb.CA != "" {
+		if bundle, err = egress.AddCA("/", []byte(sb.CA)); err != nil {
+			return fmt.Errorf("add the sandbox's CA: %w", err)
+		}
+	}
 	agent, err := confine.Launch{
 		Command: a.Command,
 		Dir:     a.Dir,
-		Env:     a.Env,
+		Env:     egress.Env(a.Env, policy.ProxyAddr, bundle),
 		UID:     a.UID,
 		GID:     a.GID,
 		Network: netns,
