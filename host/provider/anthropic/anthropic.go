@@ -4,7 +4,6 @@ package anthropic
 
 import (
 	"context"
-	"slices"
 
 	"clam/host/credential"
 	"clam/host/sandbox"
@@ -32,28 +31,23 @@ const (
 // Apply lets spec's agent call the Messages API with k. A request that has the
 // API's servers fetch, call or run something is refused.
 func (k Key) Apply(spec *sandbox.Spec) error {
-	secret := protocol.Secret{Credential: credentialName, Value: k.Value}
-	if err := secret.Validate(); err != nil {
-		return err
-	}
 	cred := policy.Credential{Name: credentialName, Host: host, Kind: policy.Header, Header: "x-api-key"}
 	if k.FromHelper {
 		cred.Kind = policy.HeaderAndBearer
 	}
-	spec.Credentials = append(slices.Clip(spec.Credentials), cred)
-	spec.Secrets = append(slices.Clip(spec.Secrets), secret)
+	if err := spec.AddCredential(cred, k.Value); err != nil {
+		return err
+	}
 	messages := Rule("POST", "/v1/messages")
 	messages.MessagesAPI = true
-	// First, so that no rule of the caller's lets a request past the check.
-	spec.Rules = append([]policy.Rule{messages}, spec.Rules...)
+	spec.Allow(messages)
 	return nil
 }
 
-// Rule lets the agent send method requests to the API under path, with the
-// key Apply added.
+// Rule lets method requests to the API under path through, with the key Apply
+// added, once given to sandbox.Spec.Allow.
 func Rule(method, path string) policy.Rule {
-	return policy.Rule{Sender: sandbox.AgentSender, Scheme: "https", Host: host, Methods: []string{method},
-		PathPrefix: path, Credential: credentialName}
+	return policy.Rule{Host: host, Methods: []string{method}, PathPrefix: path, Credential: credentialName}
 }
 
 // GiveKey replaces the key s was started with.

@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"clam/host/credential"
 	"clam/host/sandbox"
 	"clam/policy"
-	"clam/protocol"
 )
 
 // Repo is a git repository the agent gets a clone of. The clone is made in the
@@ -70,10 +68,10 @@ func (r Repo) host() string {
 	return r.Host
 }
 
-// Rules let the agent fetch r and, with a Branch, push to PushPrefix.
-func (r Repo) Rules() []policy.Rule {
+// rules let the agent fetch r and, with a Branch, push to PushPrefix.
+func (r Repo) rules() []policy.Rule {
 	rule := func(method, path, pushPrefix string) policy.Rule {
-		return policy.Rule{Sender: sandbox.AgentSender, Scheme: "https", Host: r.host(), Methods: []string{method},
+		return policy.Rule{Host: r.host(), Methods: []string{method},
 			PathPrefix: "/" + r.Name + ".git/" + path, Credential: r.Credential, PushPrefix: pushPrefix}
 	}
 	rules := []policy.Rule{rule("GET", "info/refs", ""), rule("POST", "git-upload-pack", "")}
@@ -144,8 +142,7 @@ func (r Repo) Apply(spec *sandbox.Spec) error {
 		return errors.New("no command")
 	}
 	spec.Command = r.command(spec.Command)
-	// First, so that no rule of the caller's lets a push past its branches.
-	spec.Rules = append(r.Rules(), spec.Rules...)
+	spec.Allow(r.rules()...)
 	return nil
 }
 
@@ -155,14 +152,11 @@ const tokenCredential = "clam-github"
 // UseToken has r cloned, and pushed to, with token, which the gateway adds to
 // the requests.
 func (r *Repo) UseToken(spec *sandbox.Spec, token string) error {
-	secret := protocol.Secret{Credential: tokenCredential, Value: token}
-	if err := secret.Validate(); err != nil {
+	cred := policy.Credential{Name: tokenCredential, Host: r.host(), Kind: policy.Basic, User: "x-access-token"}
+	if err := spec.AddCredential(cred, token); err != nil {
 		return fmt.Errorf("GitHub token: %w", err)
 	}
 	r.Credential = tokenCredential
-	spec.Credentials = append(slices.Clip(spec.Credentials),
-		policy.Credential{Name: tokenCredential, Host: r.host(), Kind: policy.Basic, User: "x-access-token"})
-	spec.Secrets = append(slices.Clip(spec.Secrets), secret)
 	return nil
 }
 

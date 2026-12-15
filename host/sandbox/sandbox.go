@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,6 +72,64 @@ type Spec struct {
 	Grant protocol.Grant
 }
 
+// Allow puts rules ahead of those s has, as the agent's: a service's rules go
+// first, so that no rule added before lets a request past them. Each rule's
+// sender is the agent, and an empty scheme is https.
+func (s *Spec) Allow(rules ...policy.Rule) {
+	own := make([]policy.Rule, len(rules))
+	for i, r := range rules {
+		r.Sender = AgentSender
+		if r.Scheme == "" {
+			r.Scheme = "https"
+		}
+		own[i] = r
+	}
+	s.Rules = append(own, s.Rules...)
+}
+
+// AddCredential adds c, and value as its secret. A value no header can carry
+// adds neither.
+func (s *Spec) AddCredential(c policy.Credential, value string) error {
+	secret := protocol.Secret{Credential: c.Name, Value: value}
+	if err := secret.Validate(); err != nil {
+		return err
+	}
+	s.Credentials = append(slices.Clip(s.Credentials), c)
+	s.Secrets = append(slices.Clip(s.Secrets), secret)
+	return nil
+}
+
+// Validate reports the first thing that would keep s from starting: what
+// policy.Gateway and policy.Agent refuse.
+func (s Spec) Validate() error {
+	gateway, agent := s.policies("")
+	return errors.Join(gateway.Validate(), agent.Validate())
+}
+
+// policies are what the gateway VM and the agent VM of s enforce, the agent VM
+// trusting ca.
+func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
+	gateway = policy.Gateway{
+		Channel:     policy.Identity{UID: 800, GID: 800},
+		Front:       policy.Identity{UID: 801, GID: 801},
+		Judge:       policy.Identity{UID: 802, GID: 802},
+		Connector:   policy.Identity{UID: 803, GID: 803},
+		Rules:       s.Rules,
+		Credentials: s.Credentials,
+	}
+	agent = policy.Agent{
+		Process: policy.Process{
+			Command: s.Command, Dir: Workspace, Env: s.Env, UID: 1000, GID: 1000,
+			Workspace: Workspace, PidsMax: s.PidsMax, MemoryMiB: s.MemoryMiB,
+		},
+		Relay: policy.Identity{UID: 900, GID: 900},
+		CA:    ca,
+
+		Terminal: s.Terminal != nil,
+	}
+	return gateway, agent
+}
+
 // Sandbox is a running sandbox.
 type Sandbox struct {
 	Agent, Gateway backend.VM
@@ -101,24 +160,7 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 		return nil, err
 	}
 
-	gateway := policy.Gateway{
-		Channel:     policy.Identity{UID: 800, GID: 800},
-		Front:       policy.Identity{UID: 801, GID: 801},
-		Judge:       policy.Identity{UID: 802, GID: 802},
-		Connector:   policy.Identity{UID: 803, GID: 803},
-		Rules:       spec.Rules,
-		Credentials: spec.Credentials,
-	}
-	agent := policy.Agent{
-		Process: policy.Process{
-			Command: spec.Command, Dir: Workspace, Env: spec.Env, UID: 1000, GID: 1000,
-			Workspace: Workspace, PidsMax: spec.PidsMax, MemoryMiB: spec.MemoryMiB,
-		},
-		Relay: policy.Identity{UID: 900, GID: 900},
-		CA:    string(certPEM),
-
-		Terminal: spec.Terminal != nil,
-	}
+	gateway, agent := spec.policies(string(certPEM))
 	if err := errors.Join(gateway.Validate(), agent.Validate()); err != nil {
 		return nil, err
 	}

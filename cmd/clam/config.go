@@ -75,23 +75,16 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 		if r.Sender != "" {
 			return sandbox.Spec{}, fmt.Errorf("rule %d: sender %q: leave it out, it is always the agent", i, r.Sender)
 		}
-		r.Sender = sandbox.AgentSender
-		if r.Scheme == "" {
-			r.Scheme = "https"
-		}
-		spec.Rules = append(spec.Rules, r)
 	}
+	spec.Allow(c.Rules...)
 	for _, cr := range c.Credentials {
 		value := getenv(cr.FromEnv)
 		if cr.FromEnv == "" || value == "" {
 			return sandbox.Spec{}, fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
 		}
-		secret := protocol.Secret{Credential: cr.Name, Value: value}
-		if err := secret.Validate(); err != nil {
+		if err := spec.AddCredential(cr.Credential, value); err != nil {
 			return sandbox.Spec{}, fmt.Errorf("credential %q: $%s: %w", cr.Name, cr.FromEnv, err)
 		}
-		spec.Credentials = append(spec.Credentials, cr.Credential)
-		spec.Secrets = append(spec.Secrets, secret)
 	}
 	if _, ok := c.Env["PATH"]; !ok {
 		spec.Env = append(spec.Env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")

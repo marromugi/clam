@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"clam/policy"
+	"clam/host/sandbox"
 )
 
 func TestRepoValidate(t *testing.T) {
@@ -28,28 +28,45 @@ func TestRepoValidate(t *testing.T) {
 	}
 }
 
-func TestRepoRules(t *testing.T) {
+// base is a spec before any service is added to it.
+func base() sandbox.Spec {
+	return sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1}
+}
+
+func TestRepoApply(t *testing.T) {
 	var pushes int
-	for _, r := range []Repo{{Name: "me/x"}, {Name: "me/x", Credential: "c", Branch: "clam/a"}} {
-		g := policy.Gateway{
-			Channel: policy.Identity{UID: 1, GID: 1}, Front: policy.Identity{UID: 2, GID: 2},
-			Judge: policy.Identity{UID: 3, GID: 3}, Connector: policy.Identity{UID: 4, GID: 4},
-			Credentials: []policy.Credential{{Name: "c", Host: "github.com", Kind: policy.Bearer}}, Rules: r.Rules(),
+	for _, c := range []struct {
+		repo  Repo
+		token string
+	}{{Repo{Name: "me/x"}, ""}, {Repo{Name: "me/x", Branch: "clam/a"}, "t0ken"}} {
+		spec := base()
+		if c.token != "" {
+			if err := c.repo.UseToken(&spec, c.token); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := g.Validate(); err != nil {
-			t.Errorf("%+v: %v", r, err)
+		if err := c.repo.Apply(&spec); err != nil {
+			t.Fatal(err)
 		}
-		for _, rule := range r.Rules() {
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%+v: %v", c.repo, err)
+		}
+		for _, rule := range spec.Rules {
 			if strings.HasSuffix(rule.PathPrefix, "git-receive-pack") {
 				pushes++
-				if r.Branch == "" || rule.PushPrefix != "refs/heads/clam/" {
-					t.Errorf("%+v: rule %+v", r, rule)
+				if c.repo.Branch == "" || rule.PushPrefix != "refs/heads/clam/" {
+					t.Errorf("%+v: rule %+v", c.repo, rule)
 				}
 			}
 		}
 	}
 	if pushes != 1 {
 		t.Errorf("%d rules allow a push, want one, for the repository with a branch", pushes)
+	}
+
+	spec, r := base(), Repo{Name: "me/x"}
+	if r.UseToken(&spec, "a b") == nil || r.Credential != "" || len(spec.Credentials)+len(spec.Secrets) != 0 {
+		t.Errorf("a token no header can carry: %+v, %+v", r, spec)
 	}
 }
 

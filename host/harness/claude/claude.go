@@ -9,7 +9,6 @@ import (
 
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
-	"clam/policy"
 )
 
 // Claude is how Claude Code is run.
@@ -51,12 +50,12 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 	if c.Print && c.Prompt == "" {
 		return errors.New("no prompt")
 	}
-	spec.Rules = append([]policy.Rule{
+	spec.Allow(
 		// What the key's organization sets for Claude Code: without an answer
 		// it would run as if nothing were set.
 		anthropic.Rule("GET", "/api/claude_code/settings"),
 		anthropic.Rule("GET", "/api/claude_code/policy_limits"),
-	}, spec.Rules...)
+	)
 	if err := c.Key.Apply(spec); err != nil {
 		return err
 	}

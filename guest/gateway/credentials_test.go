@@ -180,7 +180,11 @@ func TestGit(t *testing.T) {
 		}
 		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"}}).ServeHTTP(w, r)
 	})
-	p := startBefore(t, upstream, github.Repo{Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}.Rules(),
+	spec := sandbox.Spec{Command: []string{"true"}}
+	if err := (github.Repo{Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	p := startBefore(t, upstream, spec.Rules,
 		policy.Credential{Name: "git", Host: "example.com", Kind: policy.Basic, User: "x-access-token"})
 	p.give(t, "git", "s3cret")
 
