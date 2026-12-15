@@ -100,10 +100,26 @@ func (s *Spec) AddCredential(c policy.Credential, value string) error {
 }
 
 // Validate reports the first thing that would keep s from starting: what
-// policy.Gateway and policy.Agent refuse.
+// policy.Gateway and policy.Agent refuse, and a secret the agent VM would be
+// given.
 func (s Spec) Validate() error {
 	gateway, agent := s.policies("")
-	return errors.Join(gateway.Validate(), agent.Validate())
+	return errors.Join(gateway.Validate(), agent.Validate(), s.secretShown())
+}
+
+// secretShown reports a secret whose value is in what the agent VM gets: its
+// command, environment or setup. The agent has a stand-in; the gateway adds
+// the value.
+func (s Spec) secretShown() error {
+	shown := append(slices.Concat(s.Command, s.Env), s.Setup)
+	for _, secret := range s.Secrets {
+		for _, v := range shown {
+			if secret.Value != "" && strings.Contains(v, secret.Value) {
+				return fmt.Errorf("credential %q: its secret is in the agent's command, environment or setup", secret.Credential)
+			}
+		}
+	}
+	return nil
 }
 
 // policies are what the gateway VM and the agent VM of s enforce, the agent VM
@@ -161,7 +177,7 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 
 	gateway, agent := spec.policies(string(certPEM))
-	if err := errors.Join(gateway.Validate(), agent.Validate()); err != nil {
+	if err := errors.Join(gateway.Validate(), agent.Validate(), spec.secretShown()); err != nil {
 		return nil, err
 	}
 

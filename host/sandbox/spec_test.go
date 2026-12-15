@@ -2,6 +2,7 @@ package sandbox_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"clam/host/sandbox"
@@ -46,5 +47,25 @@ func TestAddCredential(t *testing.T) {
 	}
 	if len(spec.Credentials) != 1 || spec.Secrets[0].Credential != "c" || spec.Secrets[0].Value != "s3cret" {
 		t.Errorf("%+v", spec)
+	}
+}
+
+func TestValidateSecretShown(t *testing.T) {
+	for name, breakIt := range map[string]func(*sandbox.Spec){
+		"command": func(s *sandbox.Spec) { s.Command = append(s.Command, "--key=s3cret") },
+		"env":     func(s *sandbox.Spec) { s.Env = append(s.Env, "KEY=s3cret") },
+		"setup":   func(s *sandbox.Spec) { s.Setup = "echo s3cret > /etc/key" },
+	} {
+		spec := sandbox.Spec{Command: []string{"true"}, Env: []string{"KEY=stand-in"}, PidsMax: 1, MemoryMiB: 1}
+		if err := spec.AddCredential(policy.Credential{Name: "c", Host: "a.test", Kind: policy.Bearer}, "s3cret"); err != nil {
+			t.Fatal(err)
+		}
+		if err := spec.Validate(); err != nil {
+			t.Fatalf("with a stand-in: %v", err)
+		}
+		breakIt(&spec)
+		if err := spec.Validate(); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("secret in the %s: %v", name, err)
+		}
 	}
 }
