@@ -12,11 +12,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"syscall"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 // Copy makes dst, which must not exist, a copy of the host folder src. Left
@@ -24,19 +22,21 @@ import (
 // excludes file, the repository's info/exclude, and each .gitignore from the
 // repository's root down, src's own and those below it included. The
 // repository is the nearest folder from src up that holds a .git; with none,
-// src is the root. A folder below that holds a .git is a repository of its
-// own, held to its own files. src itself goes in even when ignored, and so
-// does every file a repository's index holds.
+// src is the root. A folder below that holds a .git is a repository too: what
+// is in it is left out when its own files or those of a repository around it
+// name it. src itself goes in even when ignored, and so does every file a
+// repository's index holds.
 //
-// Every .git goes in, the config of each git folder in it holding only
+// Every git folder goes in, whatever its name, its config holding only
 // core's repositoryformatversion, bare and a relative worktree, user's name
-// and email, and extensions; config.worktree, other config files, and the
-// remotes and branches folders are left out. Symbolic links are copied as
-// links; sockets, pipes and devices are left out. Files keep their
+// and email, and extensions; other config files, files its config includes,
+// and the remotes and branches folders are left out. Symbolic links are
+// copied as links; sockets, pipes and devices are left out. Files keep their
 // permissions and times; folders are made writable by their owner.
 //
-// On macOS, as git does there, names match patterns whatever their case and
-// composed (NFC), and .git is found whatever its case.
+// As git does, names match patterns whatever their case where the
+// repository's core.ignorecase says, and composed (NFC) where its
+// core.precomposeUnicode says; without either, as git sets them on macOS.
 func Copy(src, dst string) error {
 	src, err := filepath.EvalSymlinks(src)
 	if err != nil {
@@ -62,14 +62,91 @@ func Copy(src, dst string) error {
 		parts := strings.Split(rel, "/")
 		for i := range parts {
 			base := strings.Join(parts[:i], "/")
-			if r.patterns, err = readIgnore(r.patterns, filepath.Join(root, filepath.FromSlash(base), ".gitignore"), base, false); err != nil {
+			if r.patterns, err = readIgnore(r.patterns, filepath.Join(root, filepath.FromSlash(base), ".gitignore"), r.name(base), false); err != nil {
 				return err
 			}
 		}
 	}
-	mac := runtime.GOOS == "darwin"
-	c := copier{fold: mac, precompose: mac}
-	return c.folder(src, dst, c.name(rel), r, false)
+	return folder(src, dst, []scope{{repo: r, rel: r.name(rel)}})
+}
+
+// scope is a repository the copy is in, and where in it.
+type scope struct {
+	repo
+	// rel is the folder being copied, relative to the repository's root.
+	rel string
+	// ignored is set below a folder the repository ignores.
+	ignored bool
+}
+
+// folder copies src to dst. scopes are the repositories src is in, the
+// outermost first. What one of them ignores and none tracks stays out.
+func folder(src, dst string, scopes []scope) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	scopes = slices.Clone(scopes)
+	for i := range scopes {
+		sc := &scopes[i]
+		if sc.patterns, err = readIgnore(sc.patterns, filepath.Join(src, ".gitignore"), sc.rel, false); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		return err
+	}
+	inner := scopes[len(scopes)-1]
+	for _, e := range entries {
+		name := e.Name()
+		s, d := filepath.Join(src, name), filepath.Join(dst, name)
+		if inner.isDotGit(name) {
+			if err := copyGit(s, d); err != nil {
+				return err
+			}
+			continue
+		}
+		below := slices.Clone(scopes)
+		ignoredBy, tracked := false, false
+		for i := range below {
+			sc := &below[i]
+			p := sc.name(name)
+			if sc.rel != "" {
+				p = sc.rel + "/" + p
+			}
+			sc.rel = p
+			sc.ignored = sc.ignored || ignored(sc.patterns, p, e.IsDir(), sc.fold)
+			ignoredBy = ignoredBy || sc.ignored
+			tracked = tracked || sc.tracked.has(p, e.IsDir())
+		}
+		if ignoredBy && !tracked {
+			continue
+		}
+		switch {
+		case e.IsDir() && isGitDir(s):
+			err = copyGit(s, d)
+		case e.IsDir():
+			if hasDotGit(s) {
+				r, err := openRepo(s)
+				if err != nil {
+					return err
+				}
+				below = append(below, scope{repo: r})
+			}
+			err = folder(s, d, below)
+		default:
+			err = copyEntry(s, d)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// Writable by its owner, so that the copy can be removed.
+	return os.Chmod(dst, info.Mode().Perm()|0o700)
 }
 
 // readIgnore adds to ps the patterns of the gitignore file at path. No file
@@ -95,80 +172,6 @@ func readIgnore(ps []pattern, path, base string, follow bool) ([]pattern, error)
 		return ps, err
 	}
 	return append(ps[:len(ps):len(ps)], parsePatterns(b, base)...), nil
-}
-
-type copier struct {
-	fold, precompose bool
-}
-
-// name is how a path is matched: composed, where git composes it.
-func (c copier) name(rel string) string {
-	if c.precompose {
-		return norm.NFC.String(rel)
-	}
-	return rel
-}
-
-func (c copier) isDotGit(name string) bool {
-	if c.fold {
-		return strings.EqualFold(name, ".git")
-	}
-	return name == ".git"
-}
-
-// folder copies src to dst, rel being src relative to its repository's root
-// and r.patterns those in force above it. In an ignored folder only what is
-// tracked goes in.
-func (c copier) folder(src, dst, rel string, r repo, ignoredAbove bool) error {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if r.patterns, err = readIgnore(r.patterns, filepath.Join(src, ".gitignore"), rel, false); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	if err := os.Mkdir(dst, 0o700); err != nil {
-		return err
-	}
-	for _, e := range entries {
-		name := e.Name()
-		s, d := filepath.Join(src, name), filepath.Join(dst, name)
-		if c.isDotGit(name) {
-			if err := c.copyGit(s, d); err != nil {
-				return err
-			}
-			continue
-		}
-		p := c.name(name)
-		if rel != "" {
-			p = rel + "/" + p
-		}
-		skip := ignoredAbove || ignored(r.patterns, p, e.IsDir(), c.fold)
-		if skip && !r.tracked.has(p, e.IsDir()) {
-			continue
-		}
-		switch {
-		case e.IsDir() && hasDotGit(s):
-			inner, err := openRepo(s)
-			if err != nil {
-				return err
-			}
-			err = c.folder(s, d, "", inner, false)
-		case e.IsDir():
-			err = c.folder(s, d, p, r, skip)
-		default:
-			err = copyEntry(s, d)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	// Writable by its owner, so that the copy can be removed.
-	return os.Chmod(dst, info.Mode().Perm()|0o700)
 }
 
 // copyEntry copies a file or a symbolic link, and leaves out anything else.
@@ -218,7 +221,11 @@ func copyFile(src, dst string, perm fs.FileMode) error {
 
 // copyGit copies a .git, folder or file, with the config of each git folder
 // in it cut down to what git needs to read the repository.
-func (c copier) copyGit(src, dst string) error {
+func copyGit(src, dst string) error {
+	included, err := includes(src)
+	if err != nil {
+		return err
+	}
 	return filepath.WalkDir(src, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -228,6 +235,12 @@ func (c copier) copyGit(src, dst string) error {
 			return err
 		}
 		to := filepath.Join(dst, rel)
+		if included[path] {
+			if e.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		inGitDir := isGitDir(filepath.Dir(path))
 		if e.IsDir() {
 			// Legacy files naming a remote's URL.
@@ -262,11 +275,37 @@ func isGitDir(dir string) bool {
 	if info, err := os.Lstat(filepath.Join(dir, "HEAD")); err != nil || info.IsDir() {
 		return false
 	}
-	if info, err := os.Lstat(filepath.Join(dir, "objects")); err == nil && info.IsDir() {
+	if info, err := os.Stat(filepath.Join(dir, "objects")); err == nil && info.IsDir() {
 		return true
 	}
 	_, err := os.Lstat(filepath.Join(dir, "commondir"))
 	return err == nil
+}
+
+// includes are the files that the configs of the git folders below src
+// include, as include.path and includeIf.*.path name them.
+func includes(src string) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := filepath.WalkDir(src, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !e.IsDir() || !isGitDir(path) {
+			return nil
+		}
+		for _, c := range readConfig(filepath.Join(path, "config")) {
+			if c.key != "path" || (c.section != "include" && c.section != "includeif") || c.value == "" {
+				continue
+			}
+			p := c.value
+			if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+				p = filepath.Join(path, p)
+			}
+			out[filepath.Clean(p)] = true
+		}
+		return nil
+	})
+	return out, err
 }
 
 // minimalConfig keeps of a git config what git needs to read the repository:

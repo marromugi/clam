@@ -14,12 +14,27 @@ import (
 // the way to one, relative to the repository's root.
 type tracked struct {
 	files, folders map[string]bool
+	// sparse are the folders a sparse index holds whole.
+	sparse map[string]bool
 }
 
 // has reports whether rel is tracked: a file, or a folder holding one or
 // itself a submodule's.
 func (t tracked) has(rel string, dir bool) bool {
-	return t.files[rel] || (dir && t.folders[rel])
+	if t.files[rel] || (dir && t.folders[rel]) {
+		return true
+	}
+	for d := rel; len(t.sparse) > 0; {
+		if t.sparse[d] {
+			return true
+		}
+		i := strings.LastIndexByte(d, '/')
+		if i < 0 {
+			return false
+		}
+		d = d[:i]
+	}
+	return false
 }
 
 // readIndex reads the paths in the index at path, a file in format 2, 3 or 4
@@ -27,7 +42,7 @@ func (t tracked) has(rel string, dir bool) bool {
 // index, whose entries are in another file, reads as empty too: what it
 // tracks and a pattern names is then left out.
 func readIndex(path string, hashSize int) (tracked, error) {
-	t := tracked{files: map[string]bool{}, folders: map[string]bool{}}
+	t := tracked{files: map[string]bool{}, folders: map[string]bool{}, sparse: map[string]bool{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return t, nil
@@ -96,6 +111,10 @@ func readIndex(path string, hashSize int) (tracked, error) {
 		off += 8 + size
 	}
 	for _, name := range names {
+		if dir, ok := strings.CutSuffix(name, "/"); ok {
+			t.sparse[dir] = true
+			name = dir
+		}
 		t.files[name] = true
 		for d := name; ; {
 			i := strings.LastIndexByte(d, '/')

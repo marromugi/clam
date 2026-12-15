@@ -289,3 +289,138 @@ func TestFolderModesAndPipes(t *testing.T) {
 		t.Errorf("copied %q", got)
 	}
 }
+
+func commit(t *testing.T, dir string) {
+	t.Helper()
+	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+}
+
+func tokenIn(t *testing.T, dir, token string) (hits []string) {
+	t.Helper()
+	filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(p); !e.IsDir() && strings.Contains(string(b), token) {
+			hits = append(hits, p)
+		}
+		return nil
+	})
+	return hits
+}
+
+// A repository inside another is held to the outer one's patterns too.
+func TestNestedRepositoryKeepsOuterPatterns(t *testing.T) {
+	for name, outer := range map[string]func(t *testing.T, repo string) (inner string){
+		"tracked folder": func(t *testing.T, repo string) string {
+			write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
+			write(t, filepath.Join(repo, "lib", "a.go"), "")
+			git(t, repo, "add", ".")
+			commit(t, repo)
+			return filepath.Join(repo, "lib")
+		},
+		"ignored folder": func(t *testing.T, repo string) string {
+			write(t, filepath.Join(repo, ".gitignore"), "build/\n")
+			write(t, filepath.Join(repo, "build", "keep"), "")
+			git(t, repo, "add", ".gitignore")
+			git(t, repo, "add", "-f", "build/keep")
+			commit(t, repo)
+			return filepath.Join(repo, "build")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			inner := outer(t, repo)
+			git(t, inner, "init", "-q")
+			write(t, filepath.Join(inner, "x.env"), "TOKEN=secret\n")
+			if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
+				t.Errorf("copied %q", got)
+			}
+		})
+	}
+}
+
+// With core.precomposeUnicode false, names are matched as written.
+func TestPrecomposeOff(t *testing.T) {
+	isolate(t)
+	nfd := "café"
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "config", "core.precomposeUnicode", "false")
+	write(t, filepath.Join(repo, ".gitignore"), nfd+".env\n"+nfd+".key\n")
+	write(t, filepath.Join(repo, nfd+".env"), "TOKEN=secret\n")
+	write(t, filepath.Join(repo, nfd+".key"), "")
+	git(t, repo, "add", "-f", nfd+".key")
+	sameAsGit(t, repo)
+}
+
+// Nothing a git folder's config names goes in, whether the folder is
+// .git, a separate git folder, or found through a linked objects folder.
+func TestGitFolderSecrets(t *testing.T) {
+	const url = "https://user:ghp_secret@github.com/o/r"
+	for name, make := range map[string]func(t *testing.T, repo string){
+		"included file": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, ".git", "secrets.inc"), "[http]\n\textraHeader = Authorization: Bearer ghp_secret\n")
+			write(t, filepath.Join(repo, ".git", "conf.d", "more"), "[remote \"x\"]\n\turl = "+url+"\n")
+			git(t, repo, "config", "include.path", "secrets.inc")
+			git(t, repo, "config", "includeIf.onbranch:main.path", "conf.d/more")
+		},
+		"linked objects": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			objects := filepath.Join(t.TempDir(), "objects")
+			if err := os.Rename(filepath.Join(repo, ".git", "objects"), objects); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(objects, filepath.Join(repo, ".git", "objects")); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "config", "remote.origin.url", url)
+		},
+		"separate git folder": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q", "--separate-git-dir", filepath.Join(repo, "gitdata"))
+			git(t, repo, "config", "remote.origin.url", url)
+		},
+		"bare repository inside": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			git(t, repo, "init", "-q", "--bare", "mirror.git")
+			git(t, filepath.Join(repo, "mirror.git"), "config", "remote.origin.url", url)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			repo := t.TempDir()
+			make(t, repo)
+			write(t, filepath.Join(repo, "a.go"), "")
+			git(t, repo, "add", "a.go")
+			commit(t, repo)
+			dst := copyOf(t, repo)
+			if got := tokenIn(t, dst, "ghp_secret"); len(got) > 0 {
+				t.Errorf("token in %q", got)
+			}
+			if log := git(t, dst, "log", "--format=%s"); log != "c\n" {
+				t.Errorf("git log in the copy: %q", log)
+			}
+		})
+	}
+}
+
+// A sparse index holds a folder whole; what is below it is tracked.
+func TestSparseIndex(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
+	write(t, filepath.Join(repo, "in", "a.go"), "")
+	write(t, filepath.Join(repo, "out", "b.env"), "")
+	git(t, repo, "add", ".gitignore", "in")
+	git(t, repo, "add", "-f", "out/b.env")
+	commit(t, repo)
+	git(t, repo, "sparse-checkout", "set", "--cone", "--sparse-index", "in")
+	write(t, filepath.Join(repo, "out", "b.env"), "")
+	if got := files(t, copyOf(t, repo)); !slices.Contains(got, "out/b.env") {
+		t.Errorf("copied %q, without the tracked out/b.env", got)
+	}
+}
