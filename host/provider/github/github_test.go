@@ -12,7 +12,7 @@ import (
 )
 
 func TestRepoValidate(t *testing.T) {
-	for _, r := range []Repo{{Name: "me/a.b-c_d"}, {Name: "me/x", Ref: "release/1.2"}, {Name: "me/x", Credential: "c", Branch: "clam/a"}} {
+	for _, r := range []Repo{{Name: "me/a.b-c_d"}, {Name: "me/x", Ref: "release/1.2"}, {Name: "me/x", Credential: "c", Branch: "clam/a"}, {Name: "me/x", Credential: "c", Branch: "main"}} {
 		if err := r.Validate(); err != nil {
 			t.Errorf("%+v: %v", r, err)
 		}
@@ -20,7 +20,7 @@ func TestRepoValidate(t *testing.T) {
 	for _, r := range []Repo{
 		{}, {Name: "me"}, {Name: "me/x/y"}, {Name: "me/.."}, {Name: "../x"}, {Name: "me/x.git"}, {Name: "me/x?y"}, {Name: "https://github.com/me/x"},
 		{Name: "me/x", Ref: "--upload-pack=x"}, {Name: "me/x", Ref: "a b"},
-		{Name: "me/x", Credential: "c", Branch: "main"}, {Name: "me/x", Credential: "c", Branch: "clam/a b"}, {Name: "me/x", Branch: "clam/a"},
+		{Name: "me/x", Credential: "c", Branch: "clam/a b"}, {Name: "me/x", Branch: "clam/a"},
 	} {
 		if r.Validate() == nil {
 			t.Errorf("%+v: accepted", r)
@@ -54,7 +54,7 @@ func TestRepoApply(t *testing.T) {
 		for _, rule := range spec.Rules {
 			if strings.HasSuffix(rule.PathPrefix, "git-receive-pack") {
 				pushes++
-				if c.repo.Branch == "" || rule.PushPrefix != "refs/heads/clam/" {
+				if c.repo.Branch == "" || !rule.GitPush {
 					t.Errorf("%+v: rule %+v", c.repo, rule)
 				}
 			}

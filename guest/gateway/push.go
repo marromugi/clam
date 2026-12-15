@@ -9,17 +9,13 @@ import (
 	"strings"
 )
 
-var (
-	objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	// refName is narrower than git's own rule.
-	refName = regexp.MustCompile(`^refs/heads/[A-Za-z0-9._/-]+$`)
-)
+var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// checkPush refuses a git-receive-pack request that would change a ref not
-// under prefix. The body opens with pkt-lines, each four hex digits of length
+// checkPush refuses a git-receive-pack request it cannot read; which refs it
+// changes is left to the credential and the repository. The body opens with pkt-lines, each four hex digits of length
 // and a line, "<old> <new> <ref>" with capabilities after a NUL on the first,
 // up to "0000"; the pack follows. What is not just that is refused.
-func checkPush(req Request, prefix string) error {
+func checkPush(req Request) error {
 	if v := req.Header.Values("Content-Encoding"); len(v) > 0 {
 		return fmt.Errorf("push with Content-Encoding %q", v)
 	}
@@ -51,9 +47,6 @@ func checkPush(req Request, prefix string) error {
 		}
 		if len(fields) != 3 || !objectID.MatchString(fields[0]) || !objectID.MatchString(fields[1]) {
 			return fmt.Errorf("push with a line that is no ref update: %.60q", command)
-		}
-		if ref := fields[2]; !refName.MatchString(ref) || strings.Contains(ref, "..") || !strings.HasPrefix(ref, prefix) || ref == prefix {
-			return fmt.Errorf("push to %.200q: only branches under %s are allowed", ref, strings.TrimPrefix(prefix, "refs/heads/"))
 		}
 		commands++
 	}

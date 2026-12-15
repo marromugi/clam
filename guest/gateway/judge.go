@@ -104,8 +104,8 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 			return gatewayResponse(http.StatusForbidden, "clam: no rule allows "+req.Method+" "+req.URL().String())
 		}
 	}
-	if rule.PushPrefix != "" {
-		if err := checkPush(req, rule.PushPrefix); err != nil {
+	if rule.GitPush {
+		if err := checkPush(req); err != nil {
 			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
 		}
