@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -104,10 +105,14 @@ func folder(src, dst string, scopes []scope) error {
 		s, d := filepath.Join(src, name), filepath.Join(dst, name)
 		// git ignores nothing in a .git.
 		if name == ".git" {
-			if e.IsDir() {
+			switch keep := false; {
+			case e.IsDir():
 				err = copyGitDir(s, d)
-			} else {
-				err = copyEntry(s, d)
+			case e.Type().IsRegular():
+				// A worktree's or a submodule's: one gitdir line.
+				if keep, err = matches(s, gitFile); keep && err == nil {
+					err = copyEntry(s, d)
+				}
 			}
 			if err != nil {
 				return err
@@ -122,7 +127,7 @@ func folder(src, dst string, scopes []scope) error {
 				sc.rel += "/"
 			}
 			sc.rel += name
-			sc.ignored = sc.ignored || ignored(sc.patterns, sc.rel, e.IsDir())
+			sc.ignored = sc.ignored || ignored(sc.patterns, sc.rel, e.IsDir()) || sc.ignores(sc.rel, e.IsDir())
 			ignoredBy = ignoredBy || sc.ignored
 			tracked = tracked || sc.tracked.has(sc.rel, e.IsDir())
 		}
@@ -153,28 +158,44 @@ func folder(src, dst string, scopes []scope) error {
 }
 
 // readIgnore adds to ps the patterns of the gitignore file at path. No file
-// adds none, and nor does a symbolic link unless follow.
+// adds none, and nor does a symbolic link unless follow, or anything not a
+// regular file.
 func readIgnore(ps []pattern, path, base string, follow bool) ([]pattern, error) {
-	flags := os.O_RDONLY
-	if !follow {
-		flags |= syscall.O_NOFOLLOW
-	}
-	f, err := os.OpenFile(path, flags, 0)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+	b, err := readRegular(path, follow)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) || errors.Is(err, errNotRegular) {
 		return ps, nil
 	}
 	if err != nil {
 		return ps, err
 	}
-	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		return ps, err
-	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return ps, err
-	}
 	return append(ps[:len(ps):len(ps)], parsePatterns(b, base)...), nil
+}
+
+var gitFile = regexp.MustCompile(`^gitdir: [^\n]+\n?$`)
+
+var errNotRegular = errors.New("not a regular file")
+
+// readRegular reads the file at path, through a symbolic link when follow,
+// failing with errNotRegular when it is not a regular file. A pipe is opened
+// without waiting for a writer, so it cannot block the copy.
+func readRegular(path string, follow bool) ([]byte, error) {
+	flags := os.O_RDONLY | syscall.O_NONBLOCK
+	if !follow {
+		flags |= syscall.O_NOFOLLOW
+	}
+	f, err := os.OpenFile(path, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", path, errNotRegular)
+	}
+	return io.ReadAll(f)
 }
 
 // copyEntry copies a file or a symbolic link, and leaves out anything else.
@@ -244,12 +265,13 @@ func minimalConfig(entries []configEntry) []byte {
 			continue
 		}
 		switch {
-		case e.section == "core" && (e.key == "repositoryformatversion" || e.key == "bare"):
+		case e.section == "core" && e.key == "repositoryformatversion" && configWord.MatchString(e.value):
+		case e.section == "core" && e.key == "bare" && configWord.MatchString(e.value):
 		case e.section == "core" && e.key == "worktree" && !filepath.IsAbs(e.value):
 		case e.section == "user" && (e.key == "name" || e.key == "email"):
 			fmt.Fprintf(&user, "\t%s = %s\n", e.key, quote(e.value))
 			continue
-		case e.section == "extensions":
+		case e.section == "extensions" && extensions[e.key] && configWord.MatchString(e.value):
 			fmt.Fprintf(&ext, "\t%s = %s\n", e.key, quote(e.value))
 			continue
 		default:
@@ -270,6 +292,16 @@ func minimalConfig(entries []configEntry) []byte {
 	}
 	return b.Bytes()
 }
+
+// extensions are the repository extensions git knows, lowercased.
+var extensions = map[string]bool{
+	"noop": true, "noop-v1": true, "preciousobjects": true, "partialclone": true,
+	"worktreeconfig": true, "objectformat": true, "compatobjectformat": true, "refstorage": true,
+}
+
+// configWord is a value of a kept setting other than a path or a name: a
+// number, a boolean, a format, a remote's name.
+var configWord = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
 
 func quote(v string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "\b", `\b`)

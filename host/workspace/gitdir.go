@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // copyGitDir copies the git folder src to dst keeping only what git reads a
@@ -44,13 +45,13 @@ func gitFolder(dir, dst, rel string) error {
 			} else {
 				err = gitFolder(s, d, r)
 			}
-		case e.Type()&fs.ModeSymlink != 0 && keepsFolder(r):
-			// As elsewhere, a link is copied as a link.
+		case e.Type()&fs.ModeSymlink != 0 && strings.HasPrefix(r, "objects") && keepsFolder(r):
+			// A linked object store is copied as a link, as elsewhere.
 			err = copyEntry(s, d)
 		case !e.Type().IsRegular():
 		case r == "config":
 			var b []byte
-			if b, err = os.ReadFile(s); err == nil {
+			if b, err = readRegular(s, false); err == nil {
 				err = os.WriteFile(d, minimalConfig(parseConfig(b)), 0o644)
 			}
 		default:
@@ -72,10 +73,14 @@ func gitFolder(dir, dst, rel string) error {
 
 var (
 	objectName = `([0-9a-f]{40}|[0-9a-f]{64})`
+	// A ref name, without what git forbids in one.
+	refName = `refs/[^\s:~^?*\[\\]+`
 	// A loose object, a pack and what goes with it, and the commit graph.
-	objectFile = regexp.MustCompile(`^objects/([0-9a-f]{2}/[0-9a-f]{38}|[0-9a-f]{2}/[0-9a-f]{62}|pack/pack-[0-9a-f]+\.(pack|idx|rev|bitmap|mtimes|keep|promisor)|pack/multi-pack-index|info/commit-graph|info/commit-graphs/(commit-graph-chain|graph-[0-9a-f]+\.graph)|info/packs)$`)
-	refValue   = regexp.MustCompile(`^(ref: refs/[^\s]+|` + objectName + `)\n?$`)
-	packedRefs = regexp.MustCompile(`^((# pack-refs with:[^\n]*|` + objectName + ` refs/[^\s]+|\^` + objectName + `)\n)*$`)
+	objectFile = regexp.MustCompile(`^objects/([0-9a-f]{2}/[0-9a-f]{38}|[0-9a-f]{2}/[0-9a-f]{62}|pack/pack-[0-9a-f]+\.(pack|idx|rev|bitmap|mtimes)|pack/multi-pack-index|info/commit-graph|info/commit-graphs/(commit-graph-chain|graph-[0-9a-f]+\.graph)|info/packs)$`)
+	refValue   = regexp.MustCompile(`^(ref: ` + refName + `|` + objectName + `)\n?$`)
+	packedRefs = regexp.MustCompile(`^(# pack-refs with:( [a-z-]+)* ?\n)?((` + objectName + ` ` + refName + `|\^` + objectName + `)\n)*$`)
+	promisor   = regexp.MustCompile(`^(` + objectName + ` ` + refName + `\n)*$`)
+	oneLine    = regexp.MustCompile(`^[^\n]+\n?$`)
 	shallow    = regexp.MustCompile(`^(` + objectName + `\n)*$`)
 	headFile   = regexp.MustCompile(`^([A-Z_]+_HEAD|HEAD)$`)
 	objectDir  = regexp.MustCompile(`^objects/([0-9a-f]{2}|pack|info|info/commit-graphs)$`)
@@ -101,7 +106,9 @@ func keepsFile(path, rel string) (bool, error) {
 	case objectFile.MatchString(rel):
 		return true, nil
 	case rel == "commondir" || rel == "gitdir":
-		return true, nil
+		return matches(path, oneLine)
+	case strings.HasPrefix(rel, "objects/pack/pack-") && strings.HasSuffix(rel, ".promisor"):
+		return matches(path, promisor)
 	case rel == "index":
 		return hasPrefix(path, "DIRC")
 	case rel == "packed-refs":
@@ -115,7 +122,7 @@ func keepsFile(path, rel string) (bool, error) {
 }
 
 func hasPrefix(path, prefix string) (bool, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false, err
 	}
@@ -130,7 +137,7 @@ func hasPrefix(path, prefix string) (bool, error) {
 // matches reports whether the file at path, read whole, matches re. A file
 // over a mebibyte is no ref.
 func matches(path string, re *regexp.Regexp) (bool, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false, err
 	}

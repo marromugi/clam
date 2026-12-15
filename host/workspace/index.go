@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 )
 
@@ -29,7 +28,7 @@ func (t tracked) has(rel string, dir bool) bool {
 // tracks and a pattern names is then left out.
 func readIndex(path string, hashSize int) (tracked, error) {
 	t := tracked{files: map[string]bool{}, folders: map[string]bool{}}
-	b, err := os.ReadFile(path)
+	b, err := readRegular(path, true)
 	if errors.Is(err, fs.ErrNotExist) {
 		return t, nil
 	}
@@ -83,6 +82,11 @@ func readIndex(path string, hashSize int) (tracked, error) {
 			name = string(b[off : off+end])
 			// Each entry is padded with NULs to a multiple of 8 bytes.
 			off = start + (off+end-start+8)&^7
+		}
+		// git reads a name by the length in its flags; one that disagrees
+		// with where the name ends is not git's.
+		if n := int(flags & 0xfff); n < 0xfff && n != len(name) {
+			return t, bad
 		}
 		prev = name
 		names = append(names, name)

@@ -80,6 +80,9 @@ func TestMinimalConfig(t *testing.T) {
 		{"user", "", "email", "a@b"},
 		{"user", "", "signingkey", "k"},
 		{"extensions", "", "objectformat", "sha256"},
+		{"extensions", "", "token", "t"},
+		{"extensions", "", "partialclone", "https://u:t@h/r"},
+		{"core", "", "bare", "https://u:t@h/r"},
 		{"remote", "origin", "url", "https://u:t@h/r"},
 		{"core", "x", "bare", "true"},
 	}

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"maps"
 	"os"
 	"os/exec"
@@ -97,6 +98,12 @@ func TestReadIndexDamaged(t *testing.T) {
 		}
 		if try(good) != nil {
 			t.Errorf("version %s unread", version)
+		}
+		// A name that ends before the length its flags give.
+		b := append([]byte(nil), good...)
+		b[bytes.Index(b, []byte("b/c/d"))+2] = 0
+		if try(b) == nil {
+			t.Errorf("version %s: read a name shorter than its length", version)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(t.TempDir(), "x"), nil, 0o644); err != nil {

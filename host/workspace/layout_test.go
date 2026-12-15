@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"clam/host/workspace"
 )
@@ -592,5 +593,111 @@ func TestDecomposedFolder(t *testing.T) {
 	write(t, filepath.Join(dir, "x.env"), "TOKEN=secret\n")
 	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
 		t.Errorf("copied %q", got)
+	}
+}
+
+// An excludes file named where git may also read it is used too: in a file a
+// config includes, whatever the include's condition, in the system config,
+// and in GIT_CONFIG_KEY_n.
+func TestExcludesFileElsewhere(t *testing.T) {
+	for name, c := range map[string]struct {
+		set   func(t *testing.T, home string)
+		asGit bool
+	}{
+		"include": {func(t *testing.T, home string) {
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = inc\n")
+			write(t, filepath.Join(home, "inc"), "[include]\n\tpath = ~/inc2\n")
+			write(t, filepath.Join(home, "inc2"), "[core]\n\texcludesFile = ~/ex\n")
+		}, true},
+		"includeIf not met": {func(t *testing.T, home string) {
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[includeIf \"gitdir:/nowhere/\"]\n\tpath = ~/inc\n")
+			write(t, filepath.Join(home, "inc"), "[core]\n\texcludesFile = ~/ex\n")
+		}, false},
+		"system": {func(t *testing.T, home string) {
+			os.Unsetenv("GIT_CONFIG_NOSYSTEM")
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), "")
+			write(t, filepath.Join(home, "system"), "[core]\n\texcludesFile = "+filepath.Join(home, "ex")+"\n")
+			t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(home, "system"))
+		}, true},
+		"environment": {func(t *testing.T, home string) {
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+			t.Setenv("GIT_CONFIG_VALUE_0", filepath.Join(home, "ex"))
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			home := os.Getenv("HOME")
+			write(t, filepath.Join(home, "ex"), ".env\n")
+			c.set(t, home)
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
+			write(t, filepath.Join(repo, "a.go"), "")
+			if got := files(t, copyOf(t, repo)); !slices.Equal(got, []string{"a.go"}) {
+				t.Errorf("copied %q", got)
+			}
+			if c.asGit {
+				sameAsGit(t, repo)
+			}
+		})
+	}
+}
+
+// A pipe where a .gitignore or a config is read does not block the copy:
+// the .gitignore is read as none, a config stops the copy.
+func TestPipesRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		pipe  string
+		fails bool
+	}{
+		".gitignore": {"sub/.gitignore", false},
+		"config":     {".git/config", true},
+		"index":      {"n/.git/index", true},
+		".git file":  {"n/.git", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			src := t.TempDir()
+			git(t, src, "init", "-q")
+			write(t, filepath.Join(src, "n", ".git", "HEAD"), "ref: refs/heads/main\n")
+			write(t, filepath.Join(src, "sub", "a"), "")
+			p := filepath.Join(src, filepath.FromSlash(c.pipe))
+			os.RemoveAll(p)
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- workspace.Copy(src, filepath.Join(t.TempDir(), "copy")) }()
+			select {
+			case err := <-done:
+				if (err != nil) != c.fails {
+					t.Errorf("Copy: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Copy blocked")
+			}
+		})
+	}
+}
+
+// A .git file goes in only as the one line git writes.
+func TestDotGitFile(t *testing.T) {
+	isolate(t)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a", ".git"), "gitdir: ../.git/modules/a\n")
+	write(t, filepath.Join(src, "b", ".git"), "gitdir: ../x\ntoken\n")
+	if err := os.MkdirAll(filepath.Join(src, ".git", "modules", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := copyOf(t, src)
+	if _, err := os.Lstat(filepath.Join(dst, "a", ".git")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "b", ".git")); err == nil {
+		t.Error("b/.git copied")
 	}
 }
