@@ -359,3 +359,36 @@ func TestClaudeSpecFromHelper(t *testing.T) {
 		}
 	}
 }
+
+func TestHelp(t *testing.T) {
+	for args, want := range map[string]string{
+		"-h":               "clam key set",
+		"--help":           "clam key set",
+		"help":             "clam key set",
+		"run -h":           "-out",
+		"run -dir . -help": "-out",
+		"claude --help":    "-key-helper",
+		"help claude":      "-key-helper",
+		"antigravity -h":   "Gemini",
+		"help antigravity": "Gemini",
+		"key -h":           "clam key set",
+		"key set -h":       "clam key set",
+		"help key":         "clam key set",
+	} {
+		var stdout, stderr bytes.Buffer
+		code := cli(strings.Fields(args), &stdout, &stderr)
+		if code != 0 || !strings.Contains(stdout.String(), want) || stderr.Len() != 0 {
+			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 0 and %q on stdout alone", args, code, stdout.String(), stderr.String(), want)
+		}
+	}
+	for _, args := range []string{"", "bogus", "help bogus", "help run extra"} {
+		var stdout, stderr bytes.Buffer
+		code := cli(strings.Fields(args), &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
+			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 2 and the usage on stderr", args, code, stdout.String(), stderr.String())
+		}
+	}
+	if _, err := parse("run", []string{"-nope"}); err == nil || !strings.Contains(err.Error(), "clam run -h") {
+		t.Errorf("an unknown flag: %v", err)
+	}
+}
