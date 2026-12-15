@@ -23,16 +23,12 @@ func TestCheckPush(t *testing.T) {
 		{"SHA-256", line(strings.Repeat("a", 64)+" "+strings.Repeat("b", 64)+" "+prefix+"x\x00") + "0000PACK", true},
 		{"probe", "0000", true},
 
-		{"main", line(update("refs/heads/main")+"\x00") + "0000PACK", false},
-		{"main second", line(update(prefix+"x")+"\x00") + line(update("refs/heads/main")) + "0000PACK", false},
-		{"main after a shallow line", line("shallow "+a) + line(update("refs/heads/main")+"\x00") + "0000PACK", false},
-		{"main after a flush", line(update(prefix+"x")+"\x00") + "0000" + line(update("refs/heads/main")) + "0000PACK", false},
-		{"main after the probe", "0000" + line(update("refs/heads/main")+"\x00") + "0000PACK", false},
-		{"tag", line(update("refs/tags/v1")+"\x00") + "0000PACK", false},
-		{"looks like the prefix", line(update("refs/heads/clamx")+"\x00") + "0000PACK", false},
-		{"prefix alone", line(update(prefix)+"\x00") + "0000PACK", false},
-		{"dots", line(update(prefix+"../main")+"\x00") + "0000PACK", false},
-		{"newline in the ref", line(update(prefix+"x\nrefs/heads/main")+"\x00") + "0000PACK", false},
+		{"main", line(update("refs/heads/main")+"\x00") + "0000PACK", true},
+		{"main second", line(update(prefix+"x")+"\x00") + line(update("refs/heads/main")) + "0000PACK", true},
+		{"tag", line(update("refs/tags/v1")+"\x00") + "0000PACK", true},
+
+		{"update after a flush", line(update(prefix+"x")+"\x00") + "0000" + line(update("refs/heads/main")) + "0000PACK", false},
+		{"update after the probe", "0000" + line(update("refs/heads/main")+"\x00") + "0000PACK", false},
 		{"space in the ref", line(update(prefix+"x refs/heads/main")+"\x00") + "0000PACK", false},
 		{"options", line(update(prefix+"x")+"\x00 push-options") + "0000" + line("ci.skip") + "0000PACK", false},
 		{"options on a delete", line(update(prefix+"x")+"\x00 push-options") + "0000" + line("ci.skip") + "0000", false},
@@ -44,12 +40,12 @@ func TestCheckPush(t *testing.T) {
 		{"no flush", line(update(prefix+"x") + "\x00"), false},
 		{"empty", "", false},
 	} {
-		if err := checkPush(Request{Body: []byte(c.body)}, prefix); (err == nil) != c.ok {
+		if err := checkPush(Request{Body: []byte(c.body)}); (err == nil) != c.ok {
 			t.Errorf("%s: %v, want ok = %v", c.name, err, c.ok)
 		}
 	}
 	zipped := Request{Header: http.Header{"Content-Encoding": {"gzip"}}, Body: []byte("0000")}
-	if checkPush(zipped, prefix) == nil {
+	if checkPush(zipped) == nil {
 		t.Error("compressed push accepted unread")
 	}
 }

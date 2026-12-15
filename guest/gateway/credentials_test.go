@@ -171,6 +171,7 @@ func TestGit(t *testing.T) {
 	for _, repo := range []string{"mine", "other"} {
 		must(root, "init", "-q", "--bare", "-b", "main", "me/"+repo+".git")
 		must(filepath.Join(root, "me", repo+".git"), "config", "http.receivepack", "true")
+		must(filepath.Join(root, "me", repo+".git"), "config", "receive.advertisePushOptions", "true")
 	}
 
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -229,18 +230,13 @@ func TestGit(t *testing.T) {
 	must(repo, "push", "-q", "origin", "HEAD:clam/work")
 	must(repo, "push", "-q", "origin", "HEAD:clam/other")
 	must(repo, "push", "-q", "origin", ":clam/other")
-	for _, ref := range []string{"main", "refs/tags/v1", "clamx"} {
-		if !strings.HasPrefix(ref, "refs/") {
-			ref = "refs/heads/" + ref
-		}
-		if out, err := git(repo, "push", "-q", "origin", "HEAD:"+ref); err == nil || !strings.Contains(out, "403") {
-			t.Errorf("push to %s: %v %s", ref, err, out)
-		}
+	// The gateway reads no refs: what a push may change is the token's and the
+	// repository's to decide.
+	must(repo, "push", "-q", "origin", "HEAD:main", "HEAD:refs/tags/v1")
+	if out, err := git(repo, "push", "-q", "-o", "ci.skip", "origin", "HEAD:clam/options"); err == nil || !strings.Contains(out, "403") {
+		t.Errorf("push with options: %v %s", err, out)
 	}
-	if out, err := git(repo, "push", "-q", "origin", "HEAD:clam/both", "HEAD:main"); err == nil {
-		t.Errorf("push to main beside an allowed branch went through: %s", out)
-	}
-	if got := must(root, "-C", "me/mine.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\n" {
+	if got := must(root, "-C", "me/mine.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\nrefs/heads/main\nrefs/tags/v1\n" {
 		t.Errorf("refs after the pushes: %q", got)
 	}
 	must(work, "clone", "-q", "-b", "clam/work", "https://example.com/me/mine.git", "again")

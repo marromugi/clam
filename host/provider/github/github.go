@@ -26,13 +26,11 @@ type Repo struct {
 	Ref string
 	// Credential names the credential for Host; empty is for a public one.
 	Credential string
-	// Branch, when set, lets the agent push to branches under PushPrefix, and
-	// is the one its work is pushed to once the command ends.
+	// Branch, when set, lets the agent push to the repository, and is the
+	// branch its work is pushed to once the command ends. Which refs a push may
+	// change is left to the token and the repository's branch protection.
 	Branch string
 }
-
-// PushPrefix is what the name of every branch a sandbox may push to starts with.
-const PushPrefix = "clam/"
 
 // PushFailed is the exit code in place of the command's when its work could
 // not be pushed, and CloneFailed when it could not start for want of a clone.
@@ -53,8 +51,8 @@ func (r Repo) Validate() error {
 		return fmt.Errorf("repository %q: want owner/name", r.Name)
 	case r.Ref != "" && !gitRef.MatchString(r.Ref):
 		return fmt.Errorf("ref %q: want a branch or a tag", r.Ref)
-	case r.Branch != "" && (!gitRef.MatchString(r.Branch) || !strings.HasPrefix(r.Branch, PushPrefix)):
-		return fmt.Errorf("branch %q: want one under %s", r.Branch, PushPrefix)
+	case r.Branch != "" && !gitRef.MatchString(r.Branch):
+		return fmt.Errorf("branch %q: want a branch name", r.Branch)
 	case r.Branch != "" && r.Credential == "":
 		return fmt.Errorf("repository %s: a push needs a credential", r.Name)
 	}
@@ -68,15 +66,15 @@ func (r Repo) host() string {
 	return r.Host
 }
 
-// rules let the agent fetch r and, with a Branch, push to PushPrefix.
+// rules let the agent fetch r and, with a Branch, push to it.
 func (r Repo) rules() []policy.Rule {
-	rule := func(method, path, pushPrefix string) policy.Rule {
+	rule := func(method, path string, push bool) policy.Rule {
 		return policy.Rule{Host: r.host(), Methods: []string{method},
-			PathPrefix: "/" + r.Name + ".git/" + path, Credential: r.Credential, PushPrefix: pushPrefix}
+			PathPrefix: "/" + r.Name + ".git/" + path, Credential: r.Credential, GitPush: push}
 	}
-	rules := []policy.Rule{rule("GET", "info/refs", ""), rule("POST", "git-upload-pack", "")}
+	rules := []policy.Rule{rule("GET", "info/refs", false), rule("POST", "git-upload-pack", false)}
 	if r.Branch != "" {
-		rules = append(rules, rule("POST", "git-receive-pack", "refs/heads/"+PushPrefix))
+		rules = append(rules, rule("POST", "git-receive-pack", true))
 	}
 	return rules
 }

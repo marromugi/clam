@@ -63,6 +63,9 @@ const (
 	interrupted = 130
 )
 
+// branchPrefix starts the name of the branch -push makes.
+const branchPrefix = "clam/"
+
 const usage = `usage:
   clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
   clam run -dir folder [-config clam.json] [-out folder] -- command...
@@ -136,7 +139,7 @@ func parse(verb string, args []string) (options, error) {
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of")
 	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
-	flags.BoolVar(&push, "push", false, "push the work to a new branch under "+github.PushPrefix)
+	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")
 	flags.StringVar(&o.out, "out", "", "new folder for what the command left (default clam-out-<time>)")
 	if err := flags.Parse(args); err != nil {
 		return o, err
@@ -161,7 +164,7 @@ func parse(verb string, args []string) (options, error) {
 	if repo.Name != "" {
 		if push {
 			// Two runs in one second must not share a branch.
-			repo.Branch = fmt.Sprintf("%s%s-%04x", github.PushPrefix, now, rand.IntN(1<<16))
+			repo.Branch = fmt.Sprintf("%s%s-%04x", branchPrefix, now, rand.IntN(1<<16))
 		}
 		o.repo = &repo
 	} else {
