@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"clam/policy"
+	"clam/protocol"
 )
 
 // secrets holds the value of each credential the host has sent, by name.
@@ -24,7 +25,7 @@ func (j *Judge) credential(name string) (policy.Credential, bool) {
 	return j.Credentials[i], true
 }
 
-func (j *Judge) takeSecret(s policy.Secret) error {
+func (j *Judge) takeSecret(s protocol.Secret) error {
 	if _, ok := j.credential(s.Credential); !ok {
 		return fmt.Errorf("no credential %q", s.Credential)
 	}

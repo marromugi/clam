@@ -86,13 +86,13 @@ With `-p` it works on the prompt and ends, asking nobody; clam prints what it sa
 
 ## Layout
 
-The guest is always Linux; only the host differs by OS. Code that runs inside VMs goes under `guest/`, one folder for each VM, since each guards different things; `guest/confine` holds the Linux mechanisms both use. It is shared by every backend; the host side depends only on the interfaces in `host/`.
+The guest is always Linux; only the host differs by OS. Code that runs inside VMs goes under `guest/`, one folder for each VM, since each guards different things; `guest/confine` holds the Linux mechanisms both use. It is shared by every backend; the host side depends only on the interfaces in `host/backend`. On the host, `host/sandbox` is what every sandbox has; `host/provider` holds one folder for each service outside that the agent reaches, and `host/harness` one for each program run as the agent.
 
 | Path | What |
 | --- | --- |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
-| `policy` | the specs the host writes: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials; and the grants and secrets it sends the gateway while a sandbox runs |
-| `protocol` | what the relay and clamd say over a VM's channel: one header naming the sender, then the stream |
+| `policy` | what the host has each VM enforce: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials |
+| `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; and from the host to a running gateway, the grants and secrets it sends |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, a root of their own, PID and network namespaces, dropping privileges, a syscall filter, a socket only one uid may open |
 | `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace |
 | `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, leaving any the host set |
@@ -102,10 +102,14 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
-| `cmd/clam` | the `clam` command: reads `clam.json` and runs one sandbox |
+| `host/sandbox` | starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets; makes each sandbox's CA. It knows nothing of the services the agent reaches or the program it runs |
+| `host/provider/github` | a clone of a GitHub repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token |
+| `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
+| `host/harness/claude` | Claude Code as the agent: its command, environment and first state, and the key Claude Code's `apiKeyHelper` prints |
+| `host/credential` | where a secret is looked for: the environment, the keychain, then the user |
 | `host/keychain` | keeps clam's keys in the macOS keychain |
 | `host/terminal` | shows an agent's terminal in the one clam runs in, leaving out what would act outside the window |
-| `host/clamd` | the host side: starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; finds the links in a prompt and grants them; gives the gateway its secrets; makes each sandbox's CA |
+| `cmd/clam` | the `clam` command: reads `clam.json` and the command line, and runs one sandbox |
 
 ## What the gateway lets out
 
@@ -142,7 +146,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM joined by clamd, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `tools/claude-image`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `guest/gateway/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `tools/claude-image`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
 
 ## Limits of the contract tests
 

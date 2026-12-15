@@ -14,14 +14,17 @@ import (
 	"strings"
 	"testing"
 
-	"clam/host/clamd"
+	"clam/host/harness/claude"
+	"clam/host/provider/anthropic"
+	"clam/host/provider/github"
+	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
 )
 
 func (p *pipeline) give(t *testing.T, name, value string) {
 	t.Helper()
-	if err := clamd.GiveSecret(t.Context(), vm{p: p}, policy.Secret{Credential: name, Value: value}); err != nil {
+	if err := sandbox.GiveSecret(t.Context(), vm{p: p}, protocol.Secret{Credential: name, Value: value}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -61,7 +64,7 @@ func TestCredentialOnlyWithItsRule(t *testing.T) {
 		authRule("", "evil.test", "/"),
 	}, docsToken)
 	p.give(t, "token", "s3cret")
-	p.allow(t, policy.Grant{Sender: "mcp", URLs: []string{"https://docs.test/private"}, Hosts: []string{"www.docs.test"}})
+	p.allow(t, protocol.Grant{Sender: "mcp", URLs: []string{"https://docs.test/private"}, Hosts: []string{"www.docs.test"}})
 	for _, c := range []struct {
 		sender, url string
 		with        bool
@@ -121,19 +124,19 @@ func TestCredentialSessionKept(t *testing.T) {
 
 func TestGiveSecretRefuses(t *testing.T) {
 	p := start(t, nil, docsToken)
-	for _, s := range []policy.Secret{
+	for _, s := range []protocol.Secret{
 		{Credential: "other", Value: "s3cret"},
 		{Credential: "token", Value: ""},
 		{Credential: "token", Value: "s3cret\r\nX-Other: 1"},
 	} {
-		err := clamd.GiveSecret(t.Context(), vm{p: p}, s)
+		err := sandbox.GiveSecret(t.Context(), vm{p: p}, s)
 		if err == nil {
 			t.Errorf("%v: accepted", s)
 		} else if strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("the error holds the secret: %v", err)
 		}
 	}
-	if s := fmt.Sprintf("%v %+v %#v", policy.Secret{Value: "s3cret"}, policy.Secret{Value: "s3cret"}, policy.Secret{Value: "s3cret"}); strings.Contains(s, "s3cret") {
+	if s := fmt.Sprintf("%v %+v %#v", protocol.Secret{Value: "s3cret"}, protocol.Secret{Value: "s3cret"}, protocol.Secret{Value: "s3cret"}); strings.Contains(s, "s3cret") {
 		t.Errorf("printed secret: %s", s)
 	}
 }
@@ -177,7 +180,7 @@ func TestGit(t *testing.T) {
 		}
 		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"}}).ServeHTTP(w, r)
 	})
-	p := startBefore(t, upstream, clamd.Repo{Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}.Rules(),
+	p := startBefore(t, upstream, github.Repo{Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}.Rules(),
 		policy.Credential{Name: "git", Host: "example.com", Kind: policy.Basic, User: "x-access-token"})
 	p.give(t, "git", "s3cret")
 
@@ -270,7 +273,7 @@ func TestControlRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Fprintln(c, line)
-		var reply policy.ControlReply
+		var reply protocol.ControlReply
 		if err := json.NewDecoder(c).Decode(&reply); err != nil {
 			t.Fatal(err)
 		}
@@ -281,11 +284,11 @@ func TestControlRefuses(t *testing.T) {
 	p.want(t, "agent", map[string]int{"GET https://docs.test/a": 502})
 }
 
-// Claude Code's requests go through as clamd.Claude's rule has them: with the
+// Claude Code's requests go through as claude.Claude's rules have them: with the
 // key and the API's own headers, and not when they would have the API fetch.
 func TestMessagesAPI(t *testing.T) {
-	spec := clamd.SandboxSpec{}
-	if err := (clamd.Claude{Prompt: "p", Key: "sk-real"}).Apply(&spec); err != nil {
+	spec := sandbox.Spec{}
+	if err := (claude.Claude{Prompt: "p", Key: anthropic.Key{Value: "sk-real"}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	// The test's upstream has its own name.

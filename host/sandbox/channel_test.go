@@ -1,4 +1,4 @@
-package clamd_test
+package sandbox_test
 
 import (
 	"bufio"
@@ -14,7 +14,7 @@ import (
 
 	"clam/guest/agent/relay"
 	"clam/host/backend"
-	"clam/host/clamd"
+	"clam/host/sandbox"
 	"clam/protocol"
 )
 
@@ -29,7 +29,7 @@ func (v fakeVM) Dial(ctx context.Context) (net.Conn, error) {
 	return d.DialContext(ctx, "unix", v.channel)
 }
 
-// setup starts a relay with the given senders and clamd serving its channel.
+// setup starts a relay with the given senders and ServeChannel serving its channel.
 // handle answers each stream with "<sender>:<line>".
 func setup(t *testing.T, senders []string, allowed []string) (dial func(sender string) net.Conn) {
 	t.Helper()
@@ -51,7 +51,7 @@ func setup(t *testing.T, senders []string, allowed []string) (dial func(sender s
 	go func() { defer wg.Done(); r.Run(ctx) }()
 	go func() {
 		defer wg.Done()
-		clamd.ServeChannel(ctx, fakeVM{channel: filepath.Join(dir, "channel")}, 2, allowed, func(s clamd.Stream) {
+		sandbox.ServeChannel(ctx, fakeVM{channel: filepath.Join(dir, "channel")}, 2, allowed, func(s sandbox.Stream) {
 			defer s.Conn.Close()
 			line, _ := bufio.NewReader(s.Conn).ReadString('\n')
 			fmt.Fprintf(s.Conn, "%s:%s", s.Sender, line)
@@ -106,7 +106,7 @@ func TestManyStreams(t *testing.T) {
 func TestUnknownSenderClosed(t *testing.T) {
 	dial := setup(t, []string{"agent", "intruder"}, []string{"agent"})
 	if got := ask(t, dial("intruder"), "ping"); got != "" {
-		t.Errorf("stream of a sender clamd does not know got %q, want it closed", got)
+		t.Errorf("stream of a sender the host does not know got %q, want it closed", got)
 	}
 	if got := ask(t, dial("agent"), "ping"); got != "agent:ping\n" {
 		t.Errorf("after the unknown sender, agent got %q", got)
@@ -123,8 +123,8 @@ func TestBadHeaderClosed(t *testing.T) {
 	defer l.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	handled := make(chan clamd.Stream, 1)
-	go clamd.ServeChannel(ctx, fakeVM{channel: filepath.Join(dir, "channel")}, 1, []string{"agent"}, func(s clamd.Stream) { handled <- s })
+	handled := make(chan sandbox.Stream, 1)
+	go sandbox.ServeChannel(ctx, fakeVM{channel: filepath.Join(dir, "channel")}, 1, []string{"agent"}, func(s sandbox.Stream) { handled <- s })
 
 	c, err := l.Accept()
 	if err != nil {
@@ -193,7 +193,7 @@ func TestAgentVMCannotControl(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	vm := controllingVM{closed: make(chan struct{}), once: &sync.Once{}}
-	go clamd.ServeChannel(ctx, vm, 1, []string{"agent"}, func(s clamd.Stream) {
+	go sandbox.ServeChannel(ctx, vm, 1, []string{"agent"}, func(s sandbox.Stream) {
 		t.Errorf("handed on a stream of %q", s.Sender)
 		s.Conn.Close()
 	})
@@ -226,7 +226,7 @@ func TestStopsWithLateDial(t *testing.T) {
 	vm := lateVM{once: &sync.Once{}, dialing: make(chan struct{})}
 	done := make(chan struct{})
 	go func() {
-		clamd.ServeChannel(ctx, vm, 2, []string{"agent"}, func(clamd.Stream) {})
+		sandbox.ServeChannel(ctx, vm, 2, []string{"agent"}, func(sandbox.Stream) {})
 		close(done)
 	}()
 	<-vm.dialing

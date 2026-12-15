@@ -1,12 +1,12 @@
-// Package protocol is what the relay in a VM and clamd on the host say over
-// the VM's channel.
+// Package protocol is what is said over a VM's channel: between the relay in
+// the VM and the host, and from the host to a gateway VM.
 //
-// clamd keeps idle connections open to the channel. When a sender in the VM
+// The host keeps idle connections open to the channel. When a sender in the VM
 // opens a stream, the relay takes one, writes a Header naming the sender, and
-// from then on the connection carries that stream's bytes both ways. clamd
+// from then on the connection carries that stream's bytes both ways. The host
 // reads nothing from the VM but this header before handing the stream on. A
-// gateway VM's streams are clamd's to open: for a sender, or
-// with a policy.Control.
+// gateway VM's streams are the host's to open: for a sender, or with a
+// Control.
 package protocol
 
 import (
@@ -21,12 +21,12 @@ import (
 // ChannelPath is the unix socket in a VM that the host connects to.
 const ChannelPath = "/run/clam/channel.sock"
 
-// MaxHeader bounds the header clamd reads from a VM.
+// MaxHeader bounds the header the host reads from a VM.
 const MaxHeader = 256
 
 var senderName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// Header opens a stream: a sender's, or one that carries a policy.Control
+// Header opens a stream: a sender's, or one that carries a Control
 // from the host to the gateway.
 type Header struct {
 	Sender  string `json:"sender,omitempty"`

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"clam/policy"
+	"clam/protocol"
 )
 
 // grants is what senders may GET beyond the rules.
@@ -118,9 +118,9 @@ func (g *grants) addRedirect(req Request, resp *http.Response) error {
 }
 
 // take adds add and reports what of it was refused.
-func (g *grants) take(add policy.Grant) policy.ControlReply {
+func (g *grants) take(add protocol.Grant) protocol.ControlReply {
 	if add.Sender == "" {
-		return policy.ControlReply{Error: "grant with no sender"}
+		return protocol.ControlReply{Error: "grant with no sender"}
 	}
 	refused := map[string]string{}
 	for _, u := range add.URLs {
@@ -133,7 +133,7 @@ func (g *grants) take(add policy.Grant) policy.ControlReply {
 			refused[h] = err.Error()
 		}
 	}
-	return policy.ControlReply{Refused: refused}
+	return protocol.ControlReply{Refused: refused}
 }
 
 // linksAt returns the strings at path in the JSON document doc. path names a

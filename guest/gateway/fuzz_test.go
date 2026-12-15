@@ -25,8 +25,9 @@ import (
 	"testing"
 	"time"
 
-	"clam/host/clamd"
+	"clam/host/sandbox"
 	"clam/policy"
+	"clam/protocol"
 )
 
 // The fuzz tests hold the gateway to one thing: what reaches an upstream is
@@ -101,10 +102,10 @@ func newFuzzJudge(tb testing.TB) *fuzzJudge {
 			return near, nil
 		},
 	}
-	if err := j.takeSecret(policy.Secret{Credential: "token", Value: fuzzToken}); err != nil {
+	if err := j.takeSecret(protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
 		tb.Fatal(err)
 	}
-	reply := j.granted.take(policy.Grant{Sender: "agent", URLs: []string{"https://docs.test/page?id=1"}, Hosts: []string{"www.docs.test"}})
+	reply := j.granted.take(protocol.Grant{Sender: "agent", URLs: []string{"https://docs.test/page?id=1"}, Hosts: []string{"www.docs.test"}})
 	if reply.Error != "" || len(reply.Refused) > 0 {
 		tb.Fatalf("%+v", reply)
 	}
@@ -348,7 +349,7 @@ func FuzzFront(f *testing.F) {
 		f.Add(s.to, []byte(s.raw))
 	}
 	j := newFuzzJudge(f)
-	certPEM, keyPEM, err := clamd.NewCA()
+	certPEM, keyPEM, err := sandbox.NewCA()
 	if err != nil {
 		f.Fatal(err)
 	}

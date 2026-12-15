@@ -7,8 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"clam/host/clamd"
+	"clam/host/credential"
+	"clam/host/harness/claude"
+	"clam/host/provider/anthropic"
+	"clam/host/provider/github"
 	"clam/policy"
+	"clam/protocol"
 )
 
 func getenv(name string) string { return map[string]string{"TOKEN": "s3cret", "BAD": "a b"}[name] }
@@ -32,7 +36,7 @@ func TestReadConfig(t *testing.T) {
 	if r := spec.Rules[0]; r.Sender != "agent" || r.Scheme != "https" || r.Credential != "api" {
 		t.Errorf("rule %+v", r)
 	}
-	if s := spec.Secrets; len(s) != 1 || s[0] != (policy.Secret{Credential: "api", Value: "s3cret"}) {
+	if s := spec.Secrets; len(s) != 1 || s[0] != (protocol.Secret{Credential: "api", Value: "s3cret"}) {
 		t.Errorf("%d secrets", len(s))
 	}
 	if !slices.Contains(spec.Env, "A=b=c") || !slices.Contains(spec.Env, "HOME=/workspace") || slices.Contains(spec.Env, "HOME=/home/agent") {
@@ -47,9 +51,10 @@ func TestReadConfig(t *testing.T) {
 }
 
 func TestReadConfigRepo(t *testing.T) {
-	spec, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), "", &clamd.Repo{Name: "me/x"}, getenv)
-	if err != nil || spec.Repo == nil || spec.Repo.Credential != "gh" || spec.Repo.Name != "me/x" {
-		t.Errorf("%+v, %v", spec.Repo, err)
+	repo := github.Repo{Name: "me/x"}
+	_, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), "", &repo, getenv)
+	if err != nil || repo.Credential != "gh" {
+		t.Errorf("%+v, %v", repo, err)
 	}
 }
 
@@ -72,7 +77,7 @@ func TestParse(t *testing.T) {
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", args, err, want)
 		}
-		if err == nil && strings.Contains(args, "-push") != (o.repo != nil && strings.HasPrefix(o.repo.Branch, clamd.PushPrefix)) {
+		if err == nil && strings.Contains(args, "-push") != (o.repo != nil && strings.HasPrefix(o.repo.Branch, github.PushPrefix)) {
 			t.Errorf("%s: repo %+v", args, o.repo)
 		}
 	}
@@ -83,7 +88,7 @@ func TestParseClaude(t *testing.T) {
 	if err == nil {
 		t.Error("a prompt that looks like an option accepted")
 	}
-	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || *o.claude != (clamd.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
+	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || *o.claude != (claude.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
 	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"fix it"}} {
@@ -97,36 +102,36 @@ func TestParseClaude(t *testing.T) {
 }
 
 // keysFrom is keys from env, then kept, then ask.
-func keysFrom(env, kept map[string]string, ask func(key) (string, error)) keys {
-	return keys{
-		getenv: func(name string) string { return env[name] },
-		kept:   func(name string) (string, error) { return kept[name], nil },
-		ask:    ask,
+func keysFrom(env, kept map[string]string, ask func(credential.Key) (string, error)) credential.Keys {
+	return credential.Keys{
+		Getenv: func(name string) string { return env[name] },
+		Kept:   func(name string) (string, error) { return kept[name], nil },
+		Ask:    ask,
 	}
 }
 
-func noAsk(k key) (string, error) { return "", errors.New(k.env) }
+func noAsk(k credential.Key) (string, error) { return "", errors.New(k.Env) }
 
 func TestKeys(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "env", "GITHUB_TOKEN": "env"}
 	kept := map[string]string{"anthropic": "kept", "github me/x": "kept"}
-	typed := func(key) (string, error) { return "typed", nil }
+	typed := func(credential.Key) (string, error) { return "typed", nil }
 	for _, c := range []struct {
 		name      string
 		env, kept map[string]string
-		repo      clamd.Repo
+		repo      github.Repo
 		key       string
 		token     string
 	}{
-		{"environment first", env, kept, clamd.Repo{Name: "me/x", Branch: "clam/a"}, "env", "env"},
-		{"then the keychain", nil, kept, clamd.Repo{Name: "Me/X", Branch: "clam/a"}, "kept", "kept"},
-		{"a kept token, to fetch", nil, kept, clamd.Repo{Name: "me/x"}, "kept", "kept"},
-		{"another repository's token", nil, kept, clamd.Repo{Name: "me/y", Branch: "clam/a"}, "kept", "typed"},
-		{"then asked", nil, nil, clamd.Repo{Name: "me/x", Branch: "clam/a"}, "typed", "typed"},
-		{"no token needed to fetch", nil, nil, clamd.Repo{Name: "me/x"}, "typed", ""},
+		{"environment first", env, kept, github.Repo{Name: "me/x", Branch: "clam/a"}, "env", "env"},
+		{"then the keychain", nil, kept, github.Repo{Name: "Me/X", Branch: "clam/a"}, "kept", "kept"},
+		{"a kept token, to fetch", nil, kept, github.Repo{Name: "me/x"}, "kept", "kept"},
+		{"another repository's token", nil, kept, github.Repo{Name: "me/y", Branch: "clam/a"}, "kept", "typed"},
+		{"then asked", nil, nil, github.Repo{Name: "me/x", Branch: "clam/a"}, "typed", "typed"},
+		{"no token needed to fetch", nil, nil, github.Repo{Name: "me/x"}, "typed", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			spec, err := claudeSpec("", &c.repo, clamd.Claude{}, keysFrom(c.env, c.kept, typed))
+			spec, err := claudeSpec("", &c.repo, claude.Claude{}, keysFrom(c.env, c.kept, typed))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,8 +145,8 @@ func TestKeys(t *testing.T) {
 		})
 	}
 	locked := keysFrom(nil, nil, typed)
-	locked.kept = func(string) (string, error) { return "", errors.New("locked") }
-	if _, err := claudeSpec("", nil, clamd.Claude{}, locked); err == nil {
+	locked.Kept = func(string) (string, error) { return "", errors.New("locked") }
+	if _, err := claudeSpec("", nil, claude.Claude{}, locked); err == nil {
 		t.Error("a keychain that cannot be read went unsaid")
 	}
 }
@@ -160,8 +165,8 @@ func TestParseKey(t *testing.T) {
 		"delete github me/x\n": "",
 	} {
 		_, k, err := parseKey(strings.Split(args, " "))
-		if (err == nil) != (want != "") || err == nil && k.name != want {
-			t.Errorf("%q: %q, %v, want %q", args, k.name, err, want)
+		if (err == nil) != (want != "") || err == nil && k.Name != want {
+			t.Errorf("%q: %q, %v, want %q", args, k.Name, err, want)
 		}
 	}
 }
@@ -169,12 +174,16 @@ func TestParseKey(t *testing.T) {
 func TestClaudeSpec(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
-	spec, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "fix it"}, ks)
+	repo := github.Repo{Name: "me/x", Branch: "clam/a"}
+	spec, err := claudeSpec("", &repo, claude.Claude{Prompt: "fix it"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Image != claudeImage || spec.Repo.Credential == "" || len(spec.Secrets) != 2 {
-		t.Errorf("image %q, repo %+v, %d secrets", spec.Image, spec.Repo, len(spec.Secrets))
+	if spec.Image != claudeImage || repo.Credential == "" || len(spec.Secrets) != 2 {
+		t.Errorf("image %q, repo %+v, %d secrets", spec.Image, repo, len(spec.Secrets))
+	}
+	if !slices.Contains(spec.Command, "--append-system-prompt") {
+		t.Errorf("not told of the push: %q", spec.Command)
 	}
 	if r := spec.Rules[0]; !r.MessagesAPI || r.Host != "api.anthropic.com" {
 		t.Errorf("first rule %+v", r)
@@ -190,14 +199,14 @@ func TestClaudeSpec(t *testing.T) {
 	}
 
 	delete(env, "GITHUB_TOKEN")
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x"}, clamd.Claude{Prompt: "p"}, ks); err != nil {
+	if _, err := claudeSpec("", &github.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
 		t.Errorf("public repository: %v", err)
 	}
-	if _, err := claudeSpec("", &clamd.Repo{Name: "me/x", Branch: "clam/a"}, clamd.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec("", &github.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("push with no token accepted")
 	}
 	delete(env, "ANTHROPIC_API_KEY")
-	if _, err := claudeSpec("", nil, clamd.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec("", nil, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }
@@ -290,6 +299,20 @@ func TestPlain(t *testing.T) {
 			if out.String() != want {
 				t.Errorf("%q in parts of %d: %q, want %q", in, size, out.String(), want)
 			}
+		}
+	}
+}
+
+func TestClaudeSpecFromHelper(t *testing.T) {
+	for fromHelper, want := range map[bool]policy.Kind{false: policy.Header, true: policy.HeaderAndBearer} {
+		// No place left to take a key from.
+		c := claude.Claude{Key: anthropic.Key{Value: "printed", FromHelper: fromHelper}}
+		spec, err := claudeSpec("", nil, c, keysFrom(nil, nil, noAsk))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.Secrets[0].Value != "printed" || spec.Credentials[0].Kind != want {
+			t.Errorf("%v: %q as %s, want %s", fromHelper, spec.Secrets[0].Value, spec.Credentials[0].Kind, want)
 		}
 	}
 }

@@ -1,5 +1,4 @@
-// Package clamd is the host side of the sandbox.
-package clamd
+package sandbox
 
 import (
 	"context"
@@ -75,11 +74,11 @@ func ServeChannel(ctx context.Context, vm backend.VM, idle int, senders []string
 					c.Close()
 					wait.sleep(ctx)
 				case err != nil:
-					log.Printf("clamd: channel: %v", err)
+					log.Printf("clam: channel: %v", err)
 					c.Close()
 					wait.sleep(ctx)
 				case !slices.Contains(senders, h.Sender):
-					log.Printf("clamd: channel: unknown sender %q", h.Sender)
+					log.Printf("clam: channel: unknown sender %q", h.Sender)
 					c.Close()
 				default:
 					wait.reset()

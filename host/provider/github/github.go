@@ -1,11 +1,19 @@
-package clamd
+// Package github lets a sandbox's agent work in a clone of a GitHub
+// repository, made in its VM through the gateway, and push its work to a branch
+// of its own.
+package github
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
+	"clam/host/credential"
+	"clam/host/sandbox"
 	"clam/policy"
+	"clam/protocol"
 )
 
 // Repo is a git repository the agent gets a clone of. The clone is made in the
@@ -65,7 +73,7 @@ func (r Repo) host() string {
 // Rules let the agent fetch r and, with a Branch, push to PushPrefix.
 func (r Repo) Rules() []policy.Rule {
 	rule := func(method, path, pushPrefix string) policy.Rule {
-		return policy.Rule{Sender: AgentSender, Scheme: "https", Host: r.host(), Methods: []string{method},
+		return policy.Rule{Sender: sandbox.AgentSender, Scheme: "https", Host: r.host(), Methods: []string{method},
 			PathPrefix: "/" + r.Name + ".git/" + path, Credential: r.Credential, PushPrefix: pushPrefix}
 	}
 	rules := []policy.Rule{rule("GET", "info/refs", ""), rule("POST", "git-upload-pack", "")}
@@ -124,4 +132,42 @@ exit $code
 // command is what runs args in a clone of r.
 func (r Repo) command(args []string) []string {
 	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.host() + "/" + r.Name + ".git", r.Ref, r.Branch}, args...)
+}
+
+// Apply has spec's command run in a clone of r, and lets it fetch r and, with a
+// Branch, push to it. It goes after whatever sets the command.
+func (r Repo) Apply(spec *sandbox.Spec) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	if len(spec.Command) == 0 {
+		return errors.New("no command")
+	}
+	spec.Command = r.command(spec.Command)
+	// First, so that no rule of the caller's lets a push past its branches.
+	spec.Rules = append(r.Rules(), spec.Rules...)
+	return nil
+}
+
+// tokenCredential names a token given with UseToken.
+const tokenCredential = "clam-github"
+
+// UseToken has r cloned, and pushed to, with token, which the gateway adds to
+// the requests.
+func (r *Repo) UseToken(spec *sandbox.Spec, token string) error {
+	secret := protocol.Secret{Credential: tokenCredential, Value: token}
+	if err := secret.Validate(); err != nil {
+		return fmt.Errorf("GitHub token: %w", err)
+	}
+	r.Credential = tokenCredential
+	spec.Credentials = append(slices.Clip(spec.Credentials),
+		policy.Credential{Name: tokenCredential, Host: r.host(), Kind: policy.Basic, User: "x-access-token"})
+	spec.Secrets = append(slices.Clip(spec.Secrets), secret)
+	return nil
+}
+
+// Token is where a token for repo, owner/name, is looked for. There is one for
+// each repository: a token made for one is not shown to the sandbox of another.
+func Token(repo string) credential.Key {
+	return credential.Key{Env: "GITHUB_TOKEN", What: "a GitHub token that may write to " + repo, Name: "github " + strings.ToLower(repo)}
 }

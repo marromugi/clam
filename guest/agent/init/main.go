@@ -1,6 +1,6 @@
 //go:build linux
 
-// Command agent-init is PID 1 of the agent VM. It applies a policy.Sandbox.
+// Command agent-init is PID 1 of the agent VM. It applies a policy.Agent.
 // It starts the relay as its own uid with no privileges, listening on
 // protocol.ChannelPath for the host and on policy.ProxyAddr in the agent's
 // network namespace for the agent.
@@ -11,7 +11,7 @@
 // VM may make a user namespace.
 // It has the VM's programs trust the sandbox's CA and use the relay.
 //
-//	agent-init <policy.json>
+//	agent-init <agent.json>
 //
 // It writes the agent's output to LogDir/agent.log, or when the policy has a
 // terminal carries that to the host, and its own checks, as
@@ -56,7 +56,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: agent-init <policy.json>")
+		fmt.Fprintln(os.Stderr, "usage: agent-init <agent.json>")
 		os.Exit(2)
 	}
 	code, err := run(os.Args[1])
@@ -72,7 +72,7 @@ func run(policyPath string) (code string, err error) {
 	if err := os.MkdirAll(LogDir, 0o755); err != nil {
 		return "", err
 	}
-	sb, err := policy.Read(policyPath)
+	sb, err := policy.ReadAgent(policyPath)
 	if err != nil {
 		return "", err
 	}
@@ -87,7 +87,7 @@ func run(policyPath string) (code string, err error) {
 	if err := confine.DelegateControllers(); err != nil {
 		return "", fmt.Errorf("cgroup: %w", err)
 	}
-	cg, err := confine.NewCgroup("agent", sb.Agent.PidsMax, sb.Agent.MemoryMiB)
+	cg, err := confine.NewCgroup("agent", sb.Process.PidsMax, sb.Process.MemoryMiB)
 	if err != nil {
 		return "", fmt.Errorf("cgroup: %w", err)
 	}
@@ -131,7 +131,7 @@ func run(policyPath string) (code string, err error) {
 		return "", err
 	}
 	defer logf.Close()
-	a := sb.Agent
+	a := sb.Process
 	var bundle string
 	if sb.CA != "" {
 		if bundle, err = egress.AddCA("/", []byte(sb.CA)); err != nil {

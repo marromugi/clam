@@ -16,7 +16,7 @@ import (
 
 // Relay pairs sender streams with idle host connections.
 type Relay struct {
-	// Channel accepts the idle connections clamd keeps open.
+	// Channel accepts the idle connections the host keeps open.
 	Channel net.Listener
 	// Senders maps each sender's name to the listener only it can reach.
 	Senders map[string]net.Listener

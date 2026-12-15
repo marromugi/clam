@@ -48,7 +48,10 @@ import (
 	"time"
 
 	"clam/host/backend/applecontainer"
-	"clam/host/clamd"
+	"clam/host/harness/claude"
+	"clam/host/provider/anthropic"
+	"clam/host/provider/github"
+	"clam/host/sandbox"
 	"clam/host/terminal"
 )
 
@@ -88,36 +91,36 @@ func main() {
 // options are what the command line says.
 type options struct {
 	config  string
-	dir     string      // absolute; empty with repo
-	repo    *clamd.Repo // nil with dir
-	out     string      // absolute
-	outSet  bool        // out was asked for
+	dir     string       // absolute; empty with repo
+	repo    *github.Repo // nil with dir
+	out     string       // absolute
+	outSet  bool         // out was asked for
 	command []string
-	claude  *clamd.Claude // in place of command; nil for `clam run`
-	helper  string        // -key-helper
+	claude  *claude.Claude // in place of command; nil for `clam run`
+	helper  string         // -key-helper
 }
 
 // parse reads the arguments of `clam run`, or of `clam claude`.
 func parse(verb string, args []string) (options, error) {
 	var o options
-	var repo clamd.Repo
+	var repo github.Repo
 	var push bool
-	var claude clamd.Claude
+	var cl claude.Claude
 	flags := flag.NewFlagSet("clam "+verb, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprintln(os.Stderr, usage); flags.PrintDefaults() }
 	if verb == "claude" {
-		o.claude = &claude
+		o.claude = &cl
 		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
-		flags.BoolVar(&claude.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
+		flags.BoolVar(&cl.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
 		flags.StringVar(&o.helper, "key-helper", "", "shell command, run here, that prints the API key (default Claude Code's apiKeyHelper setting)")
-		flags.StringVar(&claude.Model, "model", "", "model for Claude Code to use (default its own)")
+		flags.StringVar(&cl.Model, "model", "", "model for Claude Code to use (default its own)")
 	} else {
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
 	}
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of")
 	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
-	flags.BoolVar(&push, "push", false, "push the work to a new branch under "+clamd.PushPrefix)
+	flags.BoolVar(&push, "push", false, "push the work to a new branch under "+github.PushPrefix)
 	flags.StringVar(&o.out, "out", "", "new folder for what the command left (default clam-out-<time>)")
 	if err := flags.Parse(args); err != nil {
 		return o, err
@@ -131,18 +134,18 @@ func parse(verb string, args []string) (options, error) {
 		return o, errors.New("-ref and -push go only with -repo")
 	case o.claude != nil && len(o.command) > 1:
 		return o, fmt.Errorf("want one prompt, in quotes, after the options; got %d arguments", len(o.command))
-	case claude.Print && len(o.command) == 0:
+	case cl.Print && len(o.command) == 0:
 		return o, errors.New("-p wants a prompt")
 	case o.claude == nil && len(o.command) == 0:
 		return o, errors.New("no command")
 	}
 	if o.claude != nil && len(o.command) == 1 {
-		claude.Prompt, o.command = o.command[0], nil
+		cl.Prompt, o.command = o.command[0], nil
 	}
 	if repo.Name != "" {
 		if push {
 			// Two runs in one second must not share a branch.
-			repo.Branch = fmt.Sprintf("%s%s-%04x", clamd.PushPrefix, now, rand.IntN(1<<16))
+			repo.Branch = fmt.Sprintf("%s%s-%04x", github.PushPrefix, now, rand.IntN(1<<16))
 		}
 		o.repo = &repo
 	} else {
@@ -189,22 +192,22 @@ func run(verb string, args []string) (code int, err error) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
 	}
 
-	var spec clamd.SandboxSpec
-	var keys *helper // nil when the key is one that stays
+	var spec sandbox.Spec
+	var helper *claude.Helper // nil when the key is one that stays
 	var stdout interface {
 		io.Writer
 		Flush() error
 	}
 	if o.claude != nil {
-		if keys, err = claudeHelper(o.helper, settingsFiles(os.Getenv), os.Getenv); err != nil {
+		if helper, err = claude.KeyHelper(o.helper, claude.SettingsFiles(os.Getenv), os.Getenv); err != nil {
 			return failed, err
 		}
-		if keys != nil {
+		if helper != nil {
 			fmt.Fprintln(os.Stderr, "clam: running apiKeyHelper for the API key")
-			if o.claude.Key, err = keys.first(); err != nil {
+			if o.claude.Key.Value, err = helper.First(); err != nil {
 				return failed, err
 			}
-			o.claude.FromHelper = true
+			o.claude.Key.FromHelper = true
 		}
 		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout}
@@ -217,6 +220,11 @@ func run(verb string, args []string) (code int, err error) {
 		return failed, err
 	}
 	spec.Workspace = o.dir
+	if o.repo != nil {
+		if err := o.repo.Apply(&spec); err != nil {
+			return failed, err
+		}
+	}
 	var shown chan net.Conn // the sandbox's terminal, when it has one
 	if inTerminal {
 		shown = make(chan net.Conn, 1)
@@ -238,7 +246,7 @@ func run(verb string, args []string) (code int, err error) {
 	defer stop()
 
 	fmt.Fprintln(os.Stderr, "clam: starting the sandbox")
-	s, err := clamd.StartSandbox(ctx, applecontainer.New(), spec)
+	s, err := sandbox.Start(ctx, applecontainer.New(), spec)
 	if err != nil && ctx.Err() != nil {
 		return interrupted, errors.New("interrupted before the command started")
 	}
@@ -250,10 +258,10 @@ func run(verb string, args []string) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
-	if keys != nil {
+	if helper != nil {
 		refreshing, end := context.WithCancel(ctx)
 		defer end()
-		go keys.refresh(refreshing, s.GiveClaudeKey)
+		go helper.Refresh(refreshing, func(ctx context.Context, key string) error { return anthropic.GiveKey(ctx, s, key) })
 	}
 	if shown != nil {
 		err = show(ctx, s, shown)
@@ -272,9 +280,9 @@ func run(verb string, args []string) (code int, err error) {
 
 	if o.repo != nil && err == nil && !o.outSet {
 		switch {
-		case code == clamd.CloneFailed:
+		case code == github.CloneFailed:
 			return code, nil // nothing to copy
-		case o.repo.Branch != "" && code != clamd.PushFailed && code < 128:
+		case o.repo.Branch != "" && code != github.PushFailed && code < 128:
 			return code, nil // pushed, unless a signal ended it before that
 		}
 	}
@@ -289,7 +297,7 @@ func run(verb string, args []string) (code int, err error) {
 
 // show shows s's terminal, which comes on shown, until it ends. An agent that
 // ends before it has one is left for s.Wait to tell of.
-func show(ctx context.Context, s *clamd.Sandbox, shown <-chan net.Conn) error {
+func show(ctx context.Context, s *sandbox.Sandbox, shown <-chan net.Conn) error {
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ended := make(chan struct{})

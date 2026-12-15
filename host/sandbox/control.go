@@ -1,4 +1,4 @@
-package clamd
+package sandbox
 
 import (
 	"bufio"
@@ -11,31 +11,30 @@ import (
 	"time"
 
 	"clam/host/backend"
-	"clam/policy"
 	"clam/protocol"
 )
 
 // Allow has the sandbox's gateway take g and returns, for each URL or host it
 // refused, why. The rest are in effect once Allow returns, so a prompt's links
 // are granted before the agent is given the prompt.
-func Allow(ctx context.Context, gw backend.VM, g policy.Grant) (refused map[string]string, err error) {
-	reply, err := control(ctx, gw, policy.Control{Grant: &g})
+func Allow(ctx context.Context, gw backend.VM, g protocol.Grant) (refused map[string]string, err error) {
+	reply, err := control(ctx, gw, protocol.Control{Grant: &g})
 	return reply.Refused, err
 }
 
 // GiveSecret hands the sandbox's gateway the value of one of its credentials,
 // in place of any it had.
-func GiveSecret(ctx context.Context, gw backend.VM, s policy.Secret) error {
+func GiveSecret(ctx context.Context, gw backend.VM, s protocol.Secret) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	_, err := control(ctx, gw, policy.Control{Secret: &s})
+	_, err := control(ctx, gw, protocol.Control{Secret: &s})
 	return err
 }
 
 // control sends c and returns the gateway's answer once c is in effect.
-func control(ctx context.Context, gw backend.VM, c policy.Control) (policy.ControlReply, error) {
-	var reply policy.ControlReply
+func control(ctx context.Context, gw backend.VM, c protocol.Control) (protocol.ControlReply, error) {
+	var reply protocol.ControlReply
 	line, err := json.Marshal(c)
 	if err != nil {
 		return reply, err

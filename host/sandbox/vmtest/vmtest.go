@@ -1,5 +1,5 @@
-// Package vmtest runs a sandbox on a backend, an agent VM under
-// agent-init and a gateway VM under gateway-init joined by clamd, and checks
+// Package vmtest runs a sandbox on a backend, an agent VM under agent-init and
+// a gateway VM under gateway-init started by package sandbox, and checks
 // from inside the agent what reaches the internet through the gateway. A
 // backend's tests call Test and TestTools.
 package vmtest
@@ -20,7 +20,10 @@ import (
 	"time"
 
 	"clam/host/backend"
-	"clam/host/clamd"
+	"clam/host/harness/claude"
+	"clam/host/provider/anthropic"
+	"clam/host/provider/github"
+	"clam/host/sandbox"
 	"clam/internal/linuxbuild"
 	"clam/policy"
 	"clam/protocol"
@@ -55,14 +58,14 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	ctx := context.Background()
 	dir := t.TempDir()
-	gw, checks := run(t, b, dir, clamd.SandboxSpec{
+	gw, checks := run(t, b, dir, sandbox.Spec{
 		Image:       image,
 		Rules:       rules,
 		Credentials: credentials,
-		Secrets:     []policy.Secret{{Credential: "token", Value: token}},
+		Secrets:     []protocol.Secret{{Credential: "token", Value: token}},
 		// What the user's prompt and the user allow.
-		Grant: policy.Grant{
-			URLs:  clamd.PromptLinks("https://example.net/を読んで"),
+		Grant: protocol.Grant{
+			URLs:  sandbox.PromptLinks("https://example.net/を読んで"),
 			Hosts: []string{"www.example.com"},
 		},
 	})
@@ -96,7 +99,7 @@ var toolRules = []policy.Rule{
 func TestTools(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	dir := t.TempDir()
-	_, checks := run(t, b, dir, clamd.SandboxSpec{
+	_, checks := run(t, b, dir, sandbox.Spec{
 		Image:      image,
 		Rules:      toolRules,
 		SetupFiles: fetchPackages(t, b, image, dir, "curl", "git", "nodejs"),
@@ -114,18 +117,20 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	ctx := context.Background()
 	dir := t.TempDir()
-	spec := clamd.SandboxSpec{
+	spec := sandbox.Spec{
 		Image:      image,
-		Repo:       &clamd.Repo{Name: "octocat/Hello-World"},
 		Setup:      "apk add -q --no-network /clam-setup/*.apk",
 		SetupFiles: fetchPackages(t, b, image, dir, "git"),
 		Command: []string{"/bin/sh", "-c", `cat README; echo mine > mine.txt
 			git ls-remote https://github.com/octocat/Spoon-Knife.git 2>&1; exit 7`},
-		Env:     []string{"PATH=/usr/bin:/bin", "HOME=" + clamd.Home},
+		Env:     []string{"PATH=/usr/bin:/bin", "HOME=" + sandbox.Home},
 		PidsMax: 128, MemoryMiB: 512,
 	}
+	if err := (github.Repo{Name: "octocat/Hello-World"}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
 	buildInits(t, ctx, dir, &spec)
-	s, err := clamd.StartSandbox(ctx, b, spec)
+	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,10 +161,10 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 // that signal, and that it hangs up when the host goes away.
 func TestTerminal(t *testing.T, b backend.Backend, image string) {
 	ctx := context.Background()
-	start := func(command string) (*clamd.Sandbox, net.Conn) {
+	start := func(command string) (*sandbox.Sandbox, net.Conn) {
 		dir := t.TempDir()
 		shown := make(chan net.Conn, 1)
-		spec := clamd.SandboxSpec{
+		spec := sandbox.Spec{
 			Image: image, Workspace: filepath.Join(dir, "workspace"),
 			Command: []string{"/bin/sh", "-c", command},
 			Env:     []string{"PATH=/usr/bin:/bin"},
@@ -170,7 +175,7 @@ func TestTerminal(t *testing.T, b backend.Backend, image string) {
 			t.Fatal(err)
 		}
 		buildInits(t, ctx, dir, &spec)
-		s, err := clamd.StartSandbox(ctx, b, spec)
+		s, err := sandbox.Start(ctx, b, spec)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +189,7 @@ func TestTerminal(t *testing.T, b backend.Backend, image string) {
 			return nil, nil
 		}
 	}
-	ended := func(s *clamd.Sandbox, want int) {
+	ended := func(s *sandbox.Sandbox, want int) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
@@ -242,28 +247,28 @@ func TestClaude(t *testing.T, b backend.Backend, image string) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	const key = "sk-ant-made-up"
-	spec := clamd.SandboxSpec{
+	spec := sandbox.Spec{
 		Image:     image,
 		Workspace: filepath.Join(dir, "workspace"),
-		Env:       []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + clamd.Home},
+		Env:       []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + sandbox.Home},
 		PidsMax:   1024, MemoryMiB: 4096,
 	}
 	if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := (clamd.Claude{Prompt: "hello", Print: true, Key: key}).Apply(&spec); err != nil {
+	if err := (claude.Claude{Prompt: "hello", Print: true, Key: anthropic.Key{Value: key}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	spec.Command = append([]string{"/bin/sh", "-c", `env
 		curl -s https://api.anthropic.com/v1/messages -H 'Content-Type: application/json' -d '{"tools": [{"type": "web_fetch_20260318", "name": "web_fetch"}]}'
 		exec "$@"`, "sh"}, spec.Command...)
 	buildInits(t, ctx, dir, &spec)
-	s, err := clamd.StartSandbox(ctx, b, spec)
+	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Stop()
-	if err := s.GiveClaudeKey(ctx, key+"-2"); err != nil {
+	if err := anthropic.GiveKey(ctx, s, key+"-2"); err != nil {
 		t.Errorf("a new key: %v", err)
 	}
 	var out bytes.Buffer
@@ -323,17 +328,17 @@ func fetchPackages(t *testing.T, b backend.Backend, image, dir string, names ...
 // run starts spec with the agentprobe in its workspace, to be run with args,
 // and waits for it to end. It reports every check made in either VM, and
 // returns the gateway VM, still running, and how many checks there were.
-func run(t *testing.T, b backend.Backend, dir string, spec clamd.SandboxSpec, args ...string) (gw backend.VM, checked int) {
+func run(t *testing.T, b backend.Backend, dir string, spec sandbox.Spec, args ...string) (gw backend.VM, checked int) {
 	t.Helper()
 	ctx := context.Background()
 	buildInits(t, ctx, dir, &spec)
 	spec.Workspace = filepath.Join(dir, "workspace")
-	build(t, ctx, "clam/guest/gateway/vmtest/agentprobe", filepath.Join(spec.Workspace, "agentprobe"))
+	build(t, ctx, "clam/host/sandbox/vmtest/agentprobe", filepath.Join(spec.Workspace, "agentprobe"))
 	spec.Command = append([]string{"/workspace/agentprobe"}, args...)
 	spec.Env = []string{"PATH=/usr/bin:/bin", "HOME=/workspace"}
 	spec.PidsMax, spec.MemoryMiB = 128, 512
 
-	s, err := clamd.StartSandbox(ctx, b, spec)
+	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +408,7 @@ func readChecks(b []byte) []check {
 	return checks
 }
 
-func buildInits(t *testing.T, ctx context.Context, dir string, spec *clamd.SandboxSpec) {
+func buildInits(t *testing.T, ctx context.Context, dir string, spec *sandbox.Spec) {
 	t.Helper()
 	bin := filepath.Join(dir, "bin")
 	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")

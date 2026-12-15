@@ -1,4 +1,4 @@
-package clamd
+package github
 
 import (
 	"errors"

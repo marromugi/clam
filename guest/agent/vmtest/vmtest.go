@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"clam/host/backend"
-	"clam/host/clamd"
+	"clam/host/sandbox"
 	"clam/internal/linuxbuild"
 	"clam/policy"
 )
@@ -40,7 +40,7 @@ const (
 // folders, in a folder it makes, and in / itself.
 var private = []string{"/usr/local/bin/agent-tool", "/etc/agent-file", "/opt/agent/tool", "/agent-file"}
 
-var sandbox = policy.Sandbox{Agent: policy.Process{
+var agent = policy.Agent{Process: policy.Process{
 	Command:   []string{"/clam/agentprobe", strconv.Itoa(uid), strconv.Itoa(gid), strconv.Itoa(pidsMax), workspace, strings.Join(private, ",")},
 	Dir:       workspace,
 	Env:       []string{"PATH=/usr/bin:/bin"},
@@ -114,8 +114,8 @@ func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 	if err := linuxbuild.Build(ctx, "clam/guest/agent/vmtest/agentprobe", filepath.Join(clam, "agentprobe")); err != nil {
 		t.Fatal(err)
 	}
-	spec, _ := json.Marshal(sandbox)
-	if err := os.WriteFile(filepath.Join(clam, "policy.json"), spec, 0o644); err != nil {
+	spec, _ := json.Marshal(agent)
+	if err := os.WriteFile(filepath.Join(clam, "agent.json"), spec, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ready := filepath.Join(dir, "ready")
@@ -128,7 +128,7 @@ func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 		Image: image,
 		// /clam-ready is copied once /clam is complete: a binary still being
 		// written cannot be run.
-		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; exec /clam/agent-init /clam/policy.json"},
+		Init:    []string{"/bin/sh", "-c", "until [ -d /clam-ready ]; do sleep 0.1; done; exec /clam/agent-init /clam/agent.json"},
 		Network: backend.NoNetwork,
 	})
 	if err != nil {
@@ -143,7 +143,7 @@ func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 	}
 	serveCtx, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
-	go clamd.ServeChannel(serveCtx, vm, 2, []string{"agent"}, func(s clamd.Stream) {
+	go sandbox.ServeChannel(serveCtx, vm, 2, []string{"agent"}, func(s sandbox.Stream) {
 		defer s.Conn.Close()
 		line, _ := bufio.NewReader(s.Conn).ReadString('\n')
 		fmt.Fprintf(s.Conn, "%s:%s", s.Sender, line)

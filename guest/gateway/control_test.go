@@ -9,8 +9,9 @@ import (
 	"testing"
 
 	"clam/host/backend"
-	"clam/host/clamd"
+	"clam/host/sandbox"
 	"clam/policy"
+	"clam/protocol"
 )
 
 // vm is a gateway VM whose channel is p's.
@@ -24,9 +25,9 @@ func (v vm) Dial(ctx context.Context) (net.Conn, error) {
 	return d.DialContext(ctx, "unix", v.p.socket)
 }
 
-func (p *pipeline) allow(t *testing.T, g policy.Grant) map[string]string {
+func (p *pipeline) allow(t *testing.T, g protocol.Grant) map[string]string {
 	t.Helper()
-	refused, err := clamd.Allow(t.Context(), vm{p: p}, g)
+	refused, err := sandbox.Allow(t.Context(), vm{p: p}, g)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func TestGrantURL(t *testing.T) {
 	p := start(t, nil)
 	const url = "https://docs.test/page?id=1"
 	p.want(t, "agent", map[string]int{"GET " + url: 403})
-	if refused := p.allow(t, policy.Grant{Sender: "agent", URLs: []string{"https://DOCS.test:443/page?id=1#part"}}); len(refused) != 0 {
+	if refused := p.allow(t, protocol.Grant{Sender: "agent", URLs: []string{"https://DOCS.test:443/page?id=1#part"}}); len(refused) != 0 {
 		t.Fatalf("refused %v", refused)
 	}
 	p.want(t, "agent", map[string]int{
@@ -82,7 +83,7 @@ func TestGrantURL(t *testing.T) {
 // Whoever planted a link must learn nothing from the sender's headers.
 func TestGrantURLDropsHeaders(t *testing.T) {
 	p := start(t, nil)
-	p.allow(t, policy.Grant{Sender: "agent", URLs: []string{"https://docs.test/page"}})
+	p.allow(t, protocol.Grant{Sender: "agent", URLs: []string{"https://docs.test/page"}})
 	req, _ := http.NewRequest("GET", "https://docs.test/page", nil)
 	for _, h := range []string{"User-Agent", "Accept", "Accept-Language", "If-None-Match", "Range", "Cache-Control", "Cookie", "X-Data"} {
 		req.Header.Set(h, "secret")
@@ -104,7 +105,7 @@ func TestGrantURLDropsHeaders(t *testing.T) {
 
 func TestGrantURLWithBody(t *testing.T) {
 	p := start(t, nil)
-	p.allow(t, policy.Grant{Sender: "agent", URLs: []string{"https://docs.test/page"}, Hosts: []string{"evil.test"}})
+	p.allow(t, protocol.Grant{Sender: "agent", URLs: []string{"https://docs.test/page"}, Hosts: []string{"evil.test"}})
 	for _, u := range []string{"https://docs.test/page", "https://evil.test/"} {
 		if code, _ := get(t, p.client("agent"), "GET", u, "secret"); code != 403 {
 			t.Errorf("GET %s with a body: %d, want 403", u, code)
@@ -114,7 +115,7 @@ func TestGrantURLWithBody(t *testing.T) {
 
 func TestGrantHost(t *testing.T) {
 	p := start(t, nil)
-	p.allow(t, policy.Grant{Sender: "agent", Hosts: []string{"docs.test", "internal.test"}})
+	p.allow(t, protocol.Grant{Sender: "agent", Hosts: []string{"docs.test", "internal.test"}})
 	p.want(t, "agent", map[string]int{
 		"GET https://docs.test/any?q=data": 200,
 		"POST https://docs.test/any":       403,
@@ -127,7 +128,7 @@ func TestGrantHost(t *testing.T) {
 func TestGrantRefuses(t *testing.T) {
 	p := start(t, nil)
 	bad := []string{"ftp://docs.test/a", "https://user@docs.test/a", "https://docs.test:8443/a", "https://docs.test/a/../b", "docs.test/a", "https:///a"}
-	refused := p.allow(t, policy.Grant{Sender: "agent", URLs: append(bad, "https://docs.test/good"), Hosts: []string{"docs.test:22", "a/b"}})
+	refused := p.allow(t, protocol.Grant{Sender: "agent", URLs: append(bad, "https://docs.test/good"), Hosts: []string{"docs.test:22", "a/b"}})
 	for _, u := range append(bad, "docs.test:22", "a/b") {
 		if refused[u] == "" {
 			t.Errorf("%s: accepted", u)
@@ -200,7 +201,7 @@ func TestGrantURLRedirect(t *testing.T) {
 			if c.location == "" {
 				link = c.from + "/plain"
 			}
-			p.allow(t, policy.Grant{Sender: "agent", URLs: []string{link}})
+			p.allow(t, protocol.Grant{Sender: "agent", URLs: []string{link}})
 			p.want(t, "agent", map[string]int{"GET " + c.to: 403})
 			get(t, p.client("agent"), "GET", link, "")
 			p.want(t, "agent", map[string]int{"GET " + c.to: c.code})

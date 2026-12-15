@@ -1,4 +1,4 @@
-package main
+package claude
 
 import (
 	"bytes"
@@ -12,9 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"clam/host/clamd"
-	"clam/policy"
 )
 
 func TestClaudeHelper(t *testing.T) {
@@ -55,19 +52,19 @@ func TestClaudeHelper(t *testing.T) {
 		{name: "broken time", files: []string{badTTL}, bad: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h, err := claudeHelper(c.flag, c.files, func(n string) string { return c.env[n] })
+			h, err := KeyHelper(c.flag, c.files, func(n string) string { return c.env[n] })
 			if (err != nil) != c.bad {
 				t.Fatal(err)
 			}
 			if h == nil {
-				h = &helper{}
+				h = &Helper{}
 			}
 			if h.command != c.command || h.ttl != c.ttl {
 				t.Errorf("%q, %v, want %q, %v", h.command, h.ttl, c.command, c.ttl)
 			}
 		})
 	}
-	files := settingsFiles(func(n string) string { return map[string]string{"HOME": "/h"}[n] })
+	files := SettingsFiles(func(n string) string { return map[string]string{"HOME": "/h"}[n] })
 	if len(files) != 2 || files[0] != managedSettings || files[1] != "/h/.claude/settings.json" {
 		t.Errorf("settings files %q", files)
 	}
@@ -86,7 +83,7 @@ func TestHelperRun(t *testing.T) {
 		{command: `[ $(ps -o pgid= -p $$) = $$ ] && echo own`, key: "own"},
 		{command: "echo tty-s3cret > /dev/tty && echo k", err: "tty"},
 	} {
-		key, err := (&helper{command: c.command}).next(t.Context())
+		key, err := (&Helper{command: c.command}).next(t.Context())
 		if key != c.key || (err != nil) != (c.err != "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %q, %v", c.command, key, err)
 		}
@@ -98,7 +95,7 @@ func TestHelperRun(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	pid := filepath.Join(t.TempDir(), "pid")
-	if _, err := (&helper{command: "sleep 30 & echo $! > " + pid + "; wait; echo k"}).next(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+	if _, err := (&Helper{command: "sleep 30 & echo $! > " + pid + "; wait; echo k"}).next(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
 		t.Errorf("a command that hangs: %v after %v", err, time.Since(start))
 	}
 	b, err := os.ReadFile(pid)
@@ -121,7 +118,7 @@ func TestHelperRefresh(t *testing.T) {
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
 	// Fails on its second and third runs.
-	h := &helper{ttl: 20 * time.Millisecond, command: `cd "` + t.TempDir() + `" && echo >> n; n=$(wc -l < n | tr -d ' ')
+	h := &Helper{ttl: 20 * time.Millisecond, command: `cd "` + t.TempDir() + `" && echo >> n; n=$(wc -l < n | tr -d ' ')
 		case $n in 2|3) echo gone >&2; exit 1;; esac; echo key-$n`}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -129,7 +126,7 @@ func TestHelperRefresh(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.refresh(ctx, func(_ context.Context, key string) error {
+		h.Refresh(ctx, func(_ context.Context, key string) error {
 			if got = append(got, key); len(got) == 3 {
 				cancel()
 			}
@@ -142,18 +139,5 @@ func TestHelperRefresh(t *testing.T) {
 	}
 	if n := strings.Count(logged.String(), "gone"); n != 1 {
 		t.Errorf("told of the failure %d times: %s", n, logged.String())
-	}
-}
-
-func TestClaudeSpecFromHelper(t *testing.T) {
-	for fromHelper, want := range map[bool]policy.Kind{false: policy.Header, true: policy.HeaderAndBearer} {
-		// No place left to take a key from.
-		spec, err := claudeSpec("", nil, clamd.Claude{Key: "printed", FromHelper: fromHelper}, keysFrom(nil, nil, noAsk))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if spec.Secrets[0].Value != "printed" || spec.Credentials[0].Kind != want {
-			t.Errorf("%v: %q as %s, want %s", fromHelper, spec.Secrets[0].Value, spec.Credentials[0].Kind, want)
-		}
 	}
 }

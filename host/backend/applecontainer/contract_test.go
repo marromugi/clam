@@ -12,9 +12,9 @@ import (
 	"testing"
 
 	agentvm "clam/guest/agent/vmtest"
-	gatewayvm "clam/guest/gateway/vmtest"
 	"clam/host/backend"
 	"clam/host/backend/contract"
+	sandboxvm "clam/host/sandbox/vmtest"
 )
 
 func image() string {
@@ -29,19 +29,19 @@ func TestContract(t *testing.T) {
 }
 
 func TestGatewayVM(t *testing.T) {
-	gatewayvm.Test(t, New(), image())
+	sandboxvm.Test(t, New(), image())
 }
 
 func TestTools(t *testing.T) {
-	gatewayvm.TestTools(t, New(), image())
+	sandboxvm.TestTools(t, New(), image())
 }
 
 func TestRepo(t *testing.T) {
-	gatewayvm.TestRepo(t, New(), image())
+	sandboxvm.TestRepo(t, New(), image())
 }
 
 func TestTerminal(t *testing.T) {
-	gatewayvm.TestTerminal(t, New(), image())
+	sandboxvm.TestTerminal(t, New(), image())
 }
 
 func TestClaude(t *testing.T) {
@@ -49,7 +49,7 @@ func TestClaude(t *testing.T) {
 	if _, err := run(context.Background(), "image", "inspect", image); err != nil {
 		t.Skip("no " + image + ": make it with tools/claude-image")
 	}
-	gatewayvm.TestClaude(t, New(), image)
+	sandboxvm.TestClaude(t, New(), image)
 }
 
 func TestAgentVM(t *testing.T) {

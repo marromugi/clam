@@ -1,4 +1,8 @@
-package clamd
+// Package sandbox starts a sandbox on the host: an agent VM, and a gateway VM
+// that is its only way out, joined through the agent VM's channel. It knows
+// nothing of the services the agent reaches or of the program it runs: the
+// caller gives those as a Spec's command, rules and credentials.
+package sandbox
 
 import (
 	"bufio"
@@ -30,13 +34,14 @@ const (
 	AgentSender = "agent"
 	// guestLogs is where both inits log, and mark ready or done.
 	guestLogs = "/var/log/clam"
-	workspace = "/workspace"
+	// Workspace is the agent's folder in its VM, where its command starts.
+	Workspace = "/workspace"
 	// Home is a folder for the agent's HOME, made in every agent VM.
 	Home = "/home/agent"
 )
 
-// SandboxSpec is a sandbox to start: an agent VM and its gateway VM.
-type SandboxSpec struct {
+// Spec is a sandbox to start: an agent VM and its gateway VM.
+type Spec struct {
 	// Image is both VMs' root. It must have /bin/sh and the system's CA
 	// certificates.
 	Image string
@@ -48,10 +53,8 @@ type SandboxSpec struct {
 	Env     []string
 	// PidsMax and MemoryMiB limit the agent.
 	PidsMax, MemoryMiB int
-	// Workspace is the host folder the agent gets a copy of, and Repo the
-	// repository it gets a clone of: one of them is set.
+	// Workspace, when set, is the host folder the agent gets a copy of.
 	Workspace string
-	Repo      *Repo
 	// Setup, when set, is a shell command run as root in the agent VM before
 	// the agent starts. The VM has no network. SetupFiles is a host folder it
 	// finds at /clam-setup.
@@ -63,9 +66,9 @@ type SandboxSpec struct {
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
-	Secrets     []policy.Secret
+	Secrets     []protocol.Secret
 	// Grant is in effect before the agent starts. Its sender is the agent.
-	Grant policy.Grant
+	Grant protocol.Grant
 }
 
 // Sandbox is a running sandbox.
@@ -75,22 +78,11 @@ type Sandbox struct {
 	stopStreams    context.CancelFunc
 }
 
-// StartSandbox starts both VMs and the agent. When it fails, or ctx ends
+// Start starts both VMs and the agent. When it fails, or ctx ends
 // before it returns, it leaves nothing running.
-func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *Sandbox, err error) {
-	if (spec.Workspace == "") == (spec.Repo == nil) {
-		return nil, errors.New("want a workspace or a repository, not both")
-	}
+func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err error) {
 	if len(spec.Command) == 0 {
 		return nil, errors.New("no command")
-	}
-	if spec.Repo != nil {
-		if err := spec.Repo.Validate(); err != nil {
-			return nil, err
-		}
-		spec.Command = spec.Repo.command(spec.Command)
-		// First, so that no rule of the caller's lets a push past its branches.
-		spec.Rules = append(spec.Repo.Rules(), spec.Rules...)
 	}
 	s := &Sandbox{}
 	defer func() {
@@ -117,10 +109,10 @@ func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *
 		Rules:       spec.Rules,
 		Credentials: spec.Credentials,
 	}
-	agent := policy.Sandbox{
-		Agent: policy.Process{
-			Command: spec.Command, Dir: workspace, Env: spec.Env, UID: 1000, GID: 1000,
-			Workspace: workspace, PidsMax: spec.PidsMax, MemoryMiB: spec.MemoryMiB,
+	agent := policy.Agent{
+		Process: policy.Process{
+			Command: spec.Command, Dir: Workspace, Env: spec.Env, UID: 1000, GID: 1000,
+			Workspace: Workspace, PidsMax: spec.PidsMax, MemoryMiB: spec.MemoryMiB,
 		},
 		Relay: policy.Identity{UID: 900, GID: 900},
 		CA:    string(certPEM),
@@ -156,14 +148,14 @@ func StartSandbox(ctx context.Context, b backend.Backend, spec SandboxSpec) (_ *
 		}
 	}
 
-	cmd := "mkdir -p " + Home + " && exec /clam/agent-init /clam/policy.json"
+	cmd := "mkdir -p " + Home + " && exec /clam/agent-init /clam/agent.json"
 	if spec.Setup != "" {
 		cmd = "{ " + spec.Setup + "; } && " + cmd
 	}
 	// Besides the agent's own limit, the VM needs room for its init and relay.
 	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: spec.MemoryMiB + 512},
-		cmd, files{"agent-init": binary(spec.AgentInit), "policy.json": data(agent)},
-		map[string]string{workspace: spec.Workspace, "/clam-setup": spec.SetupFiles})
+		cmd, files{"agent-init": binary(spec.AgentInit), "agent.json": data(agent)},
+		map[string]string{Workspace: spec.Workspace, "/clam-setup": spec.SetupFiles})
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +352,7 @@ func (s *Sandbox) Wait(ctx context.Context, out io.Writer) (code int, err error)
 			return false, fmt.Errorf("the agent did not start: %s", failed)
 		}
 		if failed != "" {
-			log.Printf("clamd: agent VM: %s", failed)
+			log.Printf("clam: agent VM: %s", failed)
 		}
 		return true, nil
 	})
@@ -373,7 +365,7 @@ func (s *Sandbox) CopyWorkspace(ctx context.Context, dst string) error {
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s: already there (%v)", dst, err)
 	}
-	return s.Agent.CopyOut(ctx, workspace, dst)
+	return s.Agent.CopyOut(ctx, Workspace, dst)
 }
 
 // Stop ends both VMs. What the agent wrote is gone with them.

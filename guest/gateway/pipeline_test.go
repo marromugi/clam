@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"clam/guest/gateway"
-	"clam/host/clamd"
+	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
 )
@@ -139,7 +139,7 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 	go judge.Serve(listen("judge.sock"))
 	go judge.ServeControl(listen("control.sock"))
 
-	certPEM, keyPEM, err := clamd.NewCA()
+	certPEM, keyPEM, err := sandbox.NewCA()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 	return &pipeline{seen: s, caPEM: certPEM, caPool: caPool, socket: filepath.Join(dir, "channel.sock")}
 }
 
-// dial opens a stream to the gateway as sender, as clamd does.
+// dial opens a stream to the gateway as sender, as the host does.
 func (p *pipeline) dial(ctx context.Context, sender string) (net.Conn, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "unix", p.socket)

@@ -1,5 +1,6 @@
-// Package policy is the sandbox spec the host writes and agent-init applies
-// inside the agent VM. Host and guest share it; it depends on neither.
+// Package policy is what the host has each VM of a sandbox enforce: Agent for
+// agent-init in the agent VM, Gateway for gateway-init in the gateway VM. Host
+// and guest share it; it depends on neither.
 package policy
 
 import (
@@ -14,9 +15,9 @@ import (
 	"slices"
 )
 
-// Sandbox is what agent-init sets up.
-type Sandbox struct {
-	Agent Process `json:"agent"`
+// Agent is what agent-init sets up.
+type Agent struct {
+	Process Process `json:"process"`
 	// Relay is who the relay runs as. It must differ from every sender.
 	Relay Identity `json:"relay"`
 	// CA is the sandbox's CA certificate in PEM, without its key. Every program
@@ -62,8 +63,8 @@ var systemFolders = []string{
 }
 
 // Validate reports the first field that would leave the process unconfined.
-func (s Sandbox) Validate() error {
-	p := s.Agent
+func (s Agent) Validate() error {
+	p := s.Process
 	switch {
 	case len(p.Command) == 0:
 		return errors.New("agent: no command")
@@ -108,17 +109,17 @@ func checkCA(b []byte) error {
 }
 
 // Read reads and validates a sandbox spec.
-func Read(path string) (Sandbox, error) {
+func ReadAgent(path string) (Agent, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return Sandbox{}, err
+		return Agent{}, err
 	}
-	var s Sandbox
+	var s Agent
 	if err := json.Unmarshal(b, &s); err != nil {
-		return Sandbox{}, fmt.Errorf("%s: %w", path, err)
+		return Agent{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := s.Validate(); err != nil {
-		return Sandbox{}, fmt.Errorf("%s: %w", path, err)
+		return Agent{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return s, nil
 }

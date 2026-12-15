@@ -1,4 +1,4 @@
-package clamd
+package sandbox
 
 import (
 	"context"
@@ -12,14 +12,14 @@ import (
 
 // ToGateway returns a handler for ServeChannel that carries each stream to
 // the sandbox's gateway VM, opened with a header naming the stream's sender:
-// the gateway decides by that name, which clamd took from the agent VM's
+// the gateway decides by that name, which the host took from the agent VM's
 // relay, never from the stream.
 func ToGateway(ctx context.Context, gw backend.VM) func(Stream) {
 	return func(s Stream) {
 		defer s.Conn.Close()
 		g, err := openStream(ctx, gw, protocol.Header{Sender: s.Sender})
 		if err != nil {
-			log.Printf("clamd: gateway: %v", err)
+			log.Printf("clam: gateway: %v", err)
 			return
 		}
 		protocol.Pipe(g, s.Conn)

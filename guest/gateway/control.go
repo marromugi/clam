@@ -9,7 +9,6 @@ import (
 	"net"
 	"time"
 
-	"clam/policy"
 	"clam/protocol"
 )
 
@@ -53,20 +52,20 @@ func (j *Judge) takeControl(conn net.Conn) error {
 	return json.NewEncoder(conn).Encode(j.control(line))
 }
 
-func (j *Judge) control(line []byte) policy.ControlReply {
-	var c policy.Control
+func (j *Judge) control(line []byte) protocol.ControlReply {
+	var c protocol.Control
 	if err := json.Unmarshal(line, &c); err != nil {
 		// The error could quote a secret.
-		return policy.ControlReply{Error: "not a control"}
+		return protocol.ControlReply{Error: "not a control"}
 	}
 	switch {
 	case c.Grant != nil && c.Secret == nil:
 		return j.granted.take(*c.Grant)
 	case c.Secret != nil && c.Grant == nil:
 		if err := j.takeSecret(*c.Secret); err != nil {
-			return policy.ControlReply{Error: err.Error()}
+			return protocol.ControlReply{Error: err.Error()}
 		}
-		return policy.ControlReply{}
+		return protocol.ControlReply{}
 	}
-	return policy.ControlReply{Error: "want one of grant and secret"}
+	return protocol.ControlReply{Error: "want one of grant and secret"}
 }

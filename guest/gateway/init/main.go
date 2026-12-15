@@ -10,7 +10,7 @@
 //     requests, the channel alone grants and secrets;
 //   - the front, which reads the senders' streams and holds the CA key, which
 //     gateway-init removes from disk once open;
-//   - the channel, which takes the streams clamd opens on
+//   - the channel, which takes the streams the host opens on
 //     protocol.ChannelPath and hands each to the front or the judge.
 //
 // No process in the VM may make a user namespace.

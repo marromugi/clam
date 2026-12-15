@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-func valid() Sandbox {
-	return Sandbox{Agent: Process{
+func valid() Agent {
+	return Agent{Process: Process{
 		Command: []string{"/bin/agent"}, UID: 1000, GID: 1000,
 		Workspace: "/workspace", PidsMax: 64, MemoryMiB: 256,
 	}, Relay: Identity{UID: 900, GID: 900}}
@@ -44,27 +44,27 @@ func TestValidate(t *testing.T) {
 	}
 	cases := []struct {
 		name    string
-		breakIt func(*Sandbox)
+		breakIt func(*Agent)
 		want    string
 	}{
-		{"no command", func(s *Sandbox) { s.Agent.Command = nil }, "no command"},
-		{"root uid", func(s *Sandbox) { s.Agent.UID = 0 }, "must not be root"},
-		{"root gid", func(s *Sandbox) { s.Agent.GID = 0 }, "must not be root"},
-		{"no pids limit", func(s *Sandbox) { s.Agent.PidsMax = 0 }, "both must be set"},
-		{"no memory limit", func(s *Sandbox) { s.Agent.MemoryMiB = 0 }, "both must be set"},
-		{"no workspace", func(s *Sandbox) { s.Agent.Workspace = "" }, "workspace"},
-		{"workspace is /", func(s *Sandbox) { s.Agent.Workspace = "/" }, "workspace"},
-		{"relative workspace", func(s *Sandbox) { s.Agent.Workspace = "workspace" }, "workspace"},
-		{"nested workspace", func(s *Sandbox) { s.Agent.Workspace = "/usr/local" }, "workspace"},
-		{"system workspace", func(s *Sandbox) { s.Agent.Workspace = "/etc" }, "workspace"},
-		{"root relay", func(s *Sandbox) { s.Relay.UID = 0 }, "must not be root"},
-		{"relay as agent", func(s *Sandbox) { s.Relay.UID = s.Agent.UID }, "is the agent's"},
-		{"CA with its key", func(s *Sandbox) { s.CA = ca + key }, "nothing else"},
-		{"key before the CA", func(s *Sandbox) { s.CA = key + ca }, "nothing else"},
-		{"text before the CA", func(s *Sandbox) { s.CA = "x\n" + ca }, "nothing else"},
-		{"CA not PEM", func(s *Sandbox) { s.CA = "x" }, "nothing else"},
-		{"certificate of no CA", func(s *Sandbox) { s.CA = leaf }, "not a CA"},
-		{"unclean workspace", func(s *Sandbox) { s.Agent.Workspace = "/../etc" }, "workspace"},
+		{"no command", func(s *Agent) { s.Process.Command = nil }, "no command"},
+		{"root uid", func(s *Agent) { s.Process.UID = 0 }, "must not be root"},
+		{"root gid", func(s *Agent) { s.Process.GID = 0 }, "must not be root"},
+		{"no pids limit", func(s *Agent) { s.Process.PidsMax = 0 }, "both must be set"},
+		{"no memory limit", func(s *Agent) { s.Process.MemoryMiB = 0 }, "both must be set"},
+		{"no workspace", func(s *Agent) { s.Process.Workspace = "" }, "workspace"},
+		{"workspace is /", func(s *Agent) { s.Process.Workspace = "/" }, "workspace"},
+		{"relative workspace", func(s *Agent) { s.Process.Workspace = "workspace" }, "workspace"},
+		{"nested workspace", func(s *Agent) { s.Process.Workspace = "/usr/local" }, "workspace"},
+		{"system workspace", func(s *Agent) { s.Process.Workspace = "/etc" }, "workspace"},
+		{"root relay", func(s *Agent) { s.Relay.UID = 0 }, "must not be root"},
+		{"relay as agent", func(s *Agent) { s.Relay.UID = s.Process.UID }, "is the agent's"},
+		{"CA with its key", func(s *Agent) { s.CA = ca + key }, "nothing else"},
+		{"key before the CA", func(s *Agent) { s.CA = key + ca }, "nothing else"},
+		{"text before the CA", func(s *Agent) { s.CA = "x\n" + ca }, "nothing else"},
+		{"CA not PEM", func(s *Agent) { s.CA = "x" }, "nothing else"},
+		{"certificate of no CA", func(s *Agent) { s.CA = leaf }, "not a CA"},
+		{"unclean workspace", func(s *Agent) { s.Process.Workspace = "/../etc" }, "workspace"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

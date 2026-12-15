@@ -1,4 +1,4 @@
-package policy
+package protocol
 
 import "errors"
 
@@ -29,10 +29,10 @@ type Grant struct {
 	Hosts []string `json:"hosts,omitempty"`
 }
 
-// Secret is the value of a Credential. A later one replaces it. It is never
+// Secret is the value of a policy.Credential. A later one replaces it. It is never
 // written to a file, in the host or in a VM.
 type Secret struct {
-	// Credential is the Credential's name.
+	// Credential is the policy.Credential's name.
 	Credential string `json:"credential"`
 	Value      string `json:"value"`
 }
