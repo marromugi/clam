@@ -12,6 +12,8 @@ bin/clam run -repo owner/name -push -- ./agent.sh
 bin/clam run -dir ./project -- ./agent.sh
 ```
 
+`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints one command's options; so do `claude`, `antigravity` and `key`.
+
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
 | | `-repo owner/name` | `-dir folder` |

@@ -6,8 +6,13 @@
 //	clam run -dir folder [-config clam.json] [-out folder] -- command...
 //	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
 //	clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
+//	clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
+//	clam antigravity -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
 //	clam key set|delete anthropic
+//	clam key set|delete gemini
 //	clam key set|delete github owner/name
+//
+// clam <command> -h prints a command's options.
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
 // a copy of the folder. With -push its work ends up on a new branch under
@@ -66,30 +71,71 @@ const (
 // branchPrefix starts the name of the branch -push makes.
 const branchPrefix = "clam/"
 
-const usage = `usage:
-  clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
-  clam run -dir folder [-config clam.json] [-out folder] -- command...
-  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
-  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
-  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
-  clam antigravity -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
-  clam key set|delete anthropic
+// commands are clam's commands, in the order the help lists them.
+var commands = []struct{ name, about, usage string }{
+	{"run", "Run a command in a sandbox.", `  clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
+  clam run -dir folder [-config clam.json] [-out folder] -- command...`},
+	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
+  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]`},
+	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
+  clam antigravity -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]`},
+	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete gemini
-  clam key set|delete github owner/name`
+  clam key set|delete github owner/name`},
+}
+
+// usage is clam's help: every command, and how to get one's options.
+func usage() string {
+	var b strings.Builder
+	b.WriteString("usage:\n")
+	for _, c := range commands {
+		b.WriteString(c.usage + "\n")
+	}
+	b.WriteString("\nRun `clam <command> -h` for a command's options.\n")
+	return b.String()
+}
+
+// commandHelp is one command's help; options are its flags', if it has any.
+func commandHelp(name, options string) helpText {
+	for _, c := range commands {
+		if c.name == name {
+			text := c.about + "\n\nusage:\n" + c.usage + "\n"
+			if options != "" {
+				text += "\noptions:\n" + options
+			}
+			return helpText(text)
+		}
+	}
+	panic("no command " + name)
+}
+
+// helpText is returned in place of options when the arguments ask for help.
+type helpText string
+
+func (h helpText) Error() string { return string(h) }
+
+func isHelp(arg string) bool { return arg == "-h" || arg == "-help" || arg == "--help" }
 
 func main() {
-	if len(os.Args) >= 2 && os.Args[1] == "key" {
-		if err := runKey(os.Args[2:]); err != nil {
+	args := os.Args[1:]
+	if len(args) >= 2 && args[0] == "help" {
+		args = []string{args[1], "-h"}
+	}
+	switch {
+	case len(args) == 1 && (args[0] == "help" || isHelp(args[0])):
+		fmt.Print(usage())
+		return
+	case len(args) >= 1 && args[0] == "key":
+		if err := runKey(args[1:]); err != nil {
 			say.Fail(err.Error())
 			os.Exit(failed)
 		}
 		return
-	}
-	if len(os.Args) < 2 || os.Args[1] != "run" && os.Args[1] != "claude" && os.Args[1] != "antigravity" {
-		fmt.Fprintln(os.Stderr, usage)
+	case len(args) == 0 || args[0] != "run" && args[0] != "claude" && args[0] != "antigravity":
+		fmt.Fprint(os.Stderr, usage())
 		os.Exit(2)
 	}
-	code, err := run(os.Args[1], os.Args[2:])
+	code, err := run(args[0], args[1:])
 	say.Drop()
 	if err != nil {
 		say.Fail(err.Error())
@@ -120,7 +166,9 @@ func parse(verb string, args []string) (options, error) {
 	var printing *bool // an agent's; nil for `clam run`
 	var prompt *string // likewise
 	flags := flag.NewFlagSet("clam "+verb, flag.ContinueOnError)
-	flags.Usage = func() { fmt.Fprintln(os.Stderr, usage); flags.PrintDefaults() }
+	// Help and errors are returned, for run to print.
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
 	switch verb {
 	case "claude":
 		o.claude, printing, prompt = &cl, &cl.Print, &cl.Prompt
@@ -141,8 +189,13 @@ func parse(verb string, args []string) (options, error) {
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
 	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")
 	flags.StringVar(&o.out, "out", "", "new folder for what the command left (default clam-out-<time>)")
-	if err := flags.Parse(args); err != nil {
-		return o, err
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		var options strings.Builder
+		flags.SetOutput(&options)
+		flags.PrintDefaults()
+		return o, commandHelp(verb, options.String())
+	} else if err != nil {
+		return o, fmt.Errorf("%w; see `clam %s -h`", err, verb)
 	}
 	o.command = flags.Args()
 	now := time.Now().Format("20060102-150405")
@@ -200,7 +253,8 @@ func parse(verb string, args []string) (options, error) {
 
 func run(verb string, args []string) (code int, err error) {
 	o, err := parse(verb, args)
-	if errors.Is(err, flag.ErrHelp) {
+	if help := helpText(""); errors.As(err, &help) {
+		fmt.Print(help)
 		return 0, nil
 	}
 	if err != nil {

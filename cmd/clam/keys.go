@@ -63,6 +63,8 @@ func typeKey(k credential.Key, before string) (string, error) {
 // parseKey reads the arguments of `clam key`.
 func parseKey(args []string) (verb string, k credential.Key, err error) {
 	switch {
+	case len(args) == 1 && isHelp(args[0]):
+		return "", credential.Key{}, commandHelp("key", "")
 	case len(args) < 2 || args[0] != "set" && args[0] != "delete":
 	case args[1] == "anthropic" && len(args) == 2:
 		return args[0], anthropic.APIKey, nil
@@ -76,6 +78,10 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 
 func runKey(args []string) error {
 	verb, k, err := parseKey(args)
+	if help := helpText(""); errors.As(err, &help) {
+		fmt.Print(help)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
