@@ -3,6 +3,8 @@ package workspace
 import (
 	"bytes"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // pattern is one line of a gitignore file, read as git's dir.c reads it.
@@ -72,10 +74,23 @@ func trimTrailingSpaces(s string) string {
 	return s
 }
 
-// ignored reports whether rel, relative to the root, is left out by ps: the
-// last pattern that matches it decides. ps hold only patterns whose base
-// holds rel, later ones overriding earlier ones.
-func ignored(ps []pattern, rel string, dir, fold bool) bool {
+// ignored reports whether ps leave out rel, relative to the root, as git
+// would with any of its settings: case folded or not, names composed (NFC)
+// or as written. ps hold only patterns whose base holds rel.
+func ignored(ps []pattern, rel string, dir bool) bool {
+	composed := norm.NFC.String(rel)
+	for _, fold := range []bool{false, true} {
+		if ignoredAs(ps, rel, dir, fold, false) || (composed != rel && ignoredAs(ps, composed, dir, fold, true)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ignoredAs reports whether ps leave out rel as git does with one setting:
+// the last pattern that matches it decides, later ones overriding earlier
+// ones. With compose, rel is composed and so is each pattern's base.
+func ignoredAs(ps []pattern, rel string, dir, fold, compose bool) bool {
 	name := rel[strings.LastIndexByte(rel, '/')+1:]
 	for i := len(ps) - 1; i >= 0; i-- {
 		p := ps[i]
@@ -86,9 +101,12 @@ func ignored(ps []pattern, rel string, dir, fold bool) bool {
 		if p.basename {
 			m = wildmatch(p.glob, name, false, fold)
 		} else {
-			sub := rel
-			if p.base != "" {
-				sub = strings.TrimPrefix(rel, p.base+"/")
+			sub, base := rel, p.base
+			if compose {
+				base = norm.NFC.String(base)
+			}
+			if base != "" {
+				sub = strings.TrimPrefix(rel, base+"/")
 			}
 			m = wildmatch(p.glob, sub, true, fold)
 		}

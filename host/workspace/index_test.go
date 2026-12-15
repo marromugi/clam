@@ -56,43 +56,57 @@ func TestReadIndex(t *testing.T) {
 	}
 }
 
-// A short, cut or foreign index is an error, never a crash.
+// A short, cut, changed or foreign index is an error, never a crash.
 func TestReadIndexDamaged(t *testing.T) {
-	repo := t.TempDir()
-	cmd := exec.Command("sh", "-c", "git init -q && echo > a && mkdir -p b/c && echo > b/c/d && git add . && git update-index --index-version 4")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	good, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "index")
-	try := func(b []byte) error {
-		if err := os.WriteFile(path, b, 0o644); err != nil {
+	for _, version := range []string{"2", "3", "4"} {
+		repo := t.TempDir()
+		cmd := exec.Command("sh", "-c", "git init -q && echo > a && mkdir -p b/c && echo > b/c/d && echo > b/c/e && git add a b && echo > n && git add -N n && git update-index --index-version "+version)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		good, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		_, err := readIndex(path, 20)
-		return err
-	}
-	for n := range len(good) - 20 {
-		if n > 12 && n < len(good)-20 {
+		path := filepath.Join(t.TempDir(), "index")
+		try := func(b []byte) error {
+			if err := os.WriteFile(path, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := readIndex(path, 20)
+			return err
+		}
+		for n := range len(good) {
 			try(good[:n]) // must not panic
 		}
-	}
-	for _, v := range []byte{1, 5} {
-		b := append([]byte(nil), good...)
-		b[7] = v
-		if try(b) == nil {
-			t.Errorf("read version %d", v)
+		for i := 12; i < len(good)-20; i++ {
+			for _, v := range []byte{0, 0x80, 0xff} {
+				b := append([]byte(nil), good...)
+				b[i] = v
+				try(b) // must not panic
+			}
+		}
+		for _, v := range []byte{1, 5} {
+			b := append([]byte(nil), good...)
+			b[7] = v
+			if try(b) == nil {
+				t.Errorf("read version %d", v)
+			}
+		}
+		if try(good) != nil {
+			t.Errorf("version %s unread", version)
 		}
 	}
-	if try([]byte("DIRX\x00\x00\x00\x02\x00\x00\x00\x00")) == nil || try([]byte("DIRC")) == nil {
-		t.Error("read a file that is no index")
+	if err := os.WriteFile(filepath.Join(t.TempDir(), "x"), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if try(good) != nil {
-		t.Error("the whole index unread")
+	for _, b := range []string{"", "DIRC", "DIRX\x00\x00\x00\x02\x00\x00\x00\x00"} {
+		path := filepath.Join(t.TempDir(), "index")
+		os.WriteFile(path, []byte(b), 0o644)
+		if _, err := readIndex(path, 20); err == nil {
+			t.Errorf("read %q", b)
+		}
 	}
 }

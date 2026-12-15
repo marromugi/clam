@@ -152,11 +152,17 @@ func TestCopySubfolder(t *testing.T) {
 	write(t, filepath.Join(repo, ".gitignore"), ".env\nbuild/\n")
 	write(t, filepath.Join(repo, "build", "sub", ".env"), "TOKEN=secret\n")
 	write(t, filepath.Join(repo, "build", "sub", "out.txt"), "out\n")
+	// A linked .gitignore above src is not read either.
+	write(t, filepath.Join(repo, "rules"), "*.md\n")
+	if err := os.Symlink(filepath.Join(repo, "rules"), filepath.Join(repo, "build", ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(repo, "build", "sub", "notes.md"), "")
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := workspace.Copy(filepath.Join(repo, "build", "sub"), dst); err != nil {
 		t.Fatal(err)
 	}
-	if got := files(t, dst); !slices.Equal(got, []string{"out.txt"}) {
+	if got := files(t, dst); !slices.Equal(got, []string{"notes.md", "out.txt"}) {
 		t.Errorf("copied %q", got)
 	}
 }
@@ -283,19 +289,16 @@ func TestCopyMatchesGit(t *testing.T) {
 				git(t, repo, "add", "-f", "--", pick(all))
 			}
 			git(t, repo, "update-index", "--index-version", pick([]string{"2", "3", "4"}))
+			// Copy leaves out what git does with either core.ignorecase.
+			git(t, repo, "config", "core.ignorecase", "true")
+			folded := gitLists(t, repo)
+			git(t, repo, "config", "core.ignorecase", "false")
 			var want []string
-			for _, list := range []string{
-				git(t, repo, "ls-files", "-z"),
-				git(t, repo, "ls-files", "-o", "--exclude-standard", "-z"),
-			} {
-				for _, f := range strings.Split(list, "\x00") {
-					if f != "" {
-						want = append(want, f)
-					}
+			for _, f := range gitLists(t, repo) {
+				if slices.Contains(folded, f) {
+					want = append(want, f)
 				}
 			}
-			slices.Sort(want)
-			want = slices.Compact(want)
 			dst := filepath.Join(t.TempDir(), "copy")
 			if err := workspace.Copy(repo, dst); err != nil {
 				t.Fatal(err)

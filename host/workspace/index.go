@@ -8,31 +8,24 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // tracked is what a repository's index holds: each path, and each folder on
 // the way to one, relative to the repository's root.
 type tracked struct {
 	files, folders map[string]bool
-	// sparse are the folders a sparse index holds whole.
-	sparse map[string]bool
 }
 
-// has reports whether rel is tracked: a file, or a folder holding one or
-// itself a submodule's.
+// has reports whether rel is tracked, as written or composed (NFC): a file,
+// or a folder holding one or itself a submodule's. A folder a sparse index
+// holds whole tracks nothing below it here.
 func (t tracked) has(rel string, dir bool) bool {
-	if t.files[rel] || (dir && t.folders[rel]) {
-		return true
-	}
-	for d := rel; len(t.sparse) > 0; {
-		if t.sparse[d] {
+	for _, n := range []string{rel, norm.NFC.String(rel)} {
+		if t.files[n] || (dir && t.folders[n]) {
 			return true
 		}
-		i := strings.LastIndexByte(d, '/')
-		if i < 0 {
-			return false
-		}
-		d = d[:i]
 	}
 	return false
 }
@@ -42,7 +35,7 @@ func (t tracked) has(rel string, dir bool) bool {
 // index, whose entries are in another file, reads as empty too: what it
 // tracks and a pattern names is then left out.
 func readIndex(path string, hashSize int) (tracked, error) {
-	t := tracked{files: map[string]bool{}, folders: map[string]bool{}, sparse: map[string]bool{}}
+	t := tracked{files: map[string]bool{}, folders: map[string]bool{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return t, nil
@@ -111,10 +104,7 @@ func readIndex(path string, hashSize int) (tracked, error) {
 		off += 8 + size
 	}
 	for _, name := range names {
-		if dir, ok := strings.CutSuffix(name, "/"); ok {
-			t.sparse[dir] = true
-			name = dir
-		}
+		name = strings.TrimSuffix(name, "/")
 		t.files[name] = true
 		for d := name; ; {
 			i := strings.LastIndexByte(d, '/')

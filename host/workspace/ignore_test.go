@@ -28,6 +28,10 @@ func TestIgnored(t *testing.T) {
 		{"[a-c]", "c", false, false, true},
 		{"[a-c]", "a", false, false, true},
 		{"[a-c]", "d", false, false, false},
+		{"[b-c]", "b", false, false, true},
+		{"[b-c]", "a", false, false, false},
+		{"x[[:upper:]]", "xA", false, false, true},
+		{"x[[:upper:]]", "xZ", false, false, true},
 		{"[a-c-e]", "d", false, false, false},
 		{"[a-c-e]", "-", false, false, true},
 		{"[[:digit:]-z]", "m", false, false, false},
@@ -44,7 +48,7 @@ func TestIgnored(t *testing.T) {
 		{"x[[:upper:]]", "xB", false, false, true},
 		{"a/**/b/c", "a/x/b/y/b/c", false, false, true},
 	} {
-		got := ignored(parsePatterns([]byte(c.patterns), ""), c.path, c.dir, c.fold)
+		got := ignoredAs(parsePatterns([]byte(c.patterns), ""), c.path, c.dir, c.fold, false)
 		if got != c.want {
 			t.Errorf("%q, %q (dir %v, fold %v): ignored %v, want %v", c.patterns, c.path, c.dir, c.fold, got, c.want)
 		}

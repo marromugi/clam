@@ -6,42 +6,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 // repo is what decides what goes in below a repository's root: the patterns
-// of its excludes files, what its index tracks, and how it matches names.
+// of its excludes files, and what its index tracks.
 type repo struct {
-	patterns         []pattern
-	tracked          tracked
-	fold, precompose bool
-}
-
-// name is how a path is matched: composed, where git composes it.
-func (r repo) name(rel string) string {
-	if r.precompose {
-		return norm.NFC.String(rel)
-	}
-	return rel
-}
-
-func (r repo) isDotGit(name string) bool {
-	if r.fold {
-		return strings.EqualFold(name, ".git")
-	}
-	return name == ".git"
+	patterns []pattern
+	tracked  tracked
 }
 
 // openRepo reads the excludes files and the index of the repository at root,
 // or, when root holds no .git, only the user's excludes file. Later
 // patterns win: the excludes file, then info/exclude.
 func openRepo(root string) (repo, error) {
-	mac := runtime.GOOS == "darwin"
-	r := repo{fold: mac, precompose: mac}
+	var r repo
 	git, err := gitDir(root)
 	if err != nil {
 		return r, err
@@ -71,30 +50,13 @@ func openRepo(root string) (repo, error) {
 		return r, err
 	}
 	hashSize := 20
-	for _, e := range slices.Concat(readConfig(filepath.Join(common, "config")), readConfig(filepath.Join(git, "config.worktree"))) {
-		switch {
-		case e.subsection != "":
-		case e.section == "extensions" && e.key == "objectformat":
-			if strings.EqualFold(e.value, "sha256") {
-				hashSize = 32
-			}
-		case e.section == "core" && e.key == "ignorecase":
-			r.fold = isTrue(e.value)
-		case e.section == "core" && e.key == "precomposeunicode":
-			r.precompose = isTrue(e.value)
+	for _, e := range readConfig(filepath.Join(common, "config")) {
+		if e.section == "extensions" && e.subsection == "" && e.key == "objectformat" && e.value == "sha256" {
+			hashSize = 32
 		}
 	}
 	r.tracked, err = readIndex(filepath.Join(git, "index"), hashSize)
 	return r, err
-}
-
-// isTrue reads a git boolean.
-func isTrue(v string) bool {
-	switch strings.ToLower(v) {
-	case "true", "yes", "on", "1":
-		return true
-	}
-	return false
 }
 
 // repoRoot is the nearest folder from dir up that holds a .git, or dir.

@@ -62,7 +62,7 @@ func TestParseConfig(t *testing.T) {
 		t.Errorf("read %q", e)
 	}
 	// git refuses a header with no end; nothing under it is read.
-	if e := parseConfig([]byte("[c\n\tlost = 1\n")); len(e) != 0 {
+	if e := parseConfig([]byte("[a]\n[c\n\tlost = 1\n")); len(e) != 0 {
 		t.Errorf("read %q under a bad header", e)
 	}
 }

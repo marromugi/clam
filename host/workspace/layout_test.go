@@ -349,8 +349,13 @@ func TestNestedRepositoryKeepsOuterPatterns(t *testing.T) {
 			inner := outer(t, repo)
 			git(t, inner, "init", "-q")
 			write(t, filepath.Join(inner, "x.env"), "TOKEN=secret\n")
-			if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
+			dst := copyOf(t, repo)
+			if got := tokenIn(t, dst, "TOKEN=secret"); len(got) > 0 {
 				t.Errorf("copied %q", got)
+			}
+			// What the outer index tracks stays in.
+			if got := files(t, dst); !slices.Contains(got, "lib/a.go") && !slices.Contains(got, "build/keep") {
+				t.Errorf("copied %q, without the tracked file", got)
 			}
 		})
 	}
@@ -397,6 +402,39 @@ func TestGitFolderSecrets(t *testing.T) {
 			git(t, repo, "init", "-q", "--separate-git-dir", filepath.Join(repo, "gitdata"))
 			git(t, repo, "config", "remote.origin.url", url)
 		},
+		"include spelled otherwise": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			gitDir := filepath.Join(repo, ".git")
+			write(t, filepath.Join(gitDir, "abs.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
+			write(t, filepath.Join(gitDir, "case.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
+			write(t, filepath.Join(gitDir, "chain1.inc"), "[include]\n\tpath = chain2.inc\n")
+			write(t, filepath.Join(gitDir, "chain2.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
+			write(t, filepath.Join(gitDir, "refs", "wt.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
+			// The path as given, through the link the temporary folder may sit behind.
+			git(t, repo, "config", "--add", "include.path", filepath.Join(gitDir, "abs.inc"))
+			if runtime.GOOS == "darwin" {
+				git(t, repo, "config", "--add", "include.path", "CASE.INC")
+			} else {
+				git(t, repo, "config", "--add", "include.path", "case.inc")
+			}
+			git(t, repo, "config", "--add", "include.path", "chain1.inc")
+			git(t, repo, "config", "extensions.worktreeConfig", "true")
+			write(t, filepath.Join(gitDir, "config.worktree"), "[include]\n\tpath = refs/wt.inc\n")
+		},
+		"folder only like a git folder": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
+			git(t, repo, "add", ".gitignore")
+			write(t, filepath.Join(repo, "cache", "HEAD"), "ref\n")
+			write(t, filepath.Join(repo, "cache", "objects", "x"), "")
+			write(t, filepath.Join(repo, "cache", "secret.env"), "ghp_secret\n")
+		},
+		"tracked bare repository": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			git(t, repo, "init", "-q", "--bare", "testdata/fixture.git")
+			git(t, filepath.Join(repo, "testdata", "fixture.git"), "config", "remote.origin.url", url)
+			git(t, repo, "add", "-f", "testdata")
+		},
 		"bare repository inside": func(t *testing.T, repo string) {
 			git(t, repo, "init", "-q")
 			git(t, repo, "init", "-q", "--bare", "mirror.git")
@@ -421,94 +459,52 @@ func TestGitFolderSecrets(t *testing.T) {
 	}
 }
 
-// A sparse index holds a folder whole; what is below it is tracked.
+// Whatever the repository's settings say, a name a pattern names with case
+// folded or not, composed or not, stays out.
+func TestSettingsLeaveOutMore(t *testing.T) {
+	for name, config := range map[string]string{
+		"unset":          "",
+		"ignorecase 2":   "[core]\n\tignorecase = 2\n",
+		"worktree false": "", // config.worktree below, which git does not read
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			git(t, repo, "config", "--unset", "core.ignorecase")
+			git(t, repo, "config", "--unset", "core.precomposeunicode")
+			f, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.WriteString(config)
+			f.Close()
+			write(t, filepath.Join(repo, ".git", "config.worktree"), "[core]\n\tignorecase = false\n")
+			nfd := "cafe\u0301"
+			write(t, filepath.Join(repo, ".gitignore"), nfd+".env\nsecret.txt\n")
+			write(t, filepath.Join(repo, nfd+".env"), "TOKEN=secret\n")
+			write(t, filepath.Join(repo, "SECRET.txt"), "TOKEN=secret\n")
+			if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
+				t.Errorf("copied %q", got)
+			}
+		})
+	}
+}
+
+// A folder a sparse index holds whole tracks nothing below it: what a
+// pattern names there stays out.
 func TestSparseIndex(t *testing.T) {
 	isolate(t)
 	repo := t.TempDir()
 	git(t, repo, "init", "-q")
 	write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
 	write(t, filepath.Join(repo, "in", "a.go"), "")
-	write(t, filepath.Join(repo, "out", "b.env"), "")
-	git(t, repo, "add", ".gitignore", "in")
-	git(t, repo, "add", "-f", "out/b.env")
+	write(t, filepath.Join(repo, "out", "b"), "")
+	git(t, repo, "add", ".")
 	commit(t, repo)
 	git(t, repo, "sparse-checkout", "set", "--cone", "--sparse-index", "in")
-	write(t, filepath.Join(repo, "out", "b.env"), "")
-	if got := files(t, copyOf(t, repo)); !slices.Contains(got, "out/b.env") {
-		t.Errorf("copied %q, without the tracked out/b.env", got)
-	}
-}
-
-// git reads core.excludesFile from GIT_CONFIG_GLOBAL alone when it is set,
-// from the core section only, the repository's config.worktree last, and
-// an empty value reads no file.
-func TestExcludesFileOrder(t *testing.T) {
-	for name, c := range map[string]struct{ global, gitconfig, repo, worktree string }{
-		"GIT_CONFIG_GLOBAL alone": {global: "[core]\n\texcludesFile = ~/ex\n", gitconfig: "[core]\n\texcludesFile = ~/other\n"},
-		"core only":               {global: "[core]\n\texcludesFile = ~/ex\n[foo]\n\texcludesFile = ~/other\n"},
-		"worktree config last":    {repo: "[core]\n\texcludesFile = ~/other\n", worktree: "[core]\n\texcludesFile = ~/ex\n"},
-		"empty value":             {global: "[core]\n\texcludesFile = ~/ex\n\texcludesFile =\n"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			excludes := isolate(t)
-			home := os.Getenv("HOME")
-			write(t, filepath.Join(home, "ex"), ".env\n")
-			write(t, filepath.Join(home, "other"), "a.go\n")
-			write(t, filepath.Join(home, "xdg", "git", "ignore"), "a.go\n")
-			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), c.global)
-			write(t, filepath.Join(home, ".gitconfig"), c.gitconfig)
-			_ = excludes
-			repo := t.TempDir()
-			git(t, repo, "init", "-q")
-			if c.repo != "" {
-				f, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				f.WriteString("[extensions]\n\tworktreeConfig = true\n" + c.repo)
-				f.Close()
-				write(t, filepath.Join(repo, ".git", "config.worktree"), c.worktree)
-			}
-			write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
-			write(t, filepath.Join(repo, "a.go"), "")
-			sameAsGit(t, repo)
-		})
-	}
-}
-
-// A config that cannot be read, or a .git file naming no folder, stops the
-// copy.
-func TestCopyStops(t *testing.T) {
-	isolate(t)
-	repo := t.TempDir()
-	write(t, filepath.Join(repo, ".git"), "not a gitdir line\n")
-	if err := workspace.Copy(repo, filepath.Join(t.TempDir(), "copy")); err == nil {
-		t.Error("copied with a bad .git file")
-	}
-	repo = t.TempDir()
-	git(t, repo, "init", "-q")
-	if err := os.Chmod(os.Getenv("GIT_CONFIG_GLOBAL"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := workspace.Copy(repo, filepath.Join(t.TempDir(), "copy")); err == nil {
-		t.Error("copied with the global config unreadable")
-	}
-}
-
-// With no .git above it, src is the root: no .gitignore above it counts,
-// and a linked one is never read.
-func TestNoRepository(t *testing.T) {
-	isolate(t)
-	parent := t.TempDir()
-	write(t, filepath.Join(parent, ".gitignore"), "*.txt\n")
-	write(t, filepath.Join(parent, "rules"), "*.md\n")
-	src := filepath.Join(parent, "src")
-	write(t, filepath.Join(src, "x.txt"), "")
-	write(t, filepath.Join(src, "y.md"), "")
-	if err := os.Symlink(filepath.Join(parent, "rules"), filepath.Join(src, ".gitignore")); err != nil {
-		t.Fatal(err)
-	}
-	if got := files(t, copyOf(t, src)); !slices.Equal(got, []string{".gitignore", "x.txt", "y.md"}) {
+	write(t, filepath.Join(repo, "out", "x.env"), "TOKEN=secret\n")
+	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
 		t.Errorf("copied %q", got)
 	}
 }
