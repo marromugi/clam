@@ -196,7 +196,7 @@ func TestClaudeSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Image != claudeImage || repo.Credential == "" || len(spec.Secrets) != 2 {
+	if spec.Image != claude.Image || repo.Credential == "" || len(spec.Secrets) != 2 {
 		t.Errorf("image %q, repo %+v, %d secrets", spec.Image, repo, len(spec.Secrets))
 	}
 	if !slices.Contains(spec.Command, "--append-system-prompt") {
@@ -236,7 +236,7 @@ func TestAgySpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Image != agyImage || repo.Credential == "" || len(spec.Secrets) != 2 {
+	if spec.Image != antigravity.Image || repo.Credential == "" || len(spec.Secrets) != 2 {
 		t.Errorf("image %q, repo %+v, %d secrets", spec.Image, repo, len(spec.Secrets))
 	}
 	if !strings.Contains(strings.Join(spec.Command, " "), "Commit your work") {
