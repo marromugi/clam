@@ -37,7 +37,7 @@ func askKey(k credential.Key) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(string(line[:n]))) {
 	case "", "y", "yes":
 		if err := userKeychain.Set(k.Name, value); err != nil {
-			fmt.Fprintln(os.Stderr, "clam: not kept:", err)
+			say.Warn("not kept: " + err.Error())
 		}
 	}
 	return value, nil
@@ -93,6 +93,6 @@ func runKey(args []string) error {
 	if err := userKeychain.Set(k.Name, value); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "clam: kept in the macOS keychain")
+	say.Done("Kept in the macOS keychain")
 	return nil
 }

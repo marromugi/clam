@@ -28,6 +28,12 @@ var leaveKeys = [][]byte{{0x1d}, []byte("\x1b[93;5u")}
 // Is reports whether f is a terminal.
 func Is(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
+// Width is how many columns the terminal f has.
+func Width(f *os.File) (int, error) {
+	w, _, err := term.GetSize(int(f.Fd()))
+	return w, err
+}
+
 // Show shows conn, a protocol.TerminalSender stream, on out and sends it what
 // is typed in in, until the stream ends, ctx does or the user leaves. in is
 // put back as it was. Some input may be read after Show returns.

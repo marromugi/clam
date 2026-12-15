@@ -44,6 +44,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -76,7 +77,7 @@ const usage = `usage:
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "key" {
 		if err := runKey(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "clam:", err)
+			say.Fail(err.Error())
 			os.Exit(failed)
 		}
 		return
@@ -86,8 +87,9 @@ func main() {
 		os.Exit(2)
 	}
 	code, err := run(os.Args[1], os.Args[2:])
+	say.Drop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "clam:", err)
+		say.Fail(err.Error())
 	}
 	os.Exit(code)
 }
@@ -208,16 +210,14 @@ func run(verb string, args []string) (code int, err error) {
 
 	var spec sandbox.Spec
 	var helper *claude.Helper // nil when the key is one that stays
-	var stdout interface {
-		io.Writer
-		Flush() error
-	}
+	var stdout flusher
+	var waiting string // the step until the command shows something
 	if o.claude != nil {
 		if helper, err = claude.KeyHelper(o.helper, claude.SettingsFiles(os.Getenv), os.Getenv); err != nil {
 			return failed, err
 		}
 		if helper != nil {
-			fmt.Fprintln(os.Stderr, "clam: running apiKeyHelper for the API key")
+			say.Note("Running apiKeyHelper for the API key")
 			if o.claude.Key.Value, err = helper.First(); err != nil {
 				return failed, err
 			}
@@ -225,9 +225,11 @@ func run(verb string, args []string) (code int, err error) {
 		}
 		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout}
+		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
 		spec, err = agySpec(o.config, o.repo, *o.agy, userKeys())
 		stdout = &plain{w: os.Stdout}
+		waiting = "Starting agy"
 	} else {
 		spec, err = openConfig(o.config, "", o.repo, os.Getenv)
 		spec.Command = o.command
@@ -241,11 +243,13 @@ func run(verb string, args []string) (code int, err error) {
 		if err := o.repo.Apply(&spec); err != nil {
 			return failed, err
 		}
+		waiting = "Cloning " + o.repo.Name
 	}
+	stdout = &firstOutput{flusher: stdout, f: say.Drop}
 	var shown chan net.Conn // the sandbox's terminal, when it has one
 	if inTerminal {
 		shown = make(chan net.Conn, 1)
-		spec.Terminal = func(c net.Conn) { shown <- c }
+		spec.Terminal = func(c net.Conn) { shown <- &firstRead{Conn: c, f: say.Drop} }
 		spec.Env = append(spec.Env, terminalEnv(os.Getenv)...)
 	}
 	self, err := os.Executable()
@@ -262,13 +266,21 @@ func run(verb string, args []string) (code int, err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	fmt.Fprintln(os.Stderr, "clam: starting the sandbox")
+	if say.fancy {
+		log.SetFlags(0)
+		log.SetOutput(say)
+	}
+	say.Begin("Starting the sandbox", "Sandbox ready")
 	s, err := sandbox.Start(ctx, applecontainer.New(), spec)
 	if err != nil && ctx.Err() != nil {
 		return interrupted, errors.New("interrupted before the command started")
 	}
 	if err != nil {
 		return failed, err
+	}
+	say.End()
+	if waiting != "" {
+		say.Begin(waiting, "")
 	}
 	defer func() {
 		if stopErr := s.Stop(); stopErr != nil {
@@ -288,9 +300,10 @@ func run(verb string, args []string) (code int, err error) {
 	}
 	code, err = s.Wait(ctx, stdout)
 	stdout.Flush()
+	say.Drop()
 	if ctx.Err() != nil {
 		code, err = interrupted, errors.New("interrupted")
-		fmt.Fprintln(os.Stderr, "clam: stopping; copying the workspace out first")
+		say.Warn("stopping; saving the workspace first")
 	} else if err != nil {
 		code = failed
 	}
@@ -305,11 +318,25 @@ func run(verb string, args []string) (code int, err error) {
 	}
 	copying, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	say.Begin("Saving the workspace", "Saved to "+shortPath(o.out))
 	if copyErr := s.CopyWorkspace(copying, o.out); copyErr != nil {
 		return failed, errors.Join(err, fmt.Errorf("copy the workspace out: %w", copyErr))
 	}
-	fmt.Fprintln(os.Stderr, "clam: workspace copied to", o.out)
+	say.End()
 	return code, err
+}
+
+// shortPath is path from the working folder, when it is below it.
+func shortPath(path string) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	rel, err := filepath.Rel(wd, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return path
+	}
+	return "./" + rel
 }
 
 // show shows s's terminal, which comes on shown, until it ends. An agent that
@@ -327,10 +354,11 @@ func show(ctx context.Context, s *sandbox.Sandbox, shown <-chan net.Conn) error 
 		cancel()
 		// A line in the middle of the screen would break what is shown.
 		var held bytes.Buffer
+		was := log.Writer()
 		log.SetOutput(&held)
 		defer func() {
-			log.SetOutput(os.Stderr)
-			held.WriteTo(os.Stderr)
+			log.SetOutput(was)
+			held.WriteTo(was)
 		}()
 		return terminal.Show(ctx, c, os.Stdin, os.Stdout)
 	case <-ended:
