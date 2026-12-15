@@ -196,7 +196,7 @@ func parse(verb string, args []string) (options, error) {
 	default:
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
 	}
-	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of")
+	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of, without what git ignores there")
 	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
 	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")

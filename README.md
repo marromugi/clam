@@ -18,7 +18,7 @@ The command runs in `/workspace` of a VM and prints here, colours and other esca
 
 | | `-repo owner/name` | `-dir folder` |
 | --- | --- | --- |
-| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the whole folder, `.git` and `.env` too: the command can read all of it, and send it wherever a rule lets it |
+| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there: what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your global excludes file name, even a file git tracks. `.git` goes in, its config cut to the repository's format, so remotes, credentials and commands set there stay out. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
 | It may reach | that repository, to fetch; with `-push`, to push to whatever the token may write | what `clam.json` says |
 | Its work goes | with `-push`, to a new branch `clam/<time>-<number>`, what the command did not commit included; otherwise, or when the push fails or on Ctrl-C, to a new folder | to a new folder; the one it came from is not touched |
 

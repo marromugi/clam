@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"clam/host/backend"
+	"clam/host/workspace"
 	"clam/policy"
 	"clam/protocol"
 )
@@ -54,7 +55,8 @@ type Spec struct {
 	Env     []string
 	// PidsMax and MemoryMiB limit the agent.
 	PidsMax, MemoryMiB int
-	// Workspace, when set, is the host folder the agent gets a copy of.
+	// Workspace, when set, is the host folder the agent gets a copy of, made
+	// by workspace.Copy: without what git ignores there.
 	Workspace string
 	// Setup, when set, is a shell command run as root in the agent VM before
 	// the agent starts. The VM has no network. SetupFiles is a host folder it
@@ -180,6 +182,14 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if err := errors.Join(gateway.Validate(), agent.Validate(), spec.secretShown()); err != nil {
 		return nil, err
 	}
+	var copied string
+	if spec.Workspace != "" {
+		copied = filepath.Join(s.dir, "workspace")
+		if err := workspace.Copy(spec.Workspace, copied); err != nil {
+			return nil, fmt.Errorf("copy %s: %w", spec.Workspace, err)
+		}
+		defer os.RemoveAll(copied)
+	}
 
 	s.Gateway, err = s.startVM(ctx, b, backend.Spec{Name: name + "-gateway", Image: spec.Image, Network: backend.Outbound},
 		"exec /clam/gateway-init /clam/gateway.json",
@@ -213,7 +223,7 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	// Besides the agent's own limit, the VM needs room for its init and relay.
 	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: spec.MemoryMiB + 512},
 		cmd, files{"agent-init": binary(spec.AgentInit), "agent.json": data(agent)},
-		map[string]string{Workspace: spec.Workspace, "/clam-setup": spec.SetupFiles})
+		map[string]string{Workspace: copied, "/clam-setup": spec.SetupFiles})
 	if err != nil {
 		return nil, err
 	}

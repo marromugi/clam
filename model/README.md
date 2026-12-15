@@ -53,7 +53,6 @@ Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-
 
 The model is the design decided; the code does not do all of it yet.
 
-- Copying into the VM skips what `.gitignore` names (`CopyInHonorsIgnore`): #4.
 - No copy back: the workspace is still copied out to `clam-out-*`; a volume replaces it in #5.
 - The MCP sender: nothing starts one yet; MCP servers run as the agent.
 - `RefuseActing` holds only under the provider rules (`messagesApi`, `geminiApi`), not for every rule host: #8.
