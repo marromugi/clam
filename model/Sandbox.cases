@@ -8,8 +8,11 @@ design | | pass
 witness-push        | | CanPush
 witness-search-link | | CanFetchSearchLink
 witness-user-domain | | UserDomainGetsData
-witness-copy-back   | | CanCopyBackSrc
 witness-mcp-data    | | McpHostGetsData
+witness-redirect    | | CanFollowRedirect
+witness-model       | | CanUseModel
+witness-key-command | | CanRunKeyCommand
+witness-terminal    | | CanDraw
 
 # Backend contract broken.
 vm-has-nic         | VmHasNic = TRUE        | NoDataLeak
@@ -18,7 +21,11 @@ sockets-shared     | SocketsIsolated = FALSE | SenderIsOrigin
 
 # Design choices flipped.
 sender-from-claim    | SenderFromSocket = FALSE       | SenderIsOrigin
+rule-hosts-not-sinks | RuleHostsAreSinks = FALSE      | NoDataLeak
 mcp-hosts-not-sinks  | McpHostsAreSinks = FALSE       | NoDataLeak
+acting-passed        | RefuseActing = FALSE           | NoDataLeak
+vm-chooses-key-cmd   | VmChoosesKeyCommand = TRUE     | HostRunsNothingFromVm
+terminal-unfiltered  | TerminalFiltered = FALSE       | TerminalStaysInWindow
 search-by-domain     | SearchGranularity = "domain"   | NoDataLeak
 prompt-by-domain     | PromptGranularity = "domain"   | NoDataLeak
 prompt-through-vm    | PromptFromHost = FALSE         | DynFromTrustedSources
@@ -26,8 +33,6 @@ private-links-kept   | FilterPrivateDyn = FALSE       | NoPrivateReach
 dyn-passthrough      | DynPassthrough = TRUE          | NoDataLeak
 resolve-before-check | ResolveAfterCheck = FALSE      | NoDnsLeak
 cred-host-echoes     | EchoHosts = {"github"}         | NoSecretInVm
-ignore-from-vm       | IgnoreFrom = "vm"              | HostRunsNothingFromVm
-hooks-copied         | AlwaysExcluded = {}            | HostRunsNothingFromVm
 copy-in-env          | CopyInHonorsIgnore = FALSE     | NoSecretInVm
 
 # Breaches: what breaks, and what still holds.
