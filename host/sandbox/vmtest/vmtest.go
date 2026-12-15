@@ -243,7 +243,7 @@ func TestTerminal(t *testing.T, b backend.Backend, image string) {
 // TestClaude checks that Claude Code starts, and gets an answer from the
 // Claude API, with a key that only the gateway has, and that the API cannot be
 // asked to fetch. The key is made up, so nothing is billed. image is what
-// tools/claude-image makes.
+// images/claude makes.
 func TestClaude(t *testing.T, b backend.Backend, image string) {
 	needInternet(t)
 	ctx := context.Background()

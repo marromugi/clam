@@ -1,5 +1,5 @@
 // Package antigravity runs the Antigravity CLI, agy, as a sandbox's agent. The
-// image needs `agy`, as tools/antigravity-image makes it.
+// image needs `agy`, as Image has it.
 package antigravity
 
 import (
@@ -10,6 +10,9 @@ import (
 	"clam/host/provider/google"
 	"clam/host/sandbox"
 )
+
+// Image is the image images/antigravity makes.
+const Image = "clam-antigravity:latest"
 
 // Agy is how agy is run.
 type Agy struct {

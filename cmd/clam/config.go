@@ -107,7 +107,7 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 // empty, with what Claude Code needs. Its key is c's, else one of ks.
 func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
 	c.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, claudeImage, repo, ks, func(spec *sandbox.Spec) (err error) {
+	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec) (err error) {
 		if c.Key.Value == "" {
 			if c.Key.Value, err = ks.Get(anthropic.APIKey, true); err != nil {
 				return err
@@ -121,7 +121,7 @@ func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.K
 // empty, with what agy needs. Its key is one of ks.
 func agySpec(path string, repo *github.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
 	a.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, agyImage, repo, ks, func(spec *sandbox.Spec) (err error) {
+	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec) (err error) {
 		if a.Key.Value, err = ks.Get(google.APIKey, true); err != nil {
 			return err
 		}
@@ -155,12 +155,6 @@ func agentSpec(path, image string, repo *github.Repo, ks credential.Keys, apply 
 	}
 	return spec, repo.UseToken(&spec, token)
 }
-
-// The images tools/claude-image and tools/antigravity-image make.
-const (
-	claudeImage = "clam-claude:latest"
-	agyImage    = "clam-antigravity:latest"
-)
 
 func openConfig(path, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, error) {
 	f, err := os.Open(path)
