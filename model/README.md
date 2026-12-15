@@ -1,6 +1,6 @@
 # Sandbox model
 
-A TLA+ model of the sandbox without the agent: agent VM, host manager, gateway VM, the copy into the VM, and the VM's terminal on the host. Each agent VM holds two senders, the agent and an MCP server, each with its own socket and rules. The agent is the attacker; the MCP server does only what its tool does, with whatever data the agent hands it. Files never go back to a host folder: the workspace stays in a volume.
+A TLA+ model of the sandbox without the agent: agent VM, host manager, gateway VM, the copy into the VM, and the VM's terminal on the host. An agent VM holds the agent and may hold an MCP server, each a sender with its own socket and rules. The agent is the attacker; the MCP server does only what its tool does, with whatever data the agent hands it. Files never go back to a host folder: the workspace stays in a volume.
 
 ```bash
 tools/tlc-cases model/Sandbox.tla
@@ -10,7 +10,7 @@ Run from the repository root. Needs Java and `tla2tools.jar` (`TLA2TOOLS=<path>`
 
 ## What is checked
 
-`Sandbox.cfg` is the design. Under it every invariant holds, and each witness is violated: the allowed behaviour does happen, so the invariants are not met by doing nothing. Every other case in `Sandbox.cases` flips one constant away from the design and must break the invariant named beside it, or, for a breach, must still keep the invariant named after `holds`.
+`Sandbox.cfg` is the design. Under it every invariant holds, and each witness is violated: the allowed behaviour does happen, so the invariants are not met by doing nothing. Every other case in `Sandbox.cases` flips one constant away from the design (a breach case may flip a second) and must break the invariant named beside it, or, for a breach, must still keep the invariant named after `holds`.
 
 | Invariant | Holds when |
 | --- | --- |
@@ -38,6 +38,7 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | The gateway refuses a request asking a host to act for the sender: fetch a URL, call an MCP server, run code (a model API's server tools are one kind) | `RefuseActing = TRUE` | `acting-passed` | `NoDataLeak` |
 | The VM cannot choose the command the host runs for a key (`apiKeyHelper` is taken from the user's settings, never a project's) | `VmChoosesKeyCommand = FALSE` | `vm-chooses-key-cmd` | `HostRunsNothingFromVm` |
 | The host's terminal gets only what draws in the window (`host/terminal/filter.go`) | `TerminalFiltered = TRUE` | `terminal-unfiltered` | `TerminalStaysInWindow` |
+| Credentialed hosts do not reflect request headers back | `EchoHosts = {}` | `cred-host-echoes` | `NoSecretInVm` |
 | A search-result link allows one URL, not its domain | `SearchGranularity = "url"` | `search-by-domain` | `NoDataLeak` |
 | A link in the user's prompt allows one URL, not its domain | `PromptGranularity = "url"` | `prompt-by-domain` | `NoDataLeak` |
 | Prompt links reach the gateway from the host, not through the VM | `PromptFromHost = TRUE` | `prompt-through-vm` | `DynFromTrustedSources` |
@@ -47,6 +48,16 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | Copying into the VM skips what the host's `.gitignore` names | `CopyInHonorsIgnore = TRUE` | `copy-in-env` | `NoSecretInVm` |
 
 Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-result link (`witness-search-link`), data to a domain the user allowed (`witness-user-domain`) and to an MCP server's host (`witness-mcp-data`), a granted URL's redirect (`witness-redirect`), a model API call with data and its key (`witness-model`), the user's key command run (`witness-key-command`), and drawing on the host's terminal (`witness-terminal`).
+
+## Not built yet
+
+The model is the design decided; the code does not do all of it yet.
+
+- Copying into the VM skips what `.gitignore` names (`CopyInHonorsIgnore`): #4.
+- No copy back: the workspace is still copied out to `clam-out-*`; a volume replaces it in #5.
+- The MCP sender: nothing starts one yet; MCP servers run as the agent.
+- `RefuseActing` holds only under the provider rules (`messagesApi`, `geminiApi`), not for every rule host: #8.
+- `TerminalFiltered`: `host/terminal/filter.go` passes CSI sequences unless known not to draw: #9.
 
 ## Backend contract
 

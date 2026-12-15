@@ -11,6 +11,7 @@
 (* it. The MCP server does only what its tool does. The user, search       *)
 (* results, the hosts' answers and the host are the only other actors.     *)
 (* Files never go back to a host folder: the workspace stays in a volume.  *)
+(* model/README.md lists what of this the code does not do yet.          *)
 (*                                                                         *)
 (* Every constant below is a design choice, a backend guarantee, or a      *)
 (* breach the design must contain. The design sets each to its safe value *)
@@ -199,7 +200,7 @@ Acting(r) == r.host \in ActingHosts /\ r.chan = "act"
 
 \* The gateway judges request r0 as principal as, sent from sandbox s. A
 \* granted URL may answer with a redirect, to any path on its own host (the
-\* gateway follows only https on the same host); the sender is granted it.
+\* gateway grants only https on the same host); the sender is granted it.
 Deliver(s, as, r0) ==
     \E to \in {None} \cup PathsOf(r0.host) :
     LET ok  == Allowed(as, r0) /\ ~(RefuseActing /\ Acting(r0))
