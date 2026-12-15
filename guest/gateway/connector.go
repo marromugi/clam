@@ -119,9 +119,9 @@ func (c *Connector) dial(ctx context.Context, hostport string) (net.Conn, error)
 	} else {
 		lookup := c.Lookup
 		if lookup == nil {
-			lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			lookup = retried(func(ctx context.Context, host string) ([]netip.Addr, error) {
 				return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			}
+			})
 		}
 		if addrs, err = lookup(ctx, host); err != nil {
 			return nil, err
@@ -184,5 +184,25 @@ func DialVia(socket string) func(ctx context.Context, network, addr string) (net
 			return nil, fmt.Errorf("connector: %s", line)
 		}
 		return conn, nil
+	}
+}
+
+// lookupTries is how often, and for how long each, retried asks before it
+// waits as long as lookup does. A VM's DNS can drop the first query after
+// start, which the resolver would wait five seconds on.
+var lookupTries = []time.Duration{time.Second, time.Second}
+
+// retried is lookup asked again when it has not answered in time.
+func retried(lookup func(ctx context.Context, host string) ([]netip.Addr, error)) func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return func(ctx context.Context, host string) ([]netip.Addr, error) {
+		for _, d := range lookupTries {
+			try, cancel := context.WithTimeout(ctx, d)
+			addrs, err := lookup(try, host)
+			cancel()
+			if err == nil || ctx.Err() != nil || !errors.Is(try.Err(), context.DeadlineExceeded) {
+				return addrs, err
+			}
+		}
+		return lookup(ctx, host)
 	}
 }

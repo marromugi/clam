@@ -284,6 +284,9 @@ func runJudge(policyPath string) {
 
 // runConnector serves the connector socket on fd 3.
 func runConnector() {
+	// The VM's DNS answers its first query seconds late, whatever the name:
+	// asked now, it is ready by the agent's first request.
+	go net.DefaultResolver.LookupNetIP(context.Background(), "ip", "clam.invalid")
 	c := &gateway.Connector{}
 	log.Fatalf("connector: %v", c.Serve(listener(3, "connector")))
 }

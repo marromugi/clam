@@ -2,10 +2,13 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPublic(t *testing.T) {
@@ -86,5 +89,45 @@ func TestConnectorDialsCheckedAddress(t *testing.T) {
 	}
 	if dialed.String() != "93.184.215.14:443" {
 		t.Errorf("dialed %s, want 93.184.215.14:443", dialed)
+	}
+}
+
+func TestRetried(t *testing.T) {
+	defer func(d []time.Duration) { lookupTries = d }(lookupTries)
+	lookupTries = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	addr := netip.MustParseAddr("1.2.3.4")
+	for _, c := range []struct {
+		name     string
+		answerOn int // the call answered at once; the others wait for their context
+		calls    int
+		ok       bool
+	}{
+		{"first", 1, 1, true},
+		{"second", 2, 2, true},
+		{"last, waited for", 3, 3, true},
+		{"refused", 0, 1, false},
+	} {
+		calls := 0
+		lookup := retried(func(ctx context.Context, host string) ([]netip.Addr, error) {
+			calls++
+			switch {
+			case c.answerOn == 0:
+				return nil, errors.New("no such host")
+			case calls == c.answerOn:
+				return []netip.Addr{addr}, nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		addrs, err := lookup(context.Background(), "x")
+		if (err == nil) != c.ok || calls != c.calls || c.ok && !slices.Equal(addrs, []netip.Addr{addr}) {
+			t.Errorf("%s: %v, %v after %d calls", c.name, addrs, err, calls)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	if _, err := retried(func(ctx context.Context, _ string) ([]netip.Addr, error) { calls++; return nil, ctx.Err() })(ctx, "x"); err == nil || calls != 1 {
+		t.Errorf("cancelled: %v after %d calls", err, calls)
 	}
 }

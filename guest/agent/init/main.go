@@ -138,6 +138,13 @@ func run(policyPath string) (code string, err error) {
 			return "", fmt.Errorf("add the sandbox's CA: %w", err)
 		}
 	}
+	name, err := os.Hostname()
+	if err != nil {
+		return "", err
+	}
+	if err := egress.NameSelf("/", name); err != nil {
+		return "", fmt.Errorf("name the VM in /etc/hosts: %w", err)
+	}
 	launch := confine.Launch{
 		Command: a.Command,
 		Dir:     a.Dir,
