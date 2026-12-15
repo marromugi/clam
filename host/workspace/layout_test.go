@@ -108,6 +108,18 @@ func TestGitFolderFound(t *testing.T) {
 			write(t, filepath.Join(repo, ".git", "config~"), "url = https://user:ghp_secret@github.com/o/r\n")
 			write(t, filepath.Join(repo, ".git", "remotes", "origin"), "URL: https://user:ghp_secret@github.com/o/r\n")
 			write(t, filepath.Join(repo, ".git", "config.worktree"), "[http]\n\textraHeader = Authorization: ghp_secret\n")
+			write(t, filepath.Join(repo, ".git", "CONFIG.bak"), "url = https://user:ghp_secret@github.com/o/r\n")
+			write(t, filepath.Join(repo, ".git", "branches", "origin"), "https://user:ghp_secret@github.com/o/r\n")
+			wt := filepath.Join(repo, ".git", "worktrees", "wt")
+			write(t, filepath.Join(wt, "HEAD"), "ref: refs/heads/main\n")
+			write(t, filepath.Join(wt, "commondir"), "../..\n")
+			write(t, filepath.Join(wt, "config.worktree"), "[http]\n\textraHeader = Authorization: ghp_secret\n")
+			tags := filepath.Join(repo, ".git", "refs", "tags")
+			write(t, filepath.Join(tags, "v1"), "")
+			if err := os.Chmod(tags, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(tags, 0o755) })
 			change(t, repo)
 			dst := copyOf(t, repo)
 			filepath.WalkDir(dst, func(p string, e os.DirEntry, err error) error {
@@ -180,7 +192,7 @@ func TestWorktree(t *testing.T) {
 	isolate(t)
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
-	git(t, base, "init", "-q", "repo")
+	git(t, base, "init", "-q", "--object-format=sha256", "repo")
 	write(t, filepath.Join(repo, "a.go"), "")
 	git(t, repo, "add", ".")
 	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first")
@@ -253,9 +265,9 @@ func TestAncestorOrder(t *testing.T) {
 	write(t, excludes, "a\nb\n")
 	write(t, filepath.Join(repo, ".git", "info", "exclude"), "c\n")
 	write(t, filepath.Join(repo, ".gitignore"), "!a\nd\ne\n")
-	write(t, filepath.Join(repo, "up", ".gitignore"), "!d\nc\n")
+	write(t, filepath.Join(repo, "up", ".gitignore"), "!d\nc\n/src/f\n")
 	write(t, filepath.Join(repo, "up", "src", ".gitignore"), "!e\n")
-	for _, f := range []string{"a", "b", "c", "d", "e"} {
+	for _, f := range []string{"a", "b", "c", "d", "e", "f"} {
 		write(t, filepath.Join(repo, "up", "src", f), "")
 	}
 	src := filepath.Join(repo, "up", "src")
@@ -281,11 +293,13 @@ func TestFolderModesAndPipes(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(src, "pipe"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A folder named .gitignore is not read.
+	write(t, filepath.Join(src, "shared", ".gitignore", "x"), "")
 	dst := copyOf(t, src)
 	if info, err := os.Stat(filepath.Join(dst, "shared")); err != nil || info.Mode().Perm() != 0o751 {
 		t.Errorf("shared: %v %v", info.Mode(), err)
 	}
-	if got := files(t, dst); !slices.Equal(got, []string{"shared/f"}) {
+	if got := files(t, dst); !slices.Equal(got, []string{"shared/.gitignore/x", "shared/f"}) {
 		t.Errorf("copied %q", got)
 	}
 }
@@ -422,5 +436,79 @@ func TestSparseIndex(t *testing.T) {
 	write(t, filepath.Join(repo, "out", "b.env"), "")
 	if got := files(t, copyOf(t, repo)); !slices.Contains(got, "out/b.env") {
 		t.Errorf("copied %q, without the tracked out/b.env", got)
+	}
+}
+
+// git reads core.excludesFile from GIT_CONFIG_GLOBAL alone when it is set,
+// from the core section only, the repository's config.worktree last, and
+// an empty value reads no file.
+func TestExcludesFileOrder(t *testing.T) {
+	for name, c := range map[string]struct{ global, gitconfig, repo, worktree string }{
+		"GIT_CONFIG_GLOBAL alone": {global: "[core]\n\texcludesFile = ~/ex\n", gitconfig: "[core]\n\texcludesFile = ~/other\n"},
+		"core only":               {global: "[core]\n\texcludesFile = ~/ex\n[foo]\n\texcludesFile = ~/other\n"},
+		"worktree config last":    {repo: "[core]\n\texcludesFile = ~/other\n", worktree: "[core]\n\texcludesFile = ~/ex\n"},
+		"empty value":             {global: "[core]\n\texcludesFile = ~/ex\n\texcludesFile =\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			excludes := isolate(t)
+			home := os.Getenv("HOME")
+			write(t, filepath.Join(home, "ex"), ".env\n")
+			write(t, filepath.Join(home, "other"), "a.go\n")
+			write(t, filepath.Join(home, "xdg", "git", "ignore"), "a.go\n")
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), c.global)
+			write(t, filepath.Join(home, ".gitconfig"), c.gitconfig)
+			_ = excludes
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			if c.repo != "" {
+				f, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.WriteString("[extensions]\n\tworktreeConfig = true\n" + c.repo)
+				f.Close()
+				write(t, filepath.Join(repo, ".git", "config.worktree"), c.worktree)
+			}
+			write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
+			write(t, filepath.Join(repo, "a.go"), "")
+			sameAsGit(t, repo)
+		})
+	}
+}
+
+// A config that cannot be read, or a .git file naming no folder, stops the
+// copy.
+func TestCopyStops(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	write(t, filepath.Join(repo, ".git"), "not a gitdir line\n")
+	if err := workspace.Copy(repo, filepath.Join(t.TempDir(), "copy")); err == nil {
+		t.Error("copied with a bad .git file")
+	}
+	repo = t.TempDir()
+	git(t, repo, "init", "-q")
+	if err := os.Chmod(os.Getenv("GIT_CONFIG_GLOBAL"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Copy(repo, filepath.Join(t.TempDir(), "copy")); err == nil {
+		t.Error("copied with the global config unreadable")
+	}
+}
+
+// With no .git above it, src is the root: no .gitignore above it counts,
+// and a linked one is never read.
+func TestNoRepository(t *testing.T) {
+	isolate(t)
+	parent := t.TempDir()
+	write(t, filepath.Join(parent, ".gitignore"), "*.txt\n")
+	write(t, filepath.Join(parent, "rules"), "*.md\n")
+	src := filepath.Join(parent, "src")
+	write(t, filepath.Join(src, "x.txt"), "")
+	write(t, filepath.Join(src, "y.md"), "")
+	if err := os.Symlink(filepath.Join(parent, "rules"), filepath.Join(src, ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, copyOf(t, src)); !slices.Equal(got, []string{".gitignore", "x.txt", "y.md"}) {
+		t.Errorf("copied %q", got)
 	}
 }

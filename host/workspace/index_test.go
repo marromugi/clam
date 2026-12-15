@@ -55,3 +55,44 @@ func TestReadIndex(t *testing.T) {
 		})
 	}
 }
+
+// A short, cut or foreign index is an error, never a crash.
+func TestReadIndexDamaged(t *testing.T) {
+	repo := t.TempDir()
+	cmd := exec.Command("sh", "-c", "git init -q && echo > a && mkdir -p b/c && echo > b/c/d && git add . && git update-index --index-version 4")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	good, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "index")
+	try := func(b []byte) error {
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readIndex(path, 20)
+		return err
+	}
+	for n := range len(good) - 20 {
+		if n > 12 && n < len(good)-20 {
+			try(good[:n]) // must not panic
+		}
+	}
+	for _, v := range []byte{1, 5} {
+		b := append([]byte(nil), good...)
+		b[7] = v
+		if try(b) == nil {
+			t.Errorf("read version %d", v)
+		}
+	}
+	if try([]byte("DIRX\x00\x00\x00\x02\x00\x00\x00\x00")) == nil || try([]byte("DIRC")) == nil {
+		t.Error("read a file that is no index")
+	}
+	if try(good) != nil {
+		t.Error("the whole index unread")
+	}
+}

@@ -18,7 +18,12 @@ func TestParseConfig(t *testing.T) {
 		"[old.Sub]\n\tv =   inner  spaces   \r\n" +
 		"[a] k = on header\n" +
 		"[b]\n\tcont = one \\\n  two\n" +
-		"[d]\n\tq = \"x\";y\n"
+		"[d]\n\tq = \"x\";y\n" +
+		"[CORE]\n\tx = 2\n[e.F]\n\ty = 3\n" +
+		"# a comment = with \\\n[f]\n\tz = 4\n" +
+		"\tback = a\\\\\n\tafter = 5\n" +
+		"\tjoined = a\\\r\nb\r\n" +
+		"\tquoted = \" x\"\n\ttab =\tv\n"
 	path := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -48,6 +53,14 @@ func TestParseConfig(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("read\n%q\ngit reads\n%q", got, want)
 	}
+	// A BOM before the first header is not part of it.
+	if e := parseConfig([]byte("\xef\xbb\xbf[core]\n\tk = v\n")); len(e) != 1 || e[0].section != "core" {
+		t.Errorf("read %q after a BOM", e)
+	}
+	// A key with no name is not one.
+	if e := parseConfig([]byte("[extensions]\n\t= x\n")); len(e) != 0 {
+		t.Errorf("read %q", e)
+	}
 	// git refuses a header with no end; nothing under it is read.
 	if e := parseConfig([]byte("[c\n\tlost = 1\n")); len(e) != 0 {
 		t.Errorf("read %q under a bad header", e)
@@ -63,7 +76,7 @@ func TestMinimalConfig(t *testing.T) {
 		{"core", "", "worktree", "../.."},
 		{"core", "", "worktree", "/host/path"},
 		{"core", "", "fsmonitor", "touch /tmp/x"},
-		{"user", "", "name", "A \"q\" \\ b"},
+		{"user", "", "name", "A \"q\" \\ b\n\tc"},
 		{"user", "", "email", "a@b"},
 		{"user", "", "signingkey", "k"},
 		{"extensions", "", "objectformat", "sha256"},
@@ -75,7 +88,7 @@ func TestMinimalConfig(t *testing.T) {
 		{"core", "", "repositoryformatversion", "1"},
 		{"core", "", "bare", "false"},
 		{"core", "", "worktree", "../.."},
-		{"user", "", "name", "A \"q\" \\ b"},
+		{"user", "", "name", "A \"q\" \\ b\n\tc"},
 		{"user", "", "email", "a@b"},
 		{"extensions", "", "objectformat", "sha256"},
 	}

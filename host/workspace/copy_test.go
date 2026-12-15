@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"clam/host/workspace"
 )
@@ -105,6 +106,8 @@ func TestCopyLeavesOutIgnored(t *testing.T) {
 	git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
 	git(t, repo, "config", "http.extraHeader", "Authorization: Bearer ghp_secret")
 	git(t, repo, "config", "core.fsmonitor", "touch /tmp/ran")
+	git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(t, repo, "branch", "config-x")
 
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := workspace.Copy(repo, dst); err != nil {
@@ -128,6 +131,9 @@ func TestCopyLeavesOutIgnored(t *testing.T) {
 	if log := git(t, dst, "log", "--format=%s"); log != "first\n" {
 		t.Errorf("git log in the copy: %q", log)
 	}
+	// Refs under remotes and a branch named config-x are refs, not config.
+	git(t, dst, "rev-parse", "--verify", "-q", "origin/main")
+	git(t, dst, "rev-parse", "--verify", "-q", "config-x")
 	git(t, dst, "commit", "-q", "--allow-empty", "-m", "second")
 	if log := git(t, dst, "log", "-1", "--format=%an %ae"); log != "t t@t\n" {
 		t.Errorf("git log in the copy: %q", log)
@@ -316,12 +322,16 @@ func TestCopyKeepsLinksAndModes(t *testing.T) {
 	if err := os.Symlink("../outside", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
+	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(dir, "run.sh"), old, old); err != nil {
+		t.Fatal(err)
+	}
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := workspace.Copy(dir, dst); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(filepath.Join(dst, "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
-		t.Errorf("run.sh: %v %v", info.Mode(), err)
+	if info, err := os.Stat(filepath.Join(dst, "run.sh")); err != nil || info.Mode().Perm() != 0o755 || !info.ModTime().Equal(old) {
+		t.Errorf("run.sh: %v %v %v", info.Mode(), info.ModTime(), err)
 	}
 	if target, err := os.Readlink(filepath.Join(dst, "link")); err != nil || target != "../outside" {
 		t.Errorf("link: %q %v", target, err)
