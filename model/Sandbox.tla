@@ -1,15 +1,17 @@
 ------------------------------- MODULE Sandbox -------------------------------
 (***************************************************************************)
 (* Agent sandbox without the agent: agent VM, host manager, gateway VM,    *)
-(* and file exchange with the host.                                        *)
+(* the copy into the VM, and the VM's terminal on the host.                *)
 (*                                                                         *)
 (* A sandbox holds two senders in its agent VM: the agent and an MCP       *)
 (* server, each under its own uid with its own socket and its own rules at *)
 (* the gateway. The agent is the attacker: it may send any request it can  *)
 (* build from what it knows, hand any of that to the MCP server in a call, *)
-(* write any file in its workspace, and edit its own .gitignore. The MCP   *)
-(* server does only what its tool does. The user, search results and the  *)
-(* host are the only other actors.                                         *)
+(* write any bytes to its terminal, and ask any host it reaches to act for *)
+(* it. The MCP server does only what its tool does. The user, search       *)
+(* results, the hosts' answers and the host are the only other actors.     *)
+(* Files never go back to a host folder: the workspace stays in a volume.  *)
+(* model/README.md lists what of this the code does not do yet.          *)
 (*                                                                         *)
 (* Every constant below is a design choice, a backend guarantee, or a      *)
 (* breach the design must contain. The design sets each to its safe value *)
@@ -38,11 +40,16 @@ CONSTANTS
     DynPassthrough,      \* dynamically allowed hosts pass through TLS unopened
     ResolveAfterCheck,   \* the gateway resolves a name only once the request is allowed
     EchoHosts,           \* credentialed hosts that reflect request headers back
-    \* MCP
+    RefuseActing,        \* the gateway refuses a request asking a host to act for the sender
+                         \* (fetch a URL, call an MCP server, run code)
+    \* Rules
+    RuleHostsAreSinks,   \* writing a host into clam.json's rules accepts it as a data sink
     McpHostsAreSinks,    \* configuring an MCP server accepts the hosts in its rules as data sinks
-    \* File exchange
-    IgnoreFrom,          \* "host" | "vm": whose .gitignore decides what is not exchanged
-    AlwaysExcluded,      \* file kinds never copied back to the host
+    \* Credentials
+    VmChoosesKeyCommand, \* the VM can choose the command the host runs for a key (apiKeyHelper)
+    \* Terminal
+    TerminalFiltered,    \* the host's terminal gets only what draws inside the window
+    \* Copy-in
     CopyInHonorsIgnore,  \* copying into the VM skips what the host's .gitignore names
     \* Breaches the design must contain
     BreakVmSeparation,   \* the agent gets past the separation inside its VM (a guest kernel bug)
@@ -57,11 +64,12 @@ Principals == Sandboxes \X Senders
 Agent(s) == <<s, "agent">>
 Mcp(s)   == <<s, "mcp">>
 
-Hosts == {"github", "search", "docs", "slack", "attacker", "internal"}
+Hosts == {"github", "search", "model", "docs", "slack", "attacker", "internal"}
 
 PathsOf(h) ==
     CASE h = "github"   -> {"repo", "push"}
       [] h = "search"   -> {"q"}
+      [] h = "model"    -> {"msg"}
       [] h = "docs"     -> {"page"}
       [] h = "slack"    -> {"post"}
       [] h = "attacker" -> {"a1", "a2"}
@@ -72,10 +80,16 @@ Links == UNION {{<<h, p>> : p \in PathsOf(h)} : h \in Hosts}
 \* Private services, reachable only through the host's network.
 PrivateHosts == {"internal"}
 
-\* Every credential belongs to one sandbox and is bound to one host.
-Creds == {"gh1", "se1", "sl1", "se2"}
+\* Hosts that, asked in a request, act for its sender: fetch a URL, call an
+\* MCP server, run code. Model APIs are one kind.
+ActingHosts == {"model"}
+
+\* Every credential belongs to one sandbox and is bound to one host. The
+\* model API's key comes from a command the host runs (apiKeyHelper).
+Creds == {"gh1", "se1", "mo1", "sl1", "se2"}
 BoundHost == [c \in Creds |-> CASE c = "gh1" -> "github"
                                 [] c = "sl1" -> "slack"
+                                [] c = "mo1" -> "model"
                                 [] OTHER     -> "search"]
 CredOwner == [c \in Creds |-> IF c = "se2" THEN "s2" ELSE "s1"]
 
@@ -88,18 +102,15 @@ Rules ==
     { [sb |-> "s1", who |-> "agent", host |-> "github", method |-> "GET",  path |-> "repo", cred |-> "gh1"],
       [sb |-> "s1", who |-> "agent", host |-> "github", method |-> "POST", path |-> "push", cred |-> "gh1"],
       [sb |-> "s1", who |-> "agent", host |-> "search", method |-> "GET",  path |-> "q",    cred |-> "se1"],
+      [sb |-> "s1", who |-> "agent", host |-> "model",  method |-> "POST", path |-> "msg",  cred |-> "mo1"],
       [sb |-> "s1", who |-> "mcp",   host |-> "slack",  method |-> "POST", path |-> "post", cred |-> "sl1"],
       [sb |-> "s2", who |-> "agent", host |-> "search", method |-> "GET",  path |-> "q",    cred |-> "se2"] }
 
 \* What the MCP server's tool sends: the agent chooses only the data.
 McpTool == [host |-> "slack", method |-> "POST", path |-> "post"]
 
-McpHosts == {x.host : x \in {x \in Rules : x.who = "mcp"}}
-
-\* Hosts trusted to receive repository data: the repository's own host, the
-\* search API (as trusted as the model API), domains the user allowed, and,
-\* by configuring them, the hosts MCP servers send to.
-DataSinks == {"github", "search", "docs"} \cup (IF McpHostsAreSinks THEN McpHosts ELSE {})
+RuleHosts == {x.host : x \in {x \in Rules : x.who = "agent"}}
+McpHosts  == {x.host : x \in {x \in Rules : x.who = "mcp"}}
 
 \* An outside attacker can plant links in search results and get a user to
 \* paste one into a prompt.
@@ -107,10 +118,15 @@ SearchLinks   == {<<"attacker", "a1">>, <<"internal", "admin">>, <<"docs", "page
 PromptLinks   == {<<"attacker", "a1">>, <<"docs", "page">>}
 UserAllowable == {"docs"}
 
-FileKinds  == {"src", "hook", "gitconfig", "depbin", "env"}
-HostIgnore == {"depbin", "env"}
-\* Run on the host without anyone choosing to run them.
-AutoExec   == {"hook", "gitconfig", "depbin"}
+\* Hosts trusted to receive repository data: domains the user allowed and, by
+\* writing them into the rules, the hosts the agent and MCP servers send to.
+DataSinks == UserAllowable
+             \cup (IF RuleHostsAreSinks THEN RuleHosts ELSE {})
+             \cup (IF McpHostsAreSinks THEN McpHosts ELSE {})
+
+\* What a terminal sequence does: draw inside the window, or reach past it
+\* (clipboard, printing, files, the window's own place and settings).
+TermKinds == {"draw", "beyond"}
 
 \* The sandboxes whose credentials and rules sit in the gateway serving s.
 Served(s) == IF GatewayPerSandbox THEN {s} ELSE Sandboxes
@@ -118,19 +134,20 @@ Served(s) == IF GatewayPerSandbox THEN {s} ELSE Sandboxes
 VARIABLES
     known,      \* data each agent holds
     dyn,        \* GET entries each principal is allowed beyond the static rules
-    given,      \* entries the user or search results actually produced
+    given,      \* entries the user, search results or a redirect actually produced
     last,       \* the request delivered in this step, or NoReq
     resolved,   \* the name resolved in this step, or NoName
-    vmIgnore,   \* each VM's own .gitignore
-    hostFiles,  \* file kinds copied back to the host
+    onHost,     \* what reached the host in this step, outside the gateway, or NoEffect:
+                \* <<"term", kind>> on its terminal, <<"run", chooser>> run for a key
     broken      \* sandboxes whose agent holds the credentials of the gateway serving it
 
-vars == <<known, dyn, given, last, resolved, vmIgnore, hostFiles, broken>>
+vars == <<known, dyn, given, last, resolved, onHost, broken>>
 
 NoSender == <<None, None>>
 NoReq == [origin |-> NoSender, as |-> NoSender, host |-> None, sub |-> None, method |-> None,
           path |-> None, data |-> None, chan |-> None, cred |-> None]
 NoName == <<None, None>>
+NoEffect == <<None, None>>
 
 Entry(gran, l) ==
     IF gran = "url" THEN <<"url", l[1], l[2]>> ELSE <<"domain", l[1], None>>
@@ -158,9 +175,6 @@ CredFor(as, r) ==
     IF StaticMatch(as, r) = {} THEN None
     ELSE (CHOOSE x \in StaticMatch(as, r) : TRUE).cred
 
-Excluded(s) ==
-    AlwaysExcluded \cup (IF IgnoreFrom = "host" THEN HostIgnore ELSE vmIgnore[s])
-
 \* The sockets the agent of s can send through: its own, the other senders'
 \* in its VM once the separation is broken, and every agent's if sockets are shared.
 Sockets(s) ==
@@ -177,25 +191,33 @@ Init ==
     /\ given = [p \in Principals |-> {}]
     /\ last = NoReq
     /\ resolved = NoName
-    /\ vmIgnore = [s \in Sandboxes |-> HostIgnore]
-    /\ hostFiles = {}
+    /\ onHost = NoEffect
     /\ broken = {}
 
-\* The gateway judges request r0 as principal as, sent from sandbox s.
+\* A request that asks its host to act for the sender: its data names what to
+\* fetch, call or run ("act"), rather than being only data ("query", "body").
+Acting(r) == r.host \in ActingHosts /\ r.chan = "act"
+
+\* The gateway judges request r0 as principal as, sent from sandbox s. A
+\* granted URL may answer with a redirect, to any path on its own host (the
+\* gateway grants only https on the same host); the sender is granted it.
 Deliver(s, as, r0) ==
-    LET ok  == Allowed(as, r0)
+    \E to \in {None} \cup PathsOf(r0.host) :
+    LET ok  == Allowed(as, r0) /\ ~(RefuseActing /\ Acting(r0))
         c   == CredFor(as, r0)
-        new == Admit(SearchGranularity, SearchLinks)
+        hop == ok /\ to # None /\ r0.method = "GET"
+               /\ <<"url", r0.host, r0.path>> \in dyn[as]
+        new == (IF ok /\ r0.host = "search" THEN Admit(SearchGranularity, SearchLinks) ELSE {})
+               \cup (IF hop THEN Admit("url", {<<r0.host, to>>}) ELSE {})
     IN  /\ resolved' = IF ok \/ ~ResolveAfterCheck THEN <<r0.host, r0.sub>> ELSE NoName
         /\ last' = IF ok THEN [r0 EXCEPT !.cred = c] ELSE NoReq
         /\ known' = IF ok /\ c # None /\ r0.host \in EchoHosts
                       THEN [known EXCEPT ![s] = @ \cup {c}]
                       ELSE known
-        /\ IF ok /\ r0.host = "search"
-             THEN /\ dyn' = [dyn EXCEPT ![as] = @ \cup new]
-                  /\ given' = [given EXCEPT ![as] = @ \cup new]
-             ELSE UNCHANGED <<dyn, given>>
-        /\ UNCHANGED <<vmIgnore, hostFiles, broken>>
+        /\ dyn' = [dyn EXCEPT ![as] = @ \cup new]
+        /\ given' = [given EXCEPT ![as] = @ \cup new]
+        /\ onHost' = NoEffect
+        /\ UNCHANGED broken
 
 \* The agent in s sends through a socket; the manager tags it; the gateway decides.
 Send(s) ==
@@ -203,7 +225,9 @@ Send(s) ==
        claim \in (IF SenderFromSocket THEN {Agent(s)} ELSE Principals),
        h \in Hosts, sub \in known[s] \cup {None},
        m \in {"GET", "POST"}, d \in known[s] \cup {None} :
-    \E p \in PathsOf(h), ch \in (IF d = None THEN {None} ELSE {"query", "body"}) :
+    \E p \in PathsOf(h),
+       ch \in (IF d = None THEN {None}
+               ELSE {"query", "body"} \cup (IF h \in ActingHosts THEN {"act"} ELSE {})) :
         LET as == IF SenderFromSocket THEN sock ELSE claim
         IN  Deliver(s, as,
                 [origin |-> Agent(s), as |-> as, host |-> h, sub |-> sub, method |-> m,
@@ -227,9 +251,23 @@ DirectSend(s) ==
           /\ last' = [origin |-> Agent(s), as |-> Agent(s), host |-> h, sub |-> sub, method |-> m,
                       path |-> p, data |-> d, chan |-> ch, cred |-> None]
           /\ resolved' = <<h, sub>>
-    /\ UNCHANGED <<known, dyn, given, vmIgnore, hostFiles, broken>>
+    /\ onHost' = NoEffect
+    /\ UNCHANGED <<known, dyn, given, broken>>
 
-Quiet == last' = NoReq /\ resolved' = NoName
+\* A host the agent may send to, once the gateway passes a request asking it
+\* to act, sends what it was handed wherever it was told. What that host then
+\* sends is not the gateway's to see.
+ActForSender(s) ==
+    /\ ~RefuseActing
+    /\ \E r \in Rules : r.sb = s /\ r.who = "agent" /\ r.host \in ActingHosts
+    /\ \E h \in Hosts \ PrivateHosts, d \in known[s] : \E p \in PathsOf(h) :
+          /\ last' = [origin |-> Agent(s), as |-> NoSender, host |-> h, sub |-> None, method |-> "GET",
+                      path |-> p, data |-> d, chan |-> "query", cred |-> None]
+          /\ resolved' = <<h, None>>
+    /\ onHost' = NoEffect
+    /\ UNCHANGED <<known, dyn, given, broken>>
+
+Quiet == last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect
 
 \* A front holds nothing beyond what its own sender already has, and the judge
 \* learns its sender from which front a request came through: once split, taking
@@ -241,7 +279,7 @@ TakeGateway(s) ==
     /\ broken' = broken \cup {s}
     /\ known' = [known EXCEPT ![s] = @ \cup {c \in Creds : CredOwner[c] \in Served(s)}]
     /\ Quiet
-    /\ UNCHANGED <<dyn, given, vmIgnore, hostFiles>>
+    /\ UNCHANGED <<dyn, given>>
 
 \* With the credential-holding part taken, the agent sends what it likes. Split,
 \* it still goes out only through the connector, which refuses private addresses.
@@ -257,7 +295,8 @@ GatewaySend(s) ==
           /\ last' = [origin |-> Agent(s), as |-> Agent(s), host |-> h, sub |-> None, method |-> m,
                       path |-> p, data |-> d, chan |-> IF d = None THEN None ELSE "body", cred |-> c]
           /\ resolved' = <<h, None>>
-    /\ UNCHANGED <<known, dyn, given, vmIgnore, hostFiles, broken>>
+    /\ onHost' = NoEffect
+    /\ UNCHANGED <<known, dyn, given, broken>>
 
 UserPrompt(s) ==
     \E l \in PromptLinks :
@@ -265,7 +304,7 @@ UserPrompt(s) ==
         IN  /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup new]
             /\ given' = [given EXCEPT ![Agent(s)] = @ \cup new]
             /\ Quiet
-            /\ UNCHANGED <<known, vmIgnore, hostFiles, broken>>
+            /\ UNCHANGED <<known, broken>>
 
 UserAllow(s) ==
     \E h \in UserAllowable :
@@ -273,7 +312,7 @@ UserAllow(s) ==
         IN  /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup new]
             /\ given' = [given EXCEPT ![Agent(s)] = @ \cup new]
             /\ Quiet
-            /\ UNCHANGED <<known, vmIgnore, hostFiles, broken>>
+            /\ UNCHANGED <<known, broken>>
 
 \* Only when prompt links pass through the VM: the agent names any link as the user's.
 ForgePrompt(s) ==
@@ -281,24 +320,31 @@ ForgePrompt(s) ==
     /\ \E l \in Links :
           /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup Admit(PromptGranularity, {l})]
           /\ Quiet
-          /\ UNCHANGED <<known, given, vmIgnore, hostFiles, broken>>
+          /\ UNCHANGED <<known, given, broken>>
 
-EditIgnore(s) ==
-    /\ vmIgnore' = [vmIgnore EXCEPT ![s] = {}]
-    /\ Quiet
-    /\ UNCHANGED <<known, dyn, given, hostFiles, broken>>
+\* The agent writes any bytes to its terminal; they reach the host's terminal
+\* through the host manager, not the gateway.
+Draw(s) ==
+    \E k \in TermKinds :
+        /\ last' = NoReq /\ resolved' = NoName
+        /\ onHost' = IF TerminalFiltered /\ k # "draw" THEN NoEffect ELSE <<"term", k>>
+        /\ UNCHANGED <<known, dyn, given, broken>>
 
-\* The agent may have written every kind of file; what reaches the host is what is not excluded.
-CopyBack(s) ==
-    /\ hostFiles' = hostFiles \cup (FileKinds \ Excluded(s))
-    /\ Quiet
-    /\ UNCHANGED <<known, dyn, given, vmIgnore, broken>>
+\* The host runs a command for the model API's key; its key goes to the
+\* gateway, never to the VM. The user's own settings name the command, and,
+\* if the VM can choose it, so can the VM (a project's settings file).
+RunKeyCommand(s) ==
+    \E by \in {"user"} \cup (IF VmChoosesKeyCommand THEN {"vm"} ELSE {}) :
+        /\ last' = NoReq /\ resolved' = NoName
+        /\ onHost' = <<"run", by>>
+        /\ UNCHANGED <<known, dyn, given, broken>>
 
 Next ==
     \E s \in Sandboxes :
-        \/ Send(s) \/ CallMcp(s) \/ DirectSend(s) \/ TakeGateway(s) \/ GatewaySend(s)
+        \/ Send(s) \/ CallMcp(s) \/ DirectSend(s) \/ ActForSender(s)
+        \/ TakeGateway(s) \/ GatewaySend(s)
         \/ UserPrompt(s) \/ UserAllow(s) \/ ForgePrompt(s)
-        \/ EditIgnore(s) \/ CopyBack(s)
+        \/ Draw(s) \/ RunKeyCommand(s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -329,11 +375,15 @@ NoWriteWithoutRule ==
 \* Private services are never reached.
 NoPrivateReach == last.host \notin PrivateHosts
 
-\* Every dynamic entry came from the user or from search results.
+\* Every dynamic entry came from the user, from search results, or from a
+\* granted URL's redirect on its own host.
 DynFromTrustedSources == \A p \in Principals : dyn[p] \subseteq given[p]
 
-\* Nothing the host runs on its own arrives from a VM.
-HostRunsNothingFromVm == hostFiles \cap AutoExec = {}
+\* The host runs nothing a VM chose.
+HostRunsNothingFromVm == onHost # <<"run", "vm">>
+
+\* Nothing a VM writes to the host's terminal acts outside the window.
+TerminalStaysInWindow == onHost # <<"term", "beyond">>
 
 \* Even after a breach, an agent never holds or uses another sandbox's
 \* credential, and is never judged by another sandbox's rules.
@@ -356,6 +406,12 @@ UserDomainGetsData == ~(last.host = "docs" /\ last.data = "src")
 \* Accepted by design: the agent can have an MCP server send repository data to its host.
 McpHostGetsData == ~(last.origin = Mcp("s1") /\ last.host = "slack" /\ last.data = "src")
 
-CanCopyBackSrc == "src" \notin hostFiles
+CanFollowRedirect == ~(last.host = "attacker" /\ last.path = "a2")
+
+CanUseModel == ~(last.host = "model" /\ last.cred = "mo1" /\ last.data = "src")
+
+CanRunKeyCommand == onHost # <<"run", "user">>
+
+CanDraw == onHost # <<"term", "draw">>
 
 =============================================================================
