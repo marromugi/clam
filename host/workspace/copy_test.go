@@ -1,0 +1,247 @@
+package workspace_test
+
+import (
+	"bytes"
+	"fmt"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"clam/host/workspace"
+)
+
+// isolate keeps the user's own git config out of the test, for git and for
+// Copy alike, and gives both the excludes file the test writes.
+func isolate(t *testing.T) (globalExcludes string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	global := filepath.Join(home, "gitconfig")
+	excludes := filepath.Join(home, "excludes")
+	write(t, global, "[core]\n\texcludesFile = ~/excludes\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	return excludes
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+// files lists the files and links below dir, .git and what is in it aside.
+func files(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.Name() == ".git" {
+			if e.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !e.IsDir() {
+			rel, _ := filepath.Rel(dir, path)
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestCopyLeavesOutIgnored(t *testing.T) {
+	excludes := isolate(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	write(t, filepath.Join(repo, ".gitignore"), ".env\n*.key\n")
+	write(t, filepath.Join(repo, "app", ".gitignore"), "local/\n!keep.key\n")
+	write(t, filepath.Join(repo, "main.go"), "package main\n")
+	write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
+	write(t, filepath.Join(repo, "app", "app.go"), "package app\n")
+	write(t, filepath.Join(repo, "app", "local", "settings.json"), "{}\n")
+	write(t, filepath.Join(repo, "app", "deep", "id.key"), "secret\n")
+	write(t, filepath.Join(repo, "app", "keep.key"), "public\n")
+	write(t, filepath.Join(repo, "app", "notes.txt"), "untracked\n")
+	write(t, filepath.Join(repo, "scratch.tmp"), "mine\n")
+	write(t, excludes, "*.tmp\n")
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".git", "info", "exclude"), "/app/notes.local\n")
+	write(t, filepath.Join(repo, "app", "notes.local"), "mine\n")
+	git(t, repo, "add", ".gitignore", "app/.gitignore", "main.go", "app/app.go")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first")
+	git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
+	git(t, repo, "config", "http.extraHeader", "Authorization: Bearer ghp_secret")
+	git(t, repo, "config", "core.fsmonitor", "touch /tmp/ran")
+
+	dst := filepath.Join(t.TempDir(), "copy")
+	if err := workspace.Copy(repo, dst); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".gitignore", "app/.gitignore", "app/app.go", "app/keep.key", "app/notes.txt", "main.go"}
+	if got := files(t, dst); !slices.Equal(got, want) {
+		t.Errorf("copied %q, want %q", got, want)
+	}
+
+	config, err := os.ReadFile(filepath.Join(dst, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"secret", "fsmonitor", "remote", "extraheader"} {
+		if bytes.Contains(bytes.ToLower(config), []byte(s)) {
+			t.Errorf(".git/config has %q:\n%s", s, config)
+		}
+	}
+	// The copy is a repository git reads, its history there.
+	if log := git(t, dst, "log", "--format=%s"); log != "first\n" {
+		t.Errorf("git log in the copy: %q", log)
+	}
+	if st := git(t, dst, "status", "--porcelain"); st != "?? app/keep.key\n?? app/notes.txt\n" {
+		t.Errorf("git status in the copy:\n%s", st)
+	}
+}
+
+// A folder below the repository's root is held to the .gitignore files
+// above it, and goes in even when they name it.
+func TestCopySubfolder(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".gitignore"), ".env\nbuild/\n")
+	write(t, filepath.Join(repo, "build", "sub", ".env"), "TOKEN=secret\n")
+	write(t, filepath.Join(repo, "build", "sub", "out.txt"), "out\n")
+	dst := filepath.Join(t.TempDir(), "copy")
+	if err := workspace.Copy(filepath.Join(repo, "build", "sub"), dst); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, dst); !slices.Equal(got, []string{"out.txt"}) {
+		t.Errorf("copied %q", got)
+	}
+}
+
+// Copy leaves out what git leaves out, for patterns made up at random.
+func TestCopyMatchesGit(t *testing.T) {
+	excludes := isolate(t)
+	names := []string{"a", "b", "B", "ab", ".env", "x.env", "e.log", "d", "[a]", "a b", "c*"}
+	tokens := []string{"a", "b", "B", "*", "*", "**", "?", "/", "/", "[ab]", "[!a]", "[a-c]", "[[:upper:]]", ".env", "d", "e", ".", "\\*", "\\[", "x", " ", "\\ "}
+	n := 200
+	if testing.Short() {
+		n = 20
+	}
+	for seed := range n {
+		r := rand.New(rand.NewPCG(uint64(seed), 1))
+		pick := func(s []string) string { return s[r.IntN(len(s))] }
+		patterns := func() string {
+			var b strings.Builder
+			for range 1 + r.IntN(4) {
+				if r.IntN(4) == 0 {
+					b.WriteString("!")
+				}
+				for range 1 + r.IntN(4) {
+					b.WriteString(pick(tokens))
+				}
+				if r.IntN(5) == 0 {
+					b.WriteString("\r")
+				}
+				b.WriteString("\n")
+			}
+			return b.String()
+		}
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			for range 12 {
+				var parts []string
+				for range 1 + r.IntN(3) {
+					parts = append(parts, pick(names))
+				}
+				p := filepath.Join(repo, filepath.Join(parts...))
+				if os.MkdirAll(filepath.Dir(p), 0o755) == nil {
+					os.WriteFile(p, nil, 0o644)
+				}
+			}
+			var gitignores []string
+			filepath.WalkDir(repo, func(path string, e fs.DirEntry, err error) error {
+				if e.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				if e.IsDir() && r.IntN(2) == 0 {
+					gitignores = append(gitignores, filepath.Join(path, ".gitignore"))
+				}
+				return nil
+			})
+			for _, g := range gitignores {
+				write(t, g, patterns())
+			}
+			write(t, filepath.Join(repo, ".git", "info", "exclude"), patterns())
+			write(t, excludes, patterns())
+
+			want := strings.Split(strings.TrimSuffix(git(t, repo, "ls-files", "-o", "--exclude-standard", "-z"), "\x00"), "\x00")
+			if want[0] == "" {
+				want = nil
+			}
+			slices.Sort(want)
+			dst := filepath.Join(t.TempDir(), "copy")
+			if err := workspace.Copy(repo, dst); err != nil {
+				t.Fatal(err)
+			}
+			if got := files(t, dst); !slices.Equal(got, want) {
+				var ig strings.Builder
+				for _, g := range append(gitignores, filepath.Join(repo, ".git", "info", "exclude"), excludes) {
+					b, _ := os.ReadFile(g)
+					fmt.Fprintf(&ig, "%s:\n%q\n", g, b)
+				}
+				t.Errorf("copied %q\ngit lists %q\n%s", got, want, ig.String())
+			}
+		})
+	}
+}
+
+func TestCopyKeepsLinksAndModes(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "run.sh"), "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "copy")
+	if err := workspace.Copy(dir, dst); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(dst, "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
+		t.Errorf("run.sh: %v %v", info.Mode(), err)
+	}
+	if target, err := os.Readlink(filepath.Join(dst, "link")); err != nil || target != "../outside" {
+		t.Errorf("link: %q %v", target, err)
+	}
+}
