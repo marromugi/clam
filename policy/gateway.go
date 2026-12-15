@@ -90,6 +90,11 @@ type Rule struct {
 	// Credential names the Credential added to the request; its host must be
 	// the rule's, and the scheme https.
 	Credential string `json:"credential,omitempty"`
+	// GitPush makes the rule one for git pushes over HTTP: a push the judge
+	// cannot read, push options and signed pushes included, is refused; which
+	// refs it changes is not looked at. The rule's only method is POST and its
+	// path a repository's git-receive-pack.
+	GitPush bool `json:"gitPush,omitempty"`
 	// MessagesAPI makes the rule one for the Claude Messages API: a request
 	// that has the API's servers fetch, call or run something is refused. The
 	// rule's only method is POST.
@@ -137,10 +142,12 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: path prefix %q must start with /", i, r.PathPrefix)
 		case slices.ContainsFunc(r.ResultLinks, func(p string) bool { return !resultPath.MatchString(p) }):
 			return fmt.Errorf("rule %d: result links %q: want keys joined by dots, such as a.b[].c", i, r.ResultLinks)
-		case r.MessagesAPI && !slices.Equal(r.Methods, []string{"POST"}):
-			return fmt.Errorf("rule %d: messagesApi: want POST only", i)
-		case r.GeminiAPI && (r.MessagesAPI || !slices.Equal(r.Methods, []string{"POST"})):
-			return fmt.Errorf("rule %d: geminiApi: want POST only, and no messagesApi", i)
+		case r.GitPush && (!slices.Equal(r.Methods, []string{"POST"}) || !strings.HasSuffix(r.PathPrefix, "/git-receive-pack")):
+			return fmt.Errorf("rule %d: gitPush: want POST to a git-receive-pack", i)
+		case r.MessagesAPI && (r.GitPush || !slices.Equal(r.Methods, []string{"POST"})):
+			return fmt.Errorf("rule %d: messagesApi: want POST only, and no gitPush", i)
+		case r.GeminiAPI && (r.GitPush || r.MessagesAPI || !slices.Equal(r.Methods, []string{"POST"})):
+			return fmt.Errorf("rule %d: geminiApi: want POST only, and no gitPush or messagesApi", i)
 		case r.Credential != "" && (r.Scheme != "https" || credentialHost[r.Credential] != r.Host):
 			return fmt.Errorf("rule %d: credential %q is not for https on %s", i, r.Credential, r.Host)
 		}

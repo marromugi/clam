@@ -54,7 +54,7 @@ func TestRepoApply(t *testing.T) {
 		for _, rule := range spec.Rules {
 			if strings.HasSuffix(rule.PathPrefix, "git-receive-pack") {
 				pushes++
-				if c.repo.Branch == "" || rule.Methods[0] != "POST" {
+				if c.repo.Branch == "" || !rule.GitPush {
 					t.Errorf("%+v: rule %+v", c.repo, rule)
 				}
 			}

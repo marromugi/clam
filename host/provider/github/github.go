@@ -68,13 +68,13 @@ func (r Repo) host() string {
 
 // rules let the agent fetch r and, with a Branch, push to it.
 func (r Repo) rules() []policy.Rule {
-	rule := func(method, path string) policy.Rule {
+	rule := func(method, path string, push bool) policy.Rule {
 		return policy.Rule{Host: r.host(), Methods: []string{method},
-			PathPrefix: "/" + r.Name + ".git/" + path, Credential: r.Credential}
+			PathPrefix: "/" + r.Name + ".git/" + path, Credential: r.Credential, GitPush: push}
 	}
-	rules := []policy.Rule{rule("GET", "info/refs"), rule("POST", "git-upload-pack")}
+	rules := []policy.Rule{rule("GET", "info/refs", false), rule("POST", "git-upload-pack", false)}
 	if r.Branch != "" {
-		rules = append(rules, rule("POST", "git-receive-pack"))
+		rules = append(rules, rule("POST", "git-receive-pack", true))
 	}
 	return rules
 }

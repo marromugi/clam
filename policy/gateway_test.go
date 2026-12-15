@@ -33,8 +33,12 @@ func TestGatewayValidate(t *testing.T) {
 		"both with no name":          func(g *Gateway) { g.Credentials[0].Kind = HeaderAndBearer },
 		"bearer with a name":         func(g *Gateway) { g.Credentials[0].Header = "X-Api-Key" },
 		"header name with a newline": func(g *Gateway) { g.Credentials[0].Kind, g.Credentials[0].Header = Header, "X\r\nY" },
-		"messages API with GET":      func(g *Gateway) { g.Rules[0].MessagesAPI = true },
-		"Gemini API with GET":        func(g *Gateway) { g.Rules[0].GeminiAPI = true },
+		"git push with GET": func(g *Gateway) {
+			g.Rules[0].GitPush, g.Rules[0].PathPrefix = true, "/a.git/git-receive-pack"
+		},
+		"git push elsewhere":    func(g *Gateway) { g.Rules[0].GitPush, g.Rules[0].Methods = true, []string{"POST"} },
+		"messages API with GET": func(g *Gateway) { g.Rules[0].MessagesAPI = true },
+		"Gemini API with GET":   func(g *Gateway) { g.Rules[0].GeminiAPI = true },
 		"both APIs": func(g *Gateway) {
 			g.Rules[0].Methods, g.Rules[0].MessagesAPI, g.Rules[0].GeminiAPI = []string{"POST"}, true, true
 		},
