@@ -61,6 +61,22 @@ With `-p` it works on the prompt and ends, asking nobody; clam prints what it sa
 
 `tools/claude-image` makes `clam-claude:latest`: an Alpine with Claude Code, `git`, Node and any other package you name, such as `go`.
 
+### Antigravity CLI
+
+```bash
+tools/antigravity-image
+bin/clam antigravity -repo owner/name -push
+bin/clam antigravity -dir ./project -p "fix the failing test"
+```
+
+`clam antigravity` runs Google's Antigravity CLI, `agy`, the same way: in this terminal, or with `-p` on the prompt alone, printing its answer. It uses a Gemini API key of Google AI Studio, from `GEMINI_API_KEY`, the macOS keychain (`clam key set gemini`), or asked for. The options are those of `clam claude`, without `-key-helper`; `-model` takes a name as agy lists it, such as `"Gemini 3.6 Flash (Low)"`. A key of the free tier cannot use every model.
+
+- agy asks for a color scheme and for your agreement to Google's terms each time it opens in this terminal, as the VM starts with no settings. With `-p` it asks neither.
+- Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in Google AI Studio: clam has none.
+- The gateway refuses requests that have the Gemini API search the web, read a URL or run code, as for Claude. What agy sends to Google besides the model, usage statistics and update checks, is refused too.
+
+`tools/antigravity-image` makes `clam-antigravity:latest`: an Alpine with agy, of a version and checksum the script names, `git` and any other package you name.
+
 ### clam.json
 
 `clam.json` says what the sandbox is and what it may reach:
@@ -105,7 +121,9 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/sandbox` | starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets; makes each sandbox's CA. It knows nothing of the services the agent reaches or the program it runs |
 | `host/provider/github` | a clone of a GitHub repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token |
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
+| `host/provider/google` | the Gemini API's generateContent, the same way |
 | `host/harness/claude` | Claude Code as the agent: its command, environment and first state, and the key Claude Code's `apiKeyHelper` prints |
+| `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
 | `host/credential` | where a secret is looked for: the environment, the keychain, then the user |
 | `host/keychain` | keeps clam's keys in the macOS keychain |
 | `host/terminal` | shows an agent's terminal in the one clam runs in, leaving out what would act outside the window |
@@ -115,7 +133,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 
 A request goes out when one of these allows it, for its sender alone:
 
-- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes can also say which branches: the judge reads the refs a push changes and refuses any other, and any push it cannot read. One for the Claude API (`messagesApi`) lets through only requests that stay between the sender and the model.
+- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes can also say which branches: the judge reads the refs a push changes and refuses any other, and any push it cannot read. One for the Claude API (`messagesApi`) or the Gemini API (`geminiApi`) lets through only requests that stay between the sender and the model: none that has the API's servers search, fetch, call or run something, and for Gemini none with a key of its own in the query.
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
 
@@ -146,7 +164,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `tools/claude-image`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `tools/claude-image`. `TestAntigravity` does the same for agy with the image of `tools/antigravity-image`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
 
 ## Limits of the contract tests
 

@@ -52,6 +52,14 @@ func TestClaude(t *testing.T) {
 	sandboxvm.TestClaude(t, New(), image)
 }
 
+func TestAntigravity(t *testing.T) {
+	const image = "clam-antigravity:latest"
+	if _, err := run(context.Background(), "image", "inspect", image); err != nil {
+		t.Skip("no " + image + ": make it with tools/antigravity-image")
+	}
+	sandboxvm.TestAntigravity(t, New(), image)
+}
+
 func TestAgentVM(t *testing.T) {
 	agentvm.Test(t, New(), image())
 }

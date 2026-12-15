@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"clam/host/backend/applecontainer"
+	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
@@ -66,7 +67,10 @@ const usage = `usage:
   clam run -dir folder [-config clam.json] [-out folder] -- command...
   clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
   clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
+  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
+  clam antigravity -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
   clam key set|delete anthropic
+  clam key set|delete gemini
   clam key set|delete github owner/name`
 
 func main() {
@@ -77,7 +81,7 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) < 2 || os.Args[1] != "run" && os.Args[1] != "claude" {
+	if len(os.Args) < 2 || os.Args[1] != "run" && os.Args[1] != "claude" && os.Args[1] != "antigravity" {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
@@ -96,25 +100,35 @@ type options struct {
 	out     string       // absolute
 	outSet  bool         // out was asked for
 	command []string
-	claude  *claude.Claude // in place of command; nil for `clam run`
-	helper  string         // -key-helper
+	claude  *claude.Claude   // in place of command; nil but for `clam claude`
+	agy     *antigravity.Agy // in place of command; nil but for `clam antigravity`
+	helper  string           // -key-helper
 }
 
-// parse reads the arguments of `clam run`, or of `clam claude`.
+// parse reads the arguments of `clam run`, `clam claude` or `clam antigravity`.
 func parse(verb string, args []string) (options, error) {
 	var o options
 	var repo github.Repo
 	var push bool
 	var cl claude.Claude
+	var ag antigravity.Agy
+	var printing *bool // an agent's; nil for `clam run`
+	var prompt *string // likewise
 	flags := flag.NewFlagSet("clam "+verb, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprintln(os.Stderr, usage); flags.PrintDefaults() }
-	if verb == "claude" {
-		o.claude = &cl
+	switch verb {
+	case "claude":
+		o.claude, printing, prompt = &cl, &cl.Print, &cl.Prompt
 		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
 		flags.BoolVar(&cl.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
 		flags.StringVar(&o.helper, "key-helper", "", "shell command, run here, that prints the API key (default Claude Code's apiKeyHelper setting)")
 		flags.StringVar(&cl.Model, "model", "", "model for Claude Code to use (default its own)")
-	} else {
+	case "antigravity":
+		o.agy, printing, prompt = &ag, &ag.Print, &ag.Prompt
+		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
+		flags.BoolVar(&ag.Print, "p", false, "work on the prompt and end, in place of opening agy")
+		flags.StringVar(&ag.Model, "model", "", "model for agy to use, as agy lists it, such as \"Gemini 3.6 Flash (Low)\" (default its own)")
+	default:
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
 	}
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of")
@@ -132,15 +146,15 @@ func parse(verb string, args []string) (options, error) {
 		return o, errors.New("want -dir or -repo, and not both")
 	case o.dir != "" && (repo.Ref != "" || push):
 		return o, errors.New("-ref and -push go only with -repo")
-	case o.claude != nil && len(o.command) > 1:
+	case prompt != nil && len(o.command) > 1:
 		return o, fmt.Errorf("want one prompt, in quotes, after the options; got %d arguments", len(o.command))
-	case cl.Print && len(o.command) == 0:
+	case printing != nil && *printing && len(o.command) == 0:
 		return o, errors.New("-p wants a prompt")
-	case o.claude == nil && len(o.command) == 0:
+	case prompt == nil && len(o.command) == 0:
 		return o, errors.New("no command")
 	}
-	if o.claude != nil && len(o.command) == 1 {
-		cl.Prompt, o.command = o.command[0], nil
+	if prompt != nil && len(o.command) == 1 {
+		*prompt, o.command = o.command[0], nil
 	}
 	if repo.Name != "" {
 		if push {
@@ -187,7 +201,7 @@ func run(verb string, args []string) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
-	inTerminal := o.claude != nil && !o.claude.Print
+	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
 	}
@@ -211,6 +225,9 @@ func run(verb string, args []string) (code int, err error) {
 		}
 		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout}
+	} else if o.agy != nil {
+		spec, err = agySpec(o.config, o.repo, *o.agy, userKeys())
+		stdout = &plain{w: os.Stdout}
 	} else {
 		spec, err = openConfig(o.config, "", o.repo, os.Getenv)
 		spec.Command = o.command

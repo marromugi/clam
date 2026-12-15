@@ -10,6 +10,7 @@ import (
 	"clam/host/keychain"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/google"
 	"clam/host/terminal"
 	"clam/protocol"
 )
@@ -65,10 +66,12 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 	case len(args) < 2 || args[0] != "set" && args[0] != "delete":
 	case args[1] == "anthropic" && len(args) == 2:
 		return args[0], anthropic.APIKey, nil
+	case args[1] == "gemini" && len(args) == 2:
+		return args[0], google.APIKey, nil
 	case args[1] == "github" && len(args) == 3:
 		return args[0], github.Token(args[2]), (github.Repo{Name: args[2]}).Validate()
 	}
-	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic` or `github owner/name`")
+	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `gemini` or `github owner/name`")
 }
 
 func runKey(args []string) error {

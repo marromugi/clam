@@ -38,8 +38,12 @@ func TestGatewayValidate(t *testing.T) {
 		},
 		"push prefix elsewhere": func(g *Gateway) { g.Rules[0].PushPrefix, g.Rules[0].Methods = "refs/heads/clam/", []string{"POST"} },
 		"messages API with GET": func(g *Gateway) { g.Rules[0].MessagesAPI = true },
-		"bad result path":       func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
-		"relative prefix":       func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
+		"Gemini API with GET":   func(g *Gateway) { g.Rules[0].GeminiAPI = true },
+		"both APIs": func(g *Gateway) {
+			g.Rules[0].Methods, g.Rules[0].MessagesAPI, g.Rules[0].GeminiAPI = []string{"POST"}, true, true
+		},
+		"bad result path": func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
+		"relative prefix": func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
 	} {
 		g := good()
 		breakIt(&g)

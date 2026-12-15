@@ -9,9 +9,11 @@ import (
 	"strings"
 
 	"clam/host/credential"
+	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
@@ -104,23 +106,44 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
 // empty, with what Claude Code needs. Its key is c's, else one of ks.
 func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
+	c.Push = repo != nil && repo.Branch != ""
+	return agentSpec(path, claudeImage, repo, ks, func(spec *sandbox.Spec) (err error) {
+		if c.Key.Value == "" {
+			if c.Key.Value, err = ks.Get(anthropic.APIKey, true); err != nil {
+				return err
+			}
+		}
+		return c.Apply(spec)
+	})
+}
+
+// agySpec is the spec of `clam antigravity`: the config at path, which may be
+// empty, with what agy needs. Its key is one of ks.
+func agySpec(path string, repo *github.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
+	a.Push = repo != nil && repo.Branch != ""
+	return agentSpec(path, agyImage, repo, ks, func(spec *sandbox.Spec) (err error) {
+		if a.Key.Value, err = ks.Get(google.APIKey, true); err != nil {
+			return err
+		}
+		return a.Apply(spec)
+	})
+}
+
+// agentSpec is the config at path, which may be empty, with image as the
+// default, an agent's command as apply makes it, and the repository's token
+// from ks when the config names none.
+func agentSpec(path, image string, repo *github.Repo, ks credential.Keys, apply func(*sandbox.Spec) error) (sandbox.Spec, error) {
 	var spec sandbox.Spec
 	var err error
 	if path == "" {
-		spec, err = readConfig(strings.NewReader("{}"), claudeImage, repo, ks.Getenv)
+		spec, err = readConfig(strings.NewReader("{}"), image, repo, ks.Getenv)
 	} else {
-		spec, err = openConfig(path, claudeImage, repo, ks.Getenv)
+		spec, err = openConfig(path, image, repo, ks.Getenv)
 	}
 	if err != nil {
 		return spec, err
 	}
-	if c.Key.Value == "" {
-		if c.Key.Value, err = ks.Get(anthropic.APIKey, true); err != nil {
-			return spec, err
-		}
-	}
-	c.Push = repo != nil && repo.Branch != ""
-	if err := c.Apply(&spec); err != nil {
+	if err := apply(&spec); err != nil {
 		return spec, err
 	}
 	if repo == nil || repo.Credential != "" {
@@ -133,8 +156,11 @@ func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.K
 	return spec, repo.UseToken(&spec, token)
 }
 
-// claudeImage is what tools/claude-image makes.
-const claudeImage = "clam-claude:latest"
+// The images tools/claude-image and tools/antigravity-image make.
+const (
+	claudeImage = "clam-claude:latest"
+	agyImage    = "clam-antigravity:latest"
+)
 
 func openConfig(path, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, error) {
 	f, err := os.Open(path)

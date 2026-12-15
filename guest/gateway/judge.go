@@ -116,6 +116,12 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
 		}
 	}
+	if rule.GeminiAPI {
+		if err := checkGemini(req); err != nil {
+			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
+		}
+	}
 	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())

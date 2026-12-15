@@ -20,9 +20,11 @@ import (
 	"time"
 
 	"clam/host/backend"
+	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/internal/linuxbuild"
 	"clam/policy"
@@ -276,6 +278,56 @@ func TestClaude(t *testing.T, b backend.Backend, image string) {
 		t.Errorf("exit code %d, %v, want 1", code, err)
 	}
 	for _, want := range []string{`messages with the tool type "web_fetch_20260318"`, `"subtype":"init"`, "Invalid API key"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in the output", want)
+		}
+	}
+	if strings.Contains(out.String(), key) {
+		t.Error("the agent has the key")
+	}
+	if t.Failed() {
+		t.Logf("output:\n%.4000s", out.String())
+	}
+}
+
+// TestAntigravity runs agy, as antigravity.Agy has it, with a made-up key: the
+// gateway passes its request on with the key, and Google refuses the key.
+func TestAntigravity(t *testing.T, b backend.Backend, image string) {
+	needInternet(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	const key = "AIza-made-up"
+	spec := sandbox.Spec{
+		Image:     image,
+		Workspace: filepath.Join(dir, "workspace"),
+		Env:       []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + sandbox.Home},
+		PidsMax:   1024, MemoryMiB: 2048,
+	}
+	if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (antigravity.Agy{Prompt: "hello", Print: true, Push: true, Key: google.Key{Value: key}}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Command = append([]string{"/bin/sh", "-c", `env
+		curl -s https://generativelanguage.googleapis.com/v1beta/models/m:generateContent -H 'Content-Type: application/json' -d '{"tools": [{"googleSearch": {}}]}'
+		"$@"; code=$?
+		cat "$HOME/.gemini/GEMINI.md"
+		exit $code`, "sh"}, spec.Command...)
+	buildInits(t, ctx, dir, &spec)
+	s, err := sandbox.Start(ctx, b, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	if err := google.GiveKey(ctx, s, key+"-2"); err != nil {
+		t.Errorf("a new key: %v", err)
+	}
+	var out bytes.Buffer
+	if code, err := s.Wait(ctx, &out); code != 3 || err != nil {
+		t.Errorf("exit code %d, %v, want 3", code, err)
+	}
+	for _, want := range []string{`field "googleSearch" not allowed`, "API_KEY_INVALID", "Commit your work"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in the output", want)
 		}

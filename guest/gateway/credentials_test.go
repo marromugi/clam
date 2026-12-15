@@ -17,6 +17,7 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
@@ -362,5 +363,58 @@ func TestGitHeadersPassed(t *testing.T) {
 		if got := p.seen.last.Get(name); got != value {
 			t.Errorf("upstream saw %s %q, want %q", name, got, value)
 		}
+	}
+}
+
+// agy's requests go through as google.Key's rule has them: with the key, and
+// not when they would have the API search, fetch, or use another key.
+func TestGeminiAPI(t *testing.T) {
+	spec := sandbox.Spec{}
+	if err := (google.Key{Value: "AIza-real"}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	// The test's upstream has its own name.
+	rule, credential := spec.Rules[0], spec.Credentials[0]
+	rule.Host, credential.Host = "example.com", "example.com"
+	p := start(t, []policy.Rule{rule}, credential)
+	p.give(t, credential.Name, spec.Secrets[0].Value)
+	post := func(path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest("POST", "https://example.com"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"Content-Type": "application/json", "X-Goog-Api-Key": "stand-in", "X-Goog-User-Project": "other", "Authorization": "Bearer other"} {
+			req.Header.Set(name, value)
+		}
+		resp, err := p.client("agent").Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		text, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(text)
+	}
+	const stream = "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent"
+	if code, text := post(stream+"?alt=sse", `{"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}`); code != 200 {
+		t.Fatalf("%d %s", code, text)
+	}
+	for name, want := range map[string]string{"X-Goog-Api-Key": "AIza-real", "X-Goog-User-Project": "", "Authorization": ""} {
+		if got := p.seen.last.Get(name); got != want {
+			t.Errorf("upstream saw %s %q, want %q", name, got, want)
+		}
+	}
+	for path, body := range map[string]string{
+		stream:                         `{"tools": [{"googleSearch": {}}]}`,
+		stream + "?key=AIza-other":     `{}`,
+		"/v1beta/models/m:countTokens": `{}`,
+		"/v1beta/files":                `{}`,
+	} {
+		if code, text := post(path, body); code != 403 {
+			t.Errorf("%s %s: %d %s, want 403", path, body, code, text)
+		}
+	}
+	if n := len(p.seen.list()); n != 1 {
+		t.Errorf("upstream got %d requests, want 1", n)
 	}
 }

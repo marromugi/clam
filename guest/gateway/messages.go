@@ -26,13 +26,7 @@ var (
 // checkMessages refuses a Messages API request with anything but the above,
 // and one a server could read differently than it does.
 func checkMessages(req Request) error {
-	if v := req.Header.Values("Content-Encoding"); len(v) > 0 {
-		return fmt.Errorf("messages with Content-Encoding %q", v)
-	}
-	if v := req.Header.Values("Content-Type"); !slices.Equal(v, []string{"application/json"}) {
-		return fmt.Errorf("messages with Content-Type %q, want application/json", v)
-	}
-	body, err := readObject(req.Body)
+	body, err := jsonBody(req)
 	if err != nil {
 		return fmt.Errorf("messages: %w", err)
 	}
@@ -41,7 +35,7 @@ func checkMessages(req Request) error {
 	}
 	tools, err := list(body, "tools")
 	if err != nil {
-		return err
+		return fmt.Errorf("messages: %w", err)
 	}
 	for _, t := range tools {
 		// The sender runs a custom tool itself; the other types name one of the
@@ -55,7 +49,7 @@ func checkMessages(req Request) error {
 	}
 	messages, err := list(body, "messages")
 	if err != nil {
-		return err
+		return fmt.Errorf("messages: %w", err)
 	}
 	for i, m := range messages {
 		if err := onlyFields(m, messageFields); err != nil {
@@ -118,6 +112,18 @@ func checkSource(source any) error {
 	return fmt.Errorf("source type %.60q not allowed", fmt.Sprint(s["type"]))
 }
 
+// jsonBody is req's body, one JSON object sent as it is: a server reads it as
+// the gateway does.
+func jsonBody(req Request) (map[string]any, error) {
+	if v := req.Header.Values("Content-Encoding"); len(v) > 0 {
+		return nil, fmt.Errorf("Content-Encoding %q", v)
+	}
+	if v := req.Header.Values("Content-Type"); !slices.Equal(v, []string{"application/json"}) {
+		return nil, fmt.Errorf("Content-Type %q, want application/json", v)
+	}
+	return readObject(req.Body)
+}
+
 func onlyFields(o map[string]any, allowed []string) error {
 	for name := range o {
 		if !slices.Contains(allowed, name) {
@@ -135,13 +141,13 @@ func list(o map[string]any, name string) ([]map[string]any, error) {
 	}
 	items, ok := v.([]any)
 	if !ok {
-		return nil, fmt.Errorf("messages: %s is no list", name)
+		return nil, fmt.Errorf("%s is no list", name)
 	}
 	var out []map[string]any
 	for _, i := range items {
 		object, ok := i.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("messages: %s holds something other than objects", name)
+			return nil, fmt.Errorf("%s holds something other than objects", name)
 		}
 		out = append(out, object)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"clam/host/credential"
+	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
@@ -98,6 +99,18 @@ func TestParseClaude(t *testing.T) {
 	}
 	if o, err := parse("claude", []string{"-dir", "."}); err != nil || o.claude.Prompt != "" || o.claude.Print {
 		t.Errorf("no prompt: %+v, %v", o.claude, err)
+	}
+}
+
+func TestParseAntigravity(t *testing.T) {
+	o, err := parse("antigravity", []string{"-repo", "me/x", "-push", "-model", "m", "-p", "fix it"})
+	if err != nil || o.claude != nil || *o.agy != (antigravity.Agy{Prompt: "fix it", Print: true, Model: "m"}) || o.config != "" {
+		t.Errorf("%+v, %v", o, err)
+	}
+	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "it"}, {"-dir", ".", "-key-helper", "x"}} {
+		if _, err := parse("antigravity", args); err == nil {
+			t.Errorf("%q accepted", args)
+		}
 	}
 }
 
@@ -207,6 +220,32 @@ func TestClaudeSpec(t *testing.T) {
 	}
 	delete(env, "ANTHROPIC_API_KEY")
 	if _, err := claudeSpec("", nil, claude.Claude{Prompt: "p"}, ks); err == nil {
+		t.Error("no key accepted")
+	}
+}
+
+func TestAgySpec(t *testing.T) {
+	env := map[string]string{"GEMINI_API_KEY": "AIza-key", "GITHUB_TOKEN": "gh-token"}
+	ks := keysFrom(env, nil, noAsk)
+	repo := github.Repo{Name: "me/x", Branch: "clam/a"}
+	spec, err := agySpec("", &repo, antigravity.Agy{Prompt: "fix it", Print: true}, ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Image != agyImage || repo.Credential == "" || len(spec.Secrets) != 2 {
+		t.Errorf("image %q, repo %+v, %d secrets", spec.Image, repo, len(spec.Secrets))
+	}
+	if !strings.Contains(strings.Join(spec.Command, " "), "Commit your work") {
+		t.Errorf("not told of the push: %q", spec.Command)
+	}
+	if r := spec.Rules[0]; !r.GeminiAPI || r.Host != "generativelanguage.googleapis.com" {
+		t.Errorf("first rule %+v", r)
+	}
+	if err := spec.Validate(); err != nil {
+		t.Error(err)
+	}
+	delete(env, "GEMINI_API_KEY")
+	if _, err := agySpec("", nil, antigravity.Agy{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }

@@ -100,6 +100,10 @@ type Rule struct {
 	// that has the API's servers fetch, call or run something is refused. The
 	// rule's only method is POST.
 	MessagesAPI bool `json:"messagesApi,omitempty"`
+	// GeminiAPI makes the rule one for the Gemini API's generateContent: a
+	// request that has the API's servers search, fetch or run something, or
+	// that names a key of its own, is refused. The rule's only method is POST.
+	GeminiAPI bool `json:"geminiApi,omitempty"`
 }
 
 // Validate reports the first field that would leave the gateway unsafe.
@@ -143,6 +147,8 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: pushPrefix %q: want refs/heads/<folder>/, with POST to a git-receive-pack", i, r.PushPrefix)
 		case r.MessagesAPI && (r.PushPrefix != "" || !slices.Equal(r.Methods, []string{"POST"})):
 			return fmt.Errorf("rule %d: messagesApi: want POST only, and no pushPrefix", i)
+		case r.GeminiAPI && (r.PushPrefix != "" || r.MessagesAPI || !slices.Equal(r.Methods, []string{"POST"})):
+			return fmt.Errorf("rule %d: geminiApi: want POST only, and no pushPrefix or messagesApi", i)
 		case r.Credential != "" && (r.Scheme != "https" || credentialHost[r.Credential] != r.Host):
 			return fmt.Errorf("rule %d: credential %q is not for https on %s", i, r.Credential, r.Host)
 		}
