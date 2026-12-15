@@ -171,6 +171,7 @@ func TestGit(t *testing.T) {
 	for _, repo := range []string{"mine", "other"} {
 		must(root, "init", "-q", "--bare", "-b", "main", "me/"+repo+".git")
 		must(filepath.Join(root, "me", repo+".git"), "config", "http.receivepack", "true")
+		must(filepath.Join(root, "me", repo+".git"), "config", "receive.advertisePushOptions", "true")
 	}
 
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +233,9 @@ func TestGit(t *testing.T) {
 	// The gateway reads no refs: what a push may change is the token's and the
 	// repository's to decide.
 	must(repo, "push", "-q", "origin", "HEAD:main", "HEAD:refs/tags/v1")
+	if out, err := git(repo, "push", "-q", "-o", "ci.skip", "origin", "HEAD:clam/options"); err == nil || !strings.Contains(out, "403") {
+		t.Errorf("push with options: %v %s", err, out)
+	}
 	if got := must(root, "-C", "me/mine.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\nrefs/heads/main\nrefs/tags/v1\n" {
 		t.Errorf("refs after the pushes: %q", got)
 	}

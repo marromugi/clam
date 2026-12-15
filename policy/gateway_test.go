@@ -36,7 +36,16 @@ func TestGatewayValidate(t *testing.T) {
 		"git push with GET": func(g *Gateway) {
 			g.Rules[0].GitPush, g.Rules[0].PathPrefix = true, "/a.git/git-receive-pack"
 		},
-		"git push elsewhere":    func(g *Gateway) { g.Rules[0].GitPush, g.Rules[0].Methods = true, []string{"POST"} },
+		"git push elsewhere": func(g *Gateway) { g.Rules[0].GitPush, g.Rules[0].Methods = true, []string{"POST"} },
+		"git push to a look-alike": func(g *Gateway) {
+			g.Rules[0].GitPush, g.Rules[0].Methods, g.Rules[0].PathPrefix = true, []string{"POST"}, "/a.git-receive-pack"
+		},
+		"git push and messages API": func(g *Gateway) {
+			g.Rules[0].GitPush, g.Rules[0].MessagesAPI, g.Rules[0].Methods, g.Rules[0].PathPrefix = true, true, []string{"POST"}, "/a.git/git-receive-pack"
+		},
+		"git push and Gemini API": func(g *Gateway) {
+			g.Rules[0].GitPush, g.Rules[0].GeminiAPI, g.Rules[0].Methods, g.Rules[0].PathPrefix = true, true, []string{"POST"}, "/a.git/git-receive-pack"
+		},
 		"messages API with GET": func(g *Gateway) { g.Rules[0].MessagesAPI = true },
 		"Gemini API with GET":   func(g *Gateway) { g.Rules[0].GeminiAPI = true },
 		"both APIs": func(g *Gateway) {
