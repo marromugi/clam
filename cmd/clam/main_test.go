@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -78,11 +79,14 @@ func TestParse(t *testing.T) {
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", args, err, want)
 		}
-		if err == nil && strings.Contains(args, "-push") != (o.repo != nil && strings.HasPrefix(o.repo.Branch, branchPrefix)) {
+		if err == nil && strings.Contains(args, "-push") != (o.repo != nil && pushBranch.MatchString(o.repo.Branch)) {
 			t.Errorf("%s: repo %+v", args, o.repo)
 		}
 	}
 }
+
+// pushBranch is the branch README promises -push makes.
+var pushBranch = regexp.MustCompile(`^clam/[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$`)
 
 func TestParseClaude(t *testing.T) {
 	o, err := parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "-fix the tests"})
