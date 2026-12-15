@@ -1,7 +1,7 @@
 // Package workspace makes the copy of a host folder that goes into an agent
 // VM: everything in it but what git would ignore there, read from the
-// gitignore files themselves, and its .git with no config that could hold a
-// secret. It runs no git.
+// gitignore files and the index themselves, and its .git with no config that
+// could hold a secret. It runs no git.
 package workspace
 
 import (
@@ -14,18 +14,29 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Copy makes dst, which must not exist, a copy of the host folder src. Left
 // out is what these name, in git's order, the later winning: the user's
-// global excludes file, the repository's info/exclude, and each .gitignore
-// from the repository's root down, src's own and those below it included.
-// The repository is the nearest folder from src up that holds a .git; with
-// none, src is the root. src itself goes in even when ignored.
+// excludes file, the repository's info/exclude, and each .gitignore from the
+// repository's root down, src's own and those below it included. The
+// repository is the nearest folder from src up that holds a .git; with none,
+// src is the root. A folder below that holds a .git is a repository of its
+// own, held to its own files. src itself goes in even when ignored, and so
+// does every file a repository's index holds.
 //
-// Every .git goes in, its config holding only core's repositoryformatversion,
-// bare and a relative worktree, and extensions; config.worktree is left out.
-// Symbolic links are copied as links; sockets, pipes and devices are left out.
+// Every .git goes in, the config of each git folder in it holding only
+// core's repositoryformatversion, bare and a relative worktree, user's name
+// and email, and extensions; config.worktree, other config files, and the
+// remotes and branches folders are left out. Symbolic links are copied as
+// links; sockets, pipes and devices are left out. Files keep their
+// permissions and times; folders are made writable by their owner.
+//
+// On macOS, as git does there, names match patterns whatever their case and
+// composed (NFC), and .git is found whatever its case.
 func Copy(src, dst string) error {
 	src, err := filepath.EvalSymlinks(src)
 	if err != nil {
@@ -33,9 +44,6 @@ func Copy(src, dst string) error {
 	}
 	if src, err = filepath.Abs(src); err != nil {
 		return err
-	}
-	if _, err := os.Lstat(dst); err == nil {
-		return fmt.Errorf("%s: already there", dst)
 	}
 	root := repoRoot(src)
 	rel, err := filepath.Rel(root, src)
@@ -46,141 +54,79 @@ func Copy(src, dst string) error {
 	if rel == "." {
 		rel = ""
 	}
-
-	var ps []pattern
-	if f := globalExcludes(); f != "" {
-		ps = append(ps, readIgnore(f, "")...)
-	}
-	if git := gitCommonDir(root); git != "" {
-		ps = append(ps, readIgnore(filepath.Join(git, "info", "exclude"), "")...)
+	r, err := openRepo(root)
+	if err != nil {
+		return err
 	}
 	if rel != "" {
 		parts := strings.Split(rel, "/")
 		for i := range parts {
 			base := strings.Join(parts[:i], "/")
-			ps = append(ps, readIgnore(filepath.Join(root, filepath.FromSlash(base), ".gitignore"), base)...)
-		}
-	}
-	c := copier{fold: runtime.GOOS == "darwin" || runtime.GOOS == "windows"}
-	return c.folder(src, dst, rel, ps)
-}
-
-// repoRoot is the nearest folder from dir up that holds a .git, or dir.
-func repoRoot(dir string) string {
-	for d := dir; ; {
-		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			return d
-		}
-		up := filepath.Dir(d)
-		if up == d {
-			return dir
-		}
-		d = up
-	}
-}
-
-// gitCommonDir is the git folder of the repository at root, or "" with none.
-// A .git file names a worktree's git folder, whose commondir names the
-// repository's.
-func gitCommonDir(root string) string {
-	dotgit := filepath.Join(root, ".git")
-	info, err := os.Stat(dotgit)
-	if err != nil {
-		return ""
-	}
-	if info.IsDir() {
-		return dotgit
-	}
-	b, err := os.ReadFile(dotgit)
-	if err != nil {
-		return ""
-	}
-	dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
-	if !ok {
-		return ""
-	}
-	dir = strings.TrimSpace(dir)
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(root, dir)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "commondir")); err == nil {
-		common := strings.TrimSpace(string(b))
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(dir, common)
-		}
-		return common
-	}
-	return dir
-}
-
-// globalExcludes is the user's excludes file, where git looks for it:
-// core.excludesFile in the global config, or git/ignore in the XDG config
-// folder. Includes in the config are not followed.
-func globalExcludes() string {
-	home, _ := os.UserHomeDir()
-	xdg := os.Getenv("XDG_CONFIG_HOME")
-	if xdg == "" && home != "" {
-		xdg = filepath.Join(home, ".config")
-	}
-	var configs []string
-	if g := os.Getenv("GIT_CONFIG_GLOBAL"); g != "" {
-		configs = []string{g}
-	} else {
-		if xdg != "" {
-			configs = append(configs, filepath.Join(xdg, "git", "config"))
-		}
-		if home != "" {
-			configs = append(configs, filepath.Join(home, ".gitconfig"))
-		}
-	}
-	path := ""
-	for _, f := range configs {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		for _, e := range parseConfig(b) {
-			if e.section == "core" && e.subsection == "" && e.key == "excludesfile" {
-				path = e.value
+			if r.patterns, err = readIgnore(r.patterns, filepath.Join(root, filepath.FromSlash(base), ".gitignore"), base, false); err != nil {
+				return err
 			}
 		}
 	}
-	if path == "" {
-		if xdg == "" {
-			return ""
-		}
-		return filepath.Join(xdg, "git", "ignore")
-	}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok && home != "" {
-		path = filepath.Join(home, rest)
-	}
-	return path
+	mac := runtime.GOOS == "darwin"
+	c := copier{fold: mac, precompose: mac}
+	return c.folder(src, dst, c.name(rel), r, false)
 }
 
-// readIgnore reads the patterns of the gitignore file at path. As git does,
-// it reads no symbolic link, and no file is none.
-func readIgnore(path, base string) []pattern {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
+// readIgnore adds to ps the patterns of the gitignore file at path. No file
+// adds none, and nor does a symbolic link unless follow.
+func readIgnore(ps []pattern, path, base string, follow bool) ([]pattern, error) {
+	flags := os.O_RDONLY
+	if !follow {
+		flags |= syscall.O_NOFOLLOW
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, flags, 0)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+		return ps, nil
+	}
 	if err != nil {
-		return nil
+		return ps, err
 	}
-	return parsePatterns(b, base)
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return ps, err
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return ps, err
+	}
+	return append(ps[:len(ps):len(ps)], parsePatterns(b, base)...), nil
 }
 
-type copier struct{ fold bool }
+type copier struct {
+	fold, precompose bool
+}
 
-// folder copies src to dst, rel being src relative to the root and ps the
-// patterns in force above it.
-func (c copier) folder(src, dst, rel string, ps []pattern) error {
+// name is how a path is matched: composed, where git composes it.
+func (c copier) name(rel string) string {
+	if c.precompose {
+		return norm.NFC.String(rel)
+	}
+	return rel
+}
+
+func (c copier) isDotGit(name string) bool {
+	if c.fold {
+		return strings.EqualFold(name, ".git")
+	}
+	return name == ".git"
+}
+
+// folder copies src to dst, rel being src relative to its repository's root
+// and r.patterns those in force above it. In an ignored folder only what is
+// tracked goes in.
+func (c copier) folder(src, dst, rel string, r repo, ignoredAbove bool) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
 	}
-	ps = append(ps[:len(ps):len(ps)], readIgnore(filepath.Join(src, ".gitignore"), rel)...)
+	if r.patterns, err = readIgnore(r.patterns, filepath.Join(src, ".gitignore"), rel, false); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
@@ -191,29 +137,38 @@ func (c copier) folder(src, dst, rel string, ps []pattern) error {
 	for _, e := range entries {
 		name := e.Name()
 		s, d := filepath.Join(src, name), filepath.Join(dst, name)
-		if name == ".git" {
-			if err := copyGit(s, d); err != nil {
+		if c.isDotGit(name) {
+			if err := c.copyGit(s, d); err != nil {
 				return err
 			}
 			continue
 		}
-		r := name
+		p := c.name(name)
 		if rel != "" {
-			r = rel + "/" + name
+			p = rel + "/" + p
 		}
-		if ignored(ps, r, e.IsDir(), c.fold) {
+		skip := ignoredAbove || ignored(r.patterns, p, e.IsDir(), c.fold)
+		if skip && !r.tracked.has(p, e.IsDir()) {
 			continue
 		}
-		if e.IsDir() {
-			err = c.folder(s, d, r, ps)
-		} else {
+		switch {
+		case e.IsDir() && hasDotGit(s):
+			inner, err := openRepo(s)
+			if err != nil {
+				return err
+			}
+			err = c.folder(s, d, "", inner, false)
+		case e.IsDir():
+			err = c.folder(s, d, p, r, skip)
+		default:
 			err = copyEntry(s, d)
 		}
 		if err != nil {
 			return err
 		}
 	}
-	return os.Chmod(dst, info.Mode().Perm())
+	// Writable by its owner, so that the copy can be removed.
+	return os.Chmod(dst, info.Mode().Perm()|0o700)
 }
 
 // copyEntry copies a file or a symbolic link, and leaves out anything else.
@@ -251,12 +206,19 @@ func copyFile(src, dst string, perm fs.FileMode) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if err := os.Chtimes(dst, info.ModTime(), info.ModTime()); err != nil {
+		return err
+	}
 	return os.Chmod(dst, perm)
 }
 
 // copyGit copies a .git, folder or file, with the config of each git folder
 // in it cut down to what git needs to read the repository.
-func copyGit(src, dst string) error {
+func (c copier) copyGit(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -266,7 +228,12 @@ func copyGit(src, dst string) error {
 			return err
 		}
 		to := filepath.Join(dst, rel)
+		inGitDir := isGitDir(filepath.Dir(path))
 		if e.IsDir() {
+			// Legacy files naming a remote's URL.
+			if inGitDir && (e.Name() == "remotes" || e.Name() == "branches") {
+				return filepath.SkipDir
+			}
 			info, err := e.Info()
 			if err != nil {
 				return err
@@ -274,27 +241,25 @@ func copyGit(src, dst string) error {
 			// Owner-writable while it fills; folders are not made read-only.
 			return os.Mkdir(to, info.Mode().Perm()|0o700)
 		}
-		if !e.Type().IsRegular() || !isGitDir(filepath.Dir(path)) {
+		switch {
+		case !inGitDir || !strings.HasPrefix(strings.ToLower(e.Name()), "config"):
 			return copyEntry(path, to)
-		}
-		switch e.Name() {
-		case "config.worktree":
-			return nil
-		case "config":
+		case e.Name() == "config" && e.Type().IsRegular():
 			b, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			return os.WriteFile(to, minimalConfig(parseConfig(b)), 0o644)
 		}
-		return copyEntry(path, to)
+		// config.worktree, config.lock, an editor's config~.
+		return nil
 	})
 }
 
 // isGitDir reports whether dir is a git folder: a repository's, a
 // submodule's or a worktree's.
 func isGitDir(dir string) bool {
-	if info, err := os.Lstat(filepath.Join(dir, "HEAD")); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Lstat(filepath.Join(dir, "HEAD")); err != nil || info.IsDir() {
 		return false
 	}
 	if info, err := os.Lstat(filepath.Join(dir, "objects")); err == nil && info.IsDir() {
@@ -307,7 +272,7 @@ func isGitDir(dir string) bool {
 // minimalConfig keeps of a git config what git needs to read the repository:
 // no remote, credential, header, include, hook or command goes in.
 func minimalConfig(entries []configEntry) []byte {
-	var core, ext bytes.Buffer
+	var core, user, ext bytes.Buffer
 	for _, e := range entries {
 		if e.subsection != "" {
 			continue
@@ -315,6 +280,9 @@ func minimalConfig(entries []configEntry) []byte {
 		switch {
 		case e.section == "core" && (e.key == "repositoryformatversion" || e.key == "bare"):
 		case e.section == "core" && e.key == "worktree" && !filepath.IsAbs(e.value):
+		case e.section == "user" && (e.key == "name" || e.key == "email"):
+			fmt.Fprintf(&user, "\t%s = %s\n", e.key, quote(e.value))
+			continue
 		case e.section == "extensions":
 			fmt.Fprintf(&ext, "\t%s = %s\n", e.key, quote(e.value))
 			continue
@@ -326,6 +294,10 @@ func minimalConfig(entries []configEntry) []byte {
 	var b bytes.Buffer
 	b.WriteString("[core]\n")
 	b.Write(core.Bytes())
+	if user.Len() > 0 {
+		b.WriteString("[user]\n")
+		b.Write(user.Bytes())
+	}
 	if ext.Len() > 0 {
 		b.WriteString("[extensions]\n")
 		b.Write(ext.Bytes())

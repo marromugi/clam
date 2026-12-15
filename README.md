@@ -18,11 +18,11 @@ The command runs in `/workspace` of a VM and prints here, colours and other esca
 
 | | `-repo owner/name` | `-dir folder` |
 | --- | --- | --- |
-| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there: what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your global excludes file name, even a file git tracks. `.git` goes in, its config cut to the repository's format, so remotes, credentials and commands set there stay out. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
+| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there: what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your excludes file name, unless git tracks it. `.git` goes in, its config cut to the repository's format and `user.name` and `user.email`, so remotes, credentials and commands set there stay out. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
 | It may reach | that repository, to fetch; with `-push`, to push to whatever the token may write | what `clam.json` says |
 | Its work goes | with `-push`, to a new branch `clam/<time>-<number>`, what the command did not commit included; otherwise, or when the push fails or on Ctrl-C, to a new folder | to a new folder; the one it came from is not touched |
 
-The new folder is `-out`, or `clam-out-<time>`. The command wrote what is in it: look it over, links and git hooks included, before running or opening it.
+The new folder is `-out`, or `clam-out-<time>`. With `-dir` it lacks what was left out going in, so copying it back over the folder with deletions on would delete those files. The command wrote what is in it: look it over, links and git hooks included, before running or opening it.
 
 To try `-repo` with a push, make an image with `git` and use the example config. `GITHUB_TOKEN` is a fine-grained personal access token for that repository alone, with Contents set to read and write:
 

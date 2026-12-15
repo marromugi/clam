@@ -15,7 +15,7 @@
 // clam <command> -h prints how to use one command.
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
-// a copy of the folder. With -push its work ends up on a new branch under
+// a copy of the folder without what git ignores there. With -push its work ends up on a new branch under
 // clam/; otherwise, or when the push fails, what it left is copied to a new
 // folder. clam prints what the command prints and exits with its exit code.
 //

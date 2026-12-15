@@ -5,7 +5,7 @@ import "testing"
 // Cases from git's own reading, each seen with git ls-files -o --exclude-standard.
 func TestIgnored(t *testing.T) {
 	for _, c := range []struct {
-		patterns, path string
+		patterns, path  string
 		dir, fold, want bool
 	}{
 		{"x?y/z/f", "x/y/z/f", false, false, false},

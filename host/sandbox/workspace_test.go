@@ -1,0 +1,86 @@
+package sandbox_test
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+
+	"clam/host/backend"
+	"clam/host/sandbox"
+)
+
+// readyVM records what is copied to /workspace, and has its logs say the VM
+// is ready.
+type readyVM struct {
+	mu        *sync.Mutex
+	workspace *[]string
+}
+
+func (v readyVM) Dial(context.Context) (net.Conn, error) { return nil, errors.New("no channel") }
+
+func (v readyVM) CopyIn(_ context.Context, src, dst string) error {
+	if dst != sandbox.Workspace {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return filepath.WalkDir(src, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			rel, _ := filepath.Rel(src, p)
+			*v.workspace = append(*v.workspace, filepath.ToSlash(rel))
+		}
+		return err
+	})
+}
+
+func (v readyVM) CopyOut(_ context.Context, _, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dst, "ready"), nil, 0o644)
+}
+
+func (v readyVM) Stop(context.Context) error { return nil }
+
+type readyBackend struct{ vm readyVM }
+
+func (b readyBackend) Start(context.Context, backend.Spec) (backend.VM, error) { return b.vm, nil }
+
+// The agent VM's /workspace is Spec.Workspace without what git ignores.
+func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "none"))
+	folder := t.TempDir()
+	for name, content := range map[string]string{".gitignore": ".env\n", ".env": "TOKEN=secret\n", "main.go": "package main\n"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	init := filepath.Join(t.TempDir(), "init")
+	if err := os.WriteFile(init, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var copied []string
+	b := readyBackend{readyVM{mu: &sync.Mutex{}, workspace: &copied}}
+	s, err := sandbox.Start(context.Background(), b, sandbox.Spec{
+		Image: "image", AgentInit: init, GatewayInit: init,
+		Command: []string{"true"}, Workspace: folder, PidsMax: 64, MemoryMiB: 256,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(); err != nil {
+		t.Error(err)
+	}
+	slices.Sort(copied)
+	if want := []string{".gitignore", "main.go"}; !slices.Equal(copied, want) {
+		t.Errorf("/workspace got %q, want %q", copied, want)
+	}
+}
