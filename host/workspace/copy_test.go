@@ -206,9 +206,14 @@ func TestCopyUnreadableIgnore(t *testing.T) {
 // Copy leaves out what git leaves out, for patterns made up at random.
 func TestCopyMatchesGit(t *testing.T) {
 	excludes := isolate(t)
-	names := []string{"a", "b", "B", "ab", ".env", "x.env", "e.log", "d", "[a]", "a b", "c*"}
-	tokens := []string{"a", "b", "B", "*", "*", "**", "?", "/", "/", "[ab]", "[!a]", "[a-c]", "[[:upper:]]", ".env", "d", "e", ".", "\\*", "\\[", "x", " ", "\\ "}
-	n := 200
+	names := []string{"a", "b", "B", "ab", ".env", "x.env", "e.log", "d", "[a]", "a b", "c*",
+		"1", "a1", "#a", "!a", "-", "a]", "a\tb", "a\x7fb", "a\\b", "Fe"}
+	tokens := []string{"a", "b", "B", "*", "*", "**", "?", "/", "/", ".env", "d", "e", ".", "x", " ", "1", "-", "]", "#",
+		"\\*", "\\[", "\\ ", "\\a", "\\A", "\\?", "\\!", "\\#", "\\/", "\\", "**/", "/**", "/**/",
+		"[ab]", "[!a]", "[^a]", "[a-c]", "[A-C]", "[]a]", "[!]]", "[a-]", "[-a]", "[\\]]", "[a-\\c]", "[a", "[:", "[[:a]",
+		"[[:upper:]]", "[[:alpha:]]", "[[:digit:]]", "[[:lower:]]", "[[:space:]]", "[[:punct:]]", "[[:alnum:]]",
+		"[[:xdigit:]]", "[[:blank:]]", "[[:cntrl:]]", "[[:graph:]]", "[[:print:]]", "[[:foo:]]", "[[:digit:][:lower:]]"}
+	n := 300
 	if testing.Short() {
 		n = 20
 	}
@@ -217,7 +222,13 @@ func TestCopyMatchesGit(t *testing.T) {
 		pick := func(s []string) string { return s[r.IntN(len(s))] }
 		patterns := func() string {
 			var b strings.Builder
+			if r.IntN(5) == 0 {
+				b.WriteString("\xef\xbb\xbf")
+			}
 			for range 1 + r.IntN(4) {
+				if r.IntN(8) == 0 {
+					b.WriteString("#")
+				}
 				if r.IntN(4) == 0 {
 					b.WriteString("!")
 				}

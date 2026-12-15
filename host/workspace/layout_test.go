@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"clam/host/workspace"
@@ -106,6 +107,7 @@ func TestGitFolderFound(t *testing.T) {
 			git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
 			write(t, filepath.Join(repo, ".git", "config~"), "url = https://user:ghp_secret@github.com/o/r\n")
 			write(t, filepath.Join(repo, ".git", "remotes", "origin"), "URL: https://user:ghp_secret@github.com/o/r\n")
+			write(t, filepath.Join(repo, ".git", "config.worktree"), "[http]\n\textraHeader = Authorization: ghp_secret\n")
 			change(t, repo)
 			dst := copyOf(t, repo)
 			filepath.WalkDir(dst, func(p string, e os.DirEntry, err error) error {
@@ -169,5 +171,121 @@ func TestReadOnlyFolder(t *testing.T) {
 	dst := copyOf(t, src)
 	if err := os.RemoveAll(dst); err != nil {
 		t.Error(err)
+	}
+}
+
+// A linked worktree reads info/exclude from the repository's common folder,
+// and its own index.
+func TestWorktree(t *testing.T) {
+	isolate(t)
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	git(t, base, "init", "-q", "repo")
+	write(t, filepath.Join(repo, "a.go"), "")
+	git(t, repo, "add", ".")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first")
+	write(t, filepath.Join(repo, ".git", "info", "exclude"), "*.log\n.env\n")
+	for _, wt := range []string{"wt", "rel"} {
+		git(t, repo, "worktree", "add", "-q", filepath.Join(base, wt))
+	}
+	// git writes relative paths when asked to.
+	write(t, filepath.Join(base, "rel", ".git"), "gitdir: ../repo/.git/worktrees/rel\n")
+	write(t, filepath.Join(repo, ".git", "worktrees", "rel", "commondir"), "../..\n")
+	for _, wt := range []string{"wt", "rel"} {
+		dir := filepath.Join(base, wt)
+		write(t, filepath.Join(dir, ".env"), "TOKEN=secret\n")
+		write(t, filepath.Join(dir, "kept.log"), "")
+		git(t, dir, "add", "-f", "kept.log")
+		write(t, filepath.Join(dir, "x.log"), "")
+		write(t, filepath.Join(dir, "notes.txt"), "")
+		t.Run(wt, func(t *testing.T) { sameAsGit(t, dir) })
+	}
+}
+
+// git finds the global config in $XDG_CONFIG_HOME/git/config, then
+// ~/.gitconfig, the later winning, and the excludes file by default in
+// $XDG_CONFIG_HOME/git/ignore, ~/.config/git/ignore without it.
+func TestExcludesFileFound(t *testing.T) {
+	for name, set := range map[string]func(t *testing.T, home string){
+		"xdg config": func(t *testing.T, home string) {
+			write(t, filepath.Join(home, "xdg", "git", "config"), "[core]\n\texcludesFile = ~/ex\n")
+		},
+		"gitconfig after xdg": func(t *testing.T, home string) {
+			write(t, filepath.Join(home, "xdg", "git", "config"), "[core]\n\texcludesFile = ~/other\n")
+			write(t, filepath.Join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/ex\n")
+		},
+		"subsection is not core": func(t *testing.T, home string) {
+			write(t, filepath.Join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/ex\n[core \"x\"]\n\texcludesFile = ~/other\n")
+		},
+		"xdg default": func(t *testing.T, home string) {
+			write(t, filepath.Join(home, "xdg", "git", "ignore"), ".env\n")
+		},
+		"default without xdg": func(t *testing.T, home string) {
+			t.Setenv("XDG_CONFIG_HOME", "")
+			write(t, filepath.Join(home, ".config", "git", "ignore"), ".env\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			home := os.Getenv("HOME")
+			os.Unsetenv("GIT_CONFIG_GLOBAL")
+			write(t, filepath.Join(home, "ex"), ".env\n")
+			write(t, filepath.Join(home, "other"), "a.go\n")
+			set(t, home)
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
+			write(t, filepath.Join(repo, "a.go"), "")
+			if got := files(t, copyOf(t, repo)); !slices.Equal(got, []string{"a.go"}) {
+				t.Errorf("copied %q", got)
+			}
+			sameAsGit(t, repo)
+		})
+	}
+}
+
+// Patterns in the folders above src come after the excludes files and
+// before src's own, the nearer winning.
+func TestAncestorOrder(t *testing.T) {
+	excludes := isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, excludes, "a\nb\n")
+	write(t, filepath.Join(repo, ".git", "info", "exclude"), "c\n")
+	write(t, filepath.Join(repo, ".gitignore"), "!a\nd\ne\n")
+	write(t, filepath.Join(repo, "up", ".gitignore"), "!d\nc\n")
+	write(t, filepath.Join(repo, "up", "src", ".gitignore"), "!e\n")
+	for _, f := range []string{"a", "b", "c", "d", "e"} {
+		write(t, filepath.Join(repo, "up", "src", f), "")
+	}
+	src := filepath.Join(repo, "up", "src")
+	var want []string
+	for _, f := range gitLists(t, repo) {
+		if rest, ok := strings.CutPrefix(f, "up/src/"); ok {
+			want = append(want, rest)
+		}
+	}
+	if got := files(t, copyOf(t, src)); !slices.Equal(got, want) {
+		t.Errorf("copied %q, git lists %q", got, want)
+	}
+}
+
+// Folders keep their modes, made writable by their owner; a pipe is left out.
+func TestFolderModesAndPipes(t *testing.T) {
+	isolate(t)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "shared", "f"), "")
+	if err := os.Chmod(filepath.Join(src, "shared"), 0o751); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(src, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := copyOf(t, src)
+	if info, err := os.Stat(filepath.Join(dst, "shared")); err != nil || info.Mode().Perm() != 0o751 {
+		t.Errorf("shared: %v %v", info.Mode(), err)
+	}
+	if got := files(t, dst); !slices.Equal(got, []string{"shared/f"}) {
+		t.Errorf("copied %q", got)
 	}
 }
