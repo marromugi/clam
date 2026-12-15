@@ -361,25 +361,31 @@ func TestClaudeSpecFromHelper(t *testing.T) {
 }
 
 func TestHelp(t *testing.T) {
-	for _, c := range commands {
-		for _, arg := range []string{"-h", "-help", "--help"} {
-			var err error
-			if c.name == "key" {
-				_, _, err = parseKey([]string{arg})
-			} else {
-				_, err = parse(c.name, []string{"-dir", ".", arg})
-			}
-			help := helpText("")
-			if !errors.As(err, &help) {
-				t.Errorf("clam %s %s: %v, want help", c.name, arg, err)
-				continue
-			}
-			if !strings.Contains(string(help), c.usage) {
-				t.Errorf("clam %s %s: help without its usage:\n%s", c.name, arg, help)
-			}
-			if c.name != "key" && !strings.Contains(string(help), "-out") {
-				t.Errorf("clam %s %s: help without its options:\n%s", c.name, arg, help)
-			}
+	for args, want := range map[string]string{
+		"-h":               "clam key set",
+		"--help":           "clam key set",
+		"help":             "clam key set",
+		"run -h":           "-out",
+		"run -dir . -help": "-out",
+		"claude --help":    "-key-helper",
+		"help claude":      "-key-helper",
+		"antigravity -h":   "Gemini",
+		"help antigravity": "Gemini",
+		"key -h":           "clam key set",
+		"key set -h":       "clam key set",
+		"help key":         "clam key set",
+	} {
+		var stdout, stderr bytes.Buffer
+		code := cli(strings.Fields(args), &stdout, &stderr)
+		if code != 0 || !strings.Contains(stdout.String(), want) || stderr.Len() != 0 {
+			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 0 and %q on stdout alone", args, code, stdout.String(), stderr.String(), want)
+		}
+	}
+	for _, args := range []string{"", "bogus", "help bogus", "help run extra"} {
+		var stdout, stderr bytes.Buffer
+		code := cli(strings.Fields(args), &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
+			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 2 and the usage on stderr", args, code, stdout.String(), stderr.String())
 		}
 	}
 	if _, err := parse("run", []string{"-nope"}); err == nil || !strings.Contains(err.Error(), "clam run -h") {

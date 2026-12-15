@@ -12,7 +12,7 @@
 //	clam key set|delete gemini
 //	clam key set|delete github owner/name
 //
-// clam <command> -h prints a command's options.
+// clam <command> -h prints how to use one command.
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
 // a copy of the folder. With -push its work ends up on a new branch under
@@ -49,6 +49,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -71,8 +72,10 @@ const (
 // branchPrefix starts the name of the branch -push makes.
 const branchPrefix = "clam/"
 
+type command struct{ name, about, usage string }
+
 // commands are clam's commands, in the order the help lists them.
-var commands = []struct{ name, about, usage string }{
+var commands = []command{
 	{"run", "Run a command in a sandbox.", `  clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
   clam run -dir folder [-config clam.json] [-out folder] -- command...`},
 	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
@@ -91,7 +94,7 @@ func usage() string {
 	for _, c := range commands {
 		b.WriteString(c.usage + "\n")
 	}
-	b.WriteString("\nRun `clam <command> -h` for a command's options.\n")
+	b.WriteString("\nRun `clam <command> -h` for more on one.\n")
 	return b.String()
 }
 
@@ -117,30 +120,39 @@ func (h helpText) Error() string { return string(h) }
 func isHelp(arg string) bool { return arg == "-h" || arg == "-help" || arg == "--help" }
 
 func main() {
-	args := os.Args[1:]
-	if len(args) >= 2 && args[0] == "help" {
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// cli runs clam with args and gives the code to exit with.
+func cli(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 2 && args[0] == "help" {
 		args = []string{args[1], "-h"}
 	}
+	var code int
+	var err error
 	switch {
 	case len(args) == 1 && (args[0] == "help" || isHelp(args[0])):
-		fmt.Print(usage())
-		return
-	case len(args) >= 1 && args[0] == "key":
-		if err := runKey(args[1:]); err != nil {
-			say.Fail(err.Error())
-			os.Exit(failed)
+		fmt.Fprint(stdout, usage())
+		return 0
+	case len(args) == 0 || !slices.ContainsFunc(commands, func(c command) bool { return c.name == args[0] }):
+		fmt.Fprint(stderr, usage())
+		return 2
+	case args[0] == "key":
+		if err = runKey(args[1:]); err != nil {
+			code = failed
 		}
-		return
-	case len(args) == 0 || args[0] != "run" && args[0] != "claude" && args[0] != "antigravity":
-		fmt.Fprint(os.Stderr, usage())
-		os.Exit(2)
+	default:
+		code, err = run(args[0], args[1:])
+		say.Drop()
 	}
-	code, err := run(args[0], args[1:])
-	say.Drop()
+	if help := helpText(""); errors.As(err, &help) {
+		fmt.Fprint(stdout, help)
+		return 0
+	}
 	if err != nil {
 		say.Fail(err.Error())
 	}
-	os.Exit(code)
+	return code
 }
 
 // options are what the command line says.
@@ -253,10 +265,6 @@ func parse(verb string, args []string) (options, error) {
 
 func run(verb string, args []string) (code int, err error) {
 	o, err := parse(verb, args)
-	if help := helpText(""); errors.As(err, &help) {
-		fmt.Print(help)
-		return 0, nil
-	}
 	if err != nil {
 		return failed, err
 	}
