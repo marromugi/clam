@@ -8,8 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 // tracked is what a repository's index holds: each path, and each folder on
@@ -18,16 +16,11 @@ type tracked struct {
 	files, folders map[string]bool
 }
 
-// has reports whether rel is tracked, as written or composed (NFC): a file,
-// or a folder holding one or itself a submodule's. A folder a sparse index
-// holds whole tracks nothing below it here.
+// has reports whether rel is tracked, by the name as written: a file, or a
+// folder holding one or itself a submodule's. A folder a sparse index holds
+// whole tracks nothing below it here.
 func (t tracked) has(rel string, dir bool) bool {
-	for _, n := range []string{rel, norm.NFC.String(rel)} {
-		if t.files[n] || (dir && t.folders[n]) {
-			return true
-		}
-	}
-	return false
+	return t.files[rel] || (dir && t.folders[rel])
 }
 
 // readIndex reads the paths in the index at path, a file in format 2, 3 or 4

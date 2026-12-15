@@ -82,9 +82,11 @@ func files(t *testing.T, dir string) []string {
 func TestCopyLeavesOutIgnored(t *testing.T) {
 	excludes := isolate(t)
 	repo := filepath.Join(t.TempDir(), "repo")
-	write(t, filepath.Join(repo, ".gitignore"), ".env\n*.key\n")
+	// objects/ would name .git/objects, were .git held to patterns.
+	write(t, filepath.Join(repo, ".gitignore"), ".env\n*.key\nobjects/\n")
 	write(t, filepath.Join(repo, "app", ".gitignore"), "local/\n!keep.key\n")
 	write(t, filepath.Join(repo, "main.go"), "package main\n")
+	write(t, filepath.Join(repo, "config"), "mine\n")
 	write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
 	write(t, filepath.Join(repo, "app", "app.go"), "package app\n")
 	write(t, filepath.Join(repo, "app", "local", "settings.json"), "{}\n")
@@ -98,26 +100,32 @@ func TestCopyLeavesOutIgnored(t *testing.T) {
 	write(t, filepath.Join(repo, "app", "notes.local"), "mine\n")
 	write(t, filepath.Join(repo, "app", "local", "tracked.json"), "{}\n")
 	write(t, filepath.Join(repo, "app", "deep", "public.key"), "public\n")
-	git(t, repo, "add", ".gitignore", "app/.gitignore", "main.go", "app/app.go")
+	git(t, repo, "add", ".gitignore", "app/.gitignore", "main.go", "app/app.go", "config")
 	git(t, repo, "add", "-f", "app/local/tracked.json", "app/deep/public.key")
 	git(t, repo, "config", "user.name", "t")
 	git(t, repo, "config", "user.email", "t@t")
 	git(t, repo, "commit", "-q", "-m", "first")
 	git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
 	git(t, repo, "config", "http.extraHeader", "Authorization: Bearer ghp_secret")
-	git(t, repo, "config", "core.fsmonitor", "touch /tmp/ran")
 	git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	git(t, repo, "branch", "config-x")
+	// Packs and packed refs, which history is then read from.
+	git(t, repo, "gc", "-q")
+	// No git runs in repo after this: it would run the command.
+	git(t, repo, "config", "core.fsmonitor", "touch /tmp/ran")
 
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := workspace.Copy(repo, dst); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{".gitignore", "app/.gitignore", "app/app.go", "app/deep/public.key", "app/keep.key", "app/local/tracked.json", "app/notes.txt", "main.go"}
+	want := []string{".gitignore", "app/.gitignore", "app/app.go", "app/deep/public.key", "app/keep.key", "app/local/tracked.json", "app/notes.txt", "config", "main.go"}
 	if got := files(t, dst); !slices.Equal(got, want) {
 		t.Errorf("copied %q, want %q", got, want)
 	}
 
+	if b, err := os.ReadFile(filepath.Join(dst, "config")); err != nil || string(b) != "mine\n" {
+		t.Errorf("the folder's own config: %q %v", b, err)
+	}
 	config, err := os.ReadFile(filepath.Join(dst, ".git", "config"))
 	if err != nil {
 		t.Fatal(err)

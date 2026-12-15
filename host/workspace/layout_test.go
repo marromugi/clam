@@ -435,6 +435,19 @@ func TestGitFolderSecrets(t *testing.T) {
 			git(t, filepath.Join(repo, "testdata", "fixture.git"), "config", "remote.origin.url", url)
 			git(t, repo, "add", "-f", "testdata")
 		},
+		"include from a submodule's git folder": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, ".git", "info", "creds"), "[http]\n\textraHeader = Bearer ghp_secret\n")
+			git(t, repo, "init", "-q", "--bare", filepath.Join(repo, ".git", "modules", "sub"))
+			git(t, filepath.Join(repo, ".git", "modules", "sub"), "config", "include.path", "../../info/creds")
+		},
+		"files shaped otherwise": func(t *testing.T, repo string) {
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, ".git", "refs", "heads", "x.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
+			write(t, filepath.Join(repo, ".git", "X_HEAD"), "ghp_secret\n")
+			write(t, filepath.Join(repo, ".git", "objects", "info", "alternates"), "/ghp_secret\n")
+			write(t, filepath.Join(repo, ".git", "rebase-merge", "git-rebase-todo"), "exec curl ghp_secret\n")
+		},
 		"bare repository inside": func(t *testing.T, repo string) {
 			git(t, repo, "init", "-q")
 			git(t, repo, "init", "-q", "--bare", "mirror.git")
@@ -504,6 +517,79 @@ func TestSparseIndex(t *testing.T) {
 	commit(t, repo)
 	git(t, repo, "sparse-checkout", "set", "--cone", "--sparse-index", "in")
 	write(t, filepath.Join(repo, "out", "x.env"), "TOKEN=secret\n")
+	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
+		t.Errorf("copied %q", got)
+	}
+}
+
+// A pull given a URL with a token writes it into the reflog.
+func TestPullTokenInReflog(t *testing.T) {
+	isolate(t)
+	base := t.TempDir()
+	server := filepath.Join(base, "server")
+	git(t, base, "init", "-q", "-b", "main", server)
+	write(t, filepath.Join(server, "a"), "1")
+	git(t, server, "add", "a")
+	commit(t, server)
+	repo := filepath.Join(base, "repo")
+	git(t, base, "clone", "-q", server, repo)
+	write(t, filepath.Join(server, "a"), "2")
+	git(t, server, "add", "a")
+	commit(t, server)
+	const url = "https://user:ghp_secret@example.invalid/r.git"
+	git(t, repo, "-c", "url."+server+".insteadOf="+url, "pull", "-q", "--ff-only", url, "main")
+	if got := tokenIn(t, repo, "ghp_secret"); len(got) == 0 {
+		t.Fatal("the pull wrote no token: the test shows nothing")
+	}
+	dst := copyOf(t, repo)
+	if got := tokenIn(t, dst, "ghp_secret"); len(got) > 0 {
+		t.Errorf("token in %q", got)
+	}
+	if log := git(t, dst, "log", "--format=%s"); log != "c\nc\n" {
+		t.Errorf("git log in the copy: %q", log)
+	}
+}
+
+// A shallow clone's history is read in the copy.
+func TestShallow(t *testing.T) {
+	isolate(t)
+	base := t.TempDir()
+	server := filepath.Join(base, "server")
+	git(t, base, "init", "-q", "-b", "main", server)
+	for _, c := range []string{"1", "2"} {
+		write(t, filepath.Join(server, "a"), c)
+		git(t, server, "add", "a")
+		commit(t, server)
+	}
+	repo := filepath.Join(base, "repo")
+	git(t, base, "clone", "-q", "--depth", "1", "file://"+server, repo)
+	if log := git(t, copyOf(t, repo), "log", "--format=%s"); log != "c\n" {
+		t.Errorf("git log in the copy: %q", log)
+	}
+}
+
+// Only a folder named .git as written skips the patterns.
+func TestOtherCaseGitFolder(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
+	write(t, filepath.Join(repo, "sub", ".GIT", "secret.env"), "TOKEN=secret\n")
+	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
+		t.Errorf("copied %q", got)
+	}
+}
+
+// A pattern with a slash is matched against the composed path in a folder
+// whose name is decomposed.
+func TestDecomposedFolder(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	dir := filepath.Join(repo, "cafe\u0301")
+	write(t, filepath.Join(dir, ".gitignore"), "/secret.env\n")
+	write(t, filepath.Join(repo, ".gitignore"), "/caf\u00e9/x.env\n")
+	write(t, filepath.Join(dir, "x.env"), "TOKEN=secret\n")
 	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
 		t.Errorf("copied %q", got)
 	}
