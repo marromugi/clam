@@ -67,8 +67,6 @@ func (c Credential) validate() error {
 	return nil
 }
 
-var pushPrefix = regexp.MustCompile(`^refs/heads/([A-Za-z0-9_-]+/)+$`)
-
 var headerName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 var resultPath = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[\])?(\.[A-Za-z0-9_-]+(\[\])?)*$`)
@@ -92,10 +90,6 @@ type Rule struct {
 	// Credential names the Credential added to the request; its host must be
 	// the rule's, and the scheme https.
 	Credential string `json:"credential,omitempty"`
-	// PushPrefix makes the rule one for git pushes over HTTP: only refs under
-	// it, such as "refs/heads/clam/", may be changed. The rule's only method
-	// is POST and its path a repository's git-receive-pack.
-	PushPrefix string `json:"pushPrefix,omitempty"`
 	// MessagesAPI makes the rule one for the Claude Messages API: a request
 	// that has the API's servers fetch, call or run something is refused. The
 	// rule's only method is POST.
@@ -143,12 +137,10 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: path prefix %q must start with /", i, r.PathPrefix)
 		case slices.ContainsFunc(r.ResultLinks, func(p string) bool { return !resultPath.MatchString(p) }):
 			return fmt.Errorf("rule %d: result links %q: want keys joined by dots, such as a.b[].c", i, r.ResultLinks)
-		case r.PushPrefix != "" && (!pushPrefix.MatchString(r.PushPrefix) || !slices.Equal(r.Methods, []string{"POST"}) || !strings.HasSuffix(r.PathPrefix, "/git-receive-pack")):
-			return fmt.Errorf("rule %d: pushPrefix %q: want refs/heads/<folder>/, with POST to a git-receive-pack", i, r.PushPrefix)
-		case r.MessagesAPI && (r.PushPrefix != "" || !slices.Equal(r.Methods, []string{"POST"})):
-			return fmt.Errorf("rule %d: messagesApi: want POST only, and no pushPrefix", i)
-		case r.GeminiAPI && (r.PushPrefix != "" || r.MessagesAPI || !slices.Equal(r.Methods, []string{"POST"})):
-			return fmt.Errorf("rule %d: geminiApi: want POST only, and no pushPrefix or messagesApi", i)
+		case r.MessagesAPI && !slices.Equal(r.Methods, []string{"POST"}):
+			return fmt.Errorf("rule %d: messagesApi: want POST only", i)
+		case r.GeminiAPI && (r.MessagesAPI || !slices.Equal(r.Methods, []string{"POST"})):
+			return fmt.Errorf("rule %d: geminiApi: want POST only, and no messagesApi", i)
 		case r.Credential != "" && (r.Scheme != "https" || credentialHost[r.Credential] != r.Host):
 			return fmt.Errorf("rule %d: credential %q is not for https on %s", i, r.Credential, r.Host)
 		}

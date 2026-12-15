@@ -229,18 +229,10 @@ func TestGit(t *testing.T) {
 	must(repo, "push", "-q", "origin", "HEAD:clam/work")
 	must(repo, "push", "-q", "origin", "HEAD:clam/other")
 	must(repo, "push", "-q", "origin", ":clam/other")
-	for _, ref := range []string{"main", "refs/tags/v1", "clamx"} {
-		if !strings.HasPrefix(ref, "refs/") {
-			ref = "refs/heads/" + ref
-		}
-		if out, err := git(repo, "push", "-q", "origin", "HEAD:"+ref); err == nil || !strings.Contains(out, "403") {
-			t.Errorf("push to %s: %v %s", ref, err, out)
-		}
-	}
-	if out, err := git(repo, "push", "-q", "origin", "HEAD:clam/both", "HEAD:main"); err == nil {
-		t.Errorf("push to main beside an allowed branch went through: %s", out)
-	}
-	if got := must(root, "-C", "me/mine.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\n" {
+	// The gateway reads no refs: what a push may change is the token's and the
+	// repository's to decide.
+	must(repo, "push", "-q", "origin", "HEAD:main", "HEAD:refs/tags/v1")
+	if got := must(root, "-C", "me/mine.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\nrefs/heads/main\nrefs/tags/v1\n" {
 		t.Errorf("refs after the pushes: %q", got)
 	}
 	must(work, "clone", "-q", "-b", "clam/work", "https://example.com/me/mine.git", "again")

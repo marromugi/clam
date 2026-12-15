@@ -17,7 +17,7 @@ The command runs in `/workspace` of a VM and prints here, colours and other esca
 | | `-repo owner/name` | `-dir folder` |
 | --- | --- | --- |
 | The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the whole folder, `.git` and `.env` too: the command can read all of it, and send it wherever a rule lets it |
-| It may reach | that repository, to fetch; with `-push`, to push to branches under `clam/` | what `clam.json` says |
+| It may reach | that repository, to fetch; with `-push`, to push to whatever the token may write | what `clam.json` says |
 | Its work goes | with `-push`, to a new branch `clam/<time>-<number>`, what the command did not commit included; otherwise, or when the push fails or on Ctrl-C, to a new folder | to a new folder; the one it came from is not touched |
 
 The new folder is `-out`, or `clam-out-<time>`. The command wrote what is in it: look it over, links and git hooks included, before running or opening it.
@@ -33,7 +33,8 @@ bin/clam run -config examples/github.json -repo owner/name -push -- /bin/sh -c '
 
 Before using `-push`:
 
-- A push can start the repository's CI, which then runs code the command wrote. Keep secrets from workflows on `clam/` branches.
+- clam does not choose which branches the command may push to: the token's permissions and the repository's branch protection do. The command can push to any branch or tag the token may write, the default branch included, so protect the branches it must not change.
+- A push can start the repository's CI, which then runs code the command wrote. Keep secrets from workflows on branches the command can push to.
 - The gateway refuses a request over 16 MiB, so a larger push fails.
 
 ### Claude Code
@@ -133,7 +134,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 
 A request goes out when one of these allows it, for its sender alone:
 
-- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes can also say which branches: the judge reads the refs a push changes and refuses any other, and any push it cannot read. One for the Claude API (`messagesApi`) or the Gemini API (`geminiApi`) lets through only requests that stay between the sender and the model: none that has the API's servers search, fetch, call or run something, and for Gemini none with a key of its own in the query.
+- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. A rule for git pushes does not say which branches: the gateway does not read the refs a push changes, and leaves that to the credential's permissions and the repository's branch protection. One for the Claude API (`messagesApi`) or the Gemini API (`geminiApi`) lets through only requests that stay between the sender and the model: none that has the API's servers search, fetch, call or run something, and for Gemini none with a key of its own in the query.
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
 
