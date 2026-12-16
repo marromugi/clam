@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"clam/host/credential"
 	"clam/host/harness/antigravity"
@@ -72,8 +75,7 @@ func TestParse(t *testing.T) {
 		"-dir .":                           "no command",
 		"-dir /no/such -- true":            "no such file",
 		"-dir main.go -- true":             "not a folder",
-		"-dir . -out /tmp -- true":         "already there",
-		"-dir . -out /no/such/out -- true": "no such file",
+		"-dir . -out x -- true":            "not defined",
 	} {
 		o, err := parse("run", strings.Fields(args))
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
@@ -365,8 +367,12 @@ func TestHelp(t *testing.T) {
 		"-h":               "clam key set",
 		"--help":           "clam key set",
 		"help":             "clam key set",
-		"run -h":           "-out",
-		"run -dir . -help": "-out",
+		"run -h":           "-config",
+		"run -dir . -help": "-config",
+		"resume -h":        "clam resume name [-- command...]",
+		"help resume":      "-p",
+		"list -h":          "clam list",
+		"delete -h":        "clam delete name...",
 		"claude --help":    "-key-helper",
 		"help claude":      "-key-helper",
 		"antigravity -h":   "Gemini",
@@ -390,5 +396,64 @@ func TestHelp(t *testing.T) {
 	}
 	if _, err := parse("run", []string{"-nope"}); err == nil || !strings.Contains(err.Error(), "clam run -h") {
 		t.Errorf("an unknown flag: %v", err)
+	}
+}
+
+// A kept sandbox starts again with what made it, but for the prompt and -p.
+func TestRecord(t *testing.T) {
+	t.Chdir(t.TempDir())
+	now := time.Date(2026, 12, 16, 1, 2, 3, 4, time.UTC)
+	for _, c := range []struct {
+		made   []string // the first run's arguments, after the verb
+		verb   string
+		resume []string
+		p      bool
+		want   func(o options) bool
+		err    string
+	}{
+		{verb: "claude", made: []string{"-repo", "me/x", "-ref", "v1", "-push", "-model", "m", "-key-helper", "kh", "-config", "c.json", "fix it"},
+			resume: []string{"and the docs"},
+			want: func(o options) bool {
+				return *o.claude == claude.Claude{Prompt: "and the docs", Model: "m", Continue: true} && o.helper == "kh" &&
+					o.repo.Name == "me/x" && o.repo.Ref == "v1" && pushBranch.MatchString(o.repo.Branch) &&
+					filepath.IsAbs(o.config) && filepath.Base(o.config) == "c.json" && o.dir == "" && o.kept == "clam-0123abcd"
+			}},
+		{verb: "claude", made: []string{"-dir", ".", "fix it"}, p: true, err: "-p wants a prompt"},
+		{verb: "claude", made: []string{"-dir", ".", "fix it"}, p: true, resume: []string{"go on"},
+			want: func(o options) bool { return o.claude.Print && o.claude.Prompt == "go on" && o.repo == nil }},
+		{verb: "antigravity", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return *o.agy == antigravity.Agy{Model: "g"} }},
+		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"},
+			want: func(o options) bool {
+				return slices.Equal(o.command, []string{"make", "test"}) && filepath.Base(o.config) == "clam.json"
+			}},
+		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"}, resume: []string{"sh"},
+			want: func(o options) bool { return slices.Equal(o.command, []string{"sh"}) }},
+		{verb: "run", made: []string{"-dir", ".", "--", "make"}, p: true, err: "only with an agent"},
+	} {
+		o, err := parse(c.verb, c.made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(o.record(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "fix it") {
+			t.Errorf("%s %q: the prompt is kept: %s", c.verb, c.made, b)
+		}
+		var r record
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.options("clam-0123abcd", c.p, c.resume)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s %q: %v, want %q", c.verb, c.made, err, c.err)
+			}
+			continue
+		}
+		if err != nil || !c.want(got) {
+			t.Errorf("%s %q, resumed with %q: %+v, %v", c.verb, c.made, c.resume, got, err)
+		}
 	}
 }

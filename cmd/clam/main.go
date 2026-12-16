@@ -2,12 +2,16 @@
 // network, whose requests go out through a gateway VM that holds the rules and
 // credentials in clam.json.
 //
-//	clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
-//	clam run -dir folder [-config clam.json] [-out folder] -- command...
-//	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
-//	clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
-//	clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
-//	clam antigravity -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]
+//	clam run -repo owner/name [-ref branch] [-push] [-config clam.json] -- command...
+//	clam run -dir folder [-config clam.json] -- command...
+//	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
+//	clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]
+//	clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
+//	clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
+//	clam resume [-p] name [prompt]
+//	clam resume name [-- command...]
+//	clam list
+//	clam delete name...
 //	clam key set|delete anthropic
 //	clam key set|delete gemini
 //	clam key set|delete github owner/name
@@ -15,9 +19,14 @@
 // clam <command> -h prints how to use one command.
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
-// a copy of the folder without what git ignores there or .git. With -push its work ends up on a new branch under
-// clam/; otherwise, or when the push fails, what it left is copied to a new
-// folder. clam prints what the command prints and exits with its exit code.
+// a copy of the folder without what git ignores there or .git. With -push its
+// work ends up on a new branch under clam/. clam prints what the command
+// prints and exits with its exit code.
+//
+// The sandbox's workspace and home are kept once it ends: clam resume starts
+// new VMs on them, with the same options and keys looked up again, and runs
+// the command again or, for an agent, opens it again. clam list shows what is
+// kept, clam delete takes it away.
 //
 // clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
@@ -30,18 +39,18 @@
 // after the environment. clam key puts one in the keychain, or takes it
 // out.
 //
-// Ctrl-C ends the command; what it left is still copied out. agent-init and
-// gateway-init must lie beside clam, as tools/build puts them.
+// Ctrl-C ends the command; what it left is kept. agent-init and gateway-init
+// must lie beside clam, as tools/build puts them.
 package main
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"math/rand/v2"
 	"net"
@@ -76,12 +85,16 @@ type command struct{ name, about, usage string }
 
 // commands are clam's commands, in the order the help lists them.
 var commands = []command{
-	{"run", "Run a command in a sandbox.", `  clam run -repo owner/name [-ref branch] [-push] [-config clam.json] [-out folder] -- command...
-  clam run -dir folder [-config clam.json] [-out folder] -- command...`},
-	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]
-  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-out folder] [-p] [prompt]`},
-	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-out folder] [-p] [prompt]
-  clam antigravity -dir folder [-model name] [-config file] [-out folder] [-p] [prompt]`},
+	{"run", "Run a command in a sandbox.", `  clam run -repo owner/name [-ref branch] [-push] [-config clam.json] -- command...
+  clam run -dir folder [-config clam.json] -- command...`},
+	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
+  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]`},
+	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
+  clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]`},
+	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran.", `  clam resume [-p] name [prompt]
+  clam resume name [-- command...]`},
+	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
+	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete gemini
   clam key set|delete github owner/name`},
@@ -141,6 +154,17 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		if err = runKey(args[1:]); err != nil {
 			code = failed
 		}
+	case args[0] == "list":
+		if err = runList(args[1:], stdout); err != nil {
+			code = failed
+		}
+	case args[0] == "delete":
+		if err = runDelete(args[1:]); err != nil {
+			code = failed
+		}
+	case args[0] == "resume":
+		code, err = resume(args[1:])
+		say.Drop()
 	default:
 		code, err = run(args[0], args[1:])
 		say.Drop()
@@ -157,11 +181,11 @@ func cli(args []string, stdout, stderr io.Writer) int {
 
 // options are what the command line says.
 type options struct {
-	config  string
-	dir     string       // absolute; empty with repo
+	verb    string
+	config  string       // absolute, or empty
+	dir     string       // absolute; empty with repo, and when resuming
 	repo    *github.Repo // nil with dir
-	out     string       // absolute
-	outSet  bool         // out was asked for
+	kept    string       // the kept sandbox resumed; empty for a new one
 	command []string
 	claude  *claude.Claude   // in place of command; nil but for `clam claude`
 	agy     *antigravity.Agy // in place of command; nil but for `clam antigravity`
@@ -170,7 +194,7 @@ type options struct {
 
 // parse reads the arguments of `clam run`, `clam claude` or `clam antigravity`.
 func parse(verb string, args []string) (options, error) {
-	var o options
+	o := options{verb: verb}
 	var repo github.Repo
 	var push bool
 	var cl claude.Claude
@@ -200,7 +224,6 @@ func parse(verb string, args []string) (options, error) {
 	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
 	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")
-	flags.StringVar(&o.out, "out", "", "new folder for what the command left (default clam-out-<time>)")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		var options strings.Builder
 		flags.SetOutput(&options)
@@ -209,24 +232,24 @@ func parse(verb string, args []string) (options, error) {
 	} else if err != nil {
 		return o, fmt.Errorf("%w; see `clam %s -h`", err, verb)
 	}
-	o.command = flags.Args()
-	now := time.Now().Format("20060102-150405")
 	switch {
 	case (o.dir == "") == (repo.Name == ""):
 		return o, errors.New("want -dir or -repo, and not both")
 	case o.dir != "" && (repo.Ref != "" || push):
 		return o, errors.New("-ref and -push go only with -repo")
-	case prompt != nil && len(o.command) > 1:
-		return o, fmt.Errorf("want one prompt, in quotes, after the options; got %d arguments", len(o.command))
-	case printing != nil && *printing && len(o.command) == 0:
-		return o, errors.New("-p wants a prompt")
-	case prompt == nil && len(o.command) == 0:
-		return o, errors.New("no command")
 	}
-	if prompt != nil && len(o.command) == 1 {
-		*prompt, o.command = o.command[0], nil
+	if err := o.takeArgs(flags.Args(), printing, prompt); err != nil {
+		return o, err
+	}
+	if o.config != "" {
+		config, err := filepath.Abs(o.config)
+		if err != nil {
+			return o, err
+		}
+		o.config = config
 	}
 	if repo.Name != "" {
+		now := time.Now().Format("20060102-150405")
 		if push {
 			// Two runs in one second must not share a branch.
 			repo.Branch = fmt.Sprintf("%s%s-%04x", branchPrefix, now, rand.IntN(1<<16))
@@ -244,23 +267,26 @@ func parse(verb string, args []string) (options, error) {
 			return o, fmt.Errorf("%s: not a folder", dir)
 		}
 	}
-	o.outSet = o.out != ""
-	if !o.outSet {
-		o.out = "clam-out-" + now
-	}
-	out, err := filepath.Abs(o.out)
-	if err != nil {
-		return o, err
-	}
-	o.out = out
-	// Now, not when there is work to lose.
-	if _, err := os.Lstat(out); !errors.Is(err, fs.ErrNotExist) {
-		return o, fmt.Errorf("-out %s: already there", out)
-	}
-	if _, err := os.Stat(filepath.Dir(out)); err != nil {
-		return o, fmt.Errorf("-out: %w", err)
-	}
 	return o, nil
+}
+
+// takeArgs takes what follows the options: an agent's prompt, at most one,
+// which printing wants, or `clam run`'s command. printing and prompt are an
+// agent's, nil for `clam run`.
+func (o *options) takeArgs(args []string, printing *bool, prompt *string) error {
+	o.command = args
+	switch {
+	case prompt != nil && len(o.command) > 1:
+		return fmt.Errorf("want one prompt, in quotes, after the options; got %d arguments", len(o.command))
+	case printing != nil && *printing && len(o.command) == 0:
+		return errors.New("-p wants a prompt")
+	case prompt == nil && len(o.command) == 0:
+		return errors.New("no command")
+	}
+	if prompt != nil && len(o.command) == 1 {
+		*prompt, o.command = o.command[0], nil
+	}
+	return nil
 }
 
 func run(verb string, args []string) (code int, err error) {
@@ -268,6 +294,11 @@ func run(verb string, args []string) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
+	return start(o)
+}
+
+// start runs the sandbox o says, a new one or the kept one o.kept.
+func start(o options) (code int, err error) {
 	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
@@ -303,7 +334,6 @@ func run(verb string, args []string) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
-	spec.Workspace = o.dir
 	if o.repo != nil {
 		if err := o.repo.Apply(&spec); err != nil {
 			return failed, err
@@ -335,8 +365,33 @@ func run(verb string, args []string) (code int, err error) {
 		log.SetFlags(0)
 		log.SetOutput(say)
 	}
+	b := applecontainer.New()
+	spec.Name = o.kept
+	if o.kept == "" {
+		record, err := json.Marshal(o.record(time.Now()))
+		if err != nil {
+			return failed, err
+		}
+		if spec.Name, err = sandbox.Create(ctx, b, string(record)); err != nil {
+			return failed, err
+		}
+		spec.Workspace = o.dir
+	}
+	// dropNew deletes the sandbox made for this run, when the command left
+	// nothing in it.
+	dropNew := func() error {
+		if o.kept != "" {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		return sandbox.Delete(ctx, b, spec.Name)
+	}
 	say.Begin("Starting the sandbox", "Sandbox ready")
-	s, err := sandbox.Start(ctx, applecontainer.New(), spec)
+	s, err := sandbox.Start(ctx, b, spec)
+	if err != nil {
+		err = errors.Join(err, dropNew())
+	}
 	if err != nil && ctx.Err() != nil {
 		return interrupted, errors.New("interrupted before the command started")
 	}
@@ -348,7 +403,13 @@ func run(verb string, args []string) (code int, err error) {
 		say.Begin(waiting, "")
 	}
 	defer func() {
-		if stopErr := s.Stop(); stopErr != nil {
+		stopErr := s.Stop()
+		if stopErr == nil && o.kept == "" && o.repo != nil && code == github.CloneFailed {
+			stopErr = dropNew()
+		} else if stopErr == nil {
+			say.Note(fmt.Sprintf("Kept as %s: `clam resume %[1]s` goes on with it, `clam delete %[1]s` deletes it", spec.Name))
+		}
+		if stopErr != nil {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
@@ -368,40 +429,11 @@ func run(verb string, args []string) (code int, err error) {
 	say.Drop()
 	if ctx.Err() != nil {
 		code, err = interrupted, errors.New("interrupted")
-		say.Warn("stopping; saving the workspace first")
+		say.Warn("stopping")
 	} else if err != nil {
 		code = failed
 	}
-
-	if o.repo != nil && err == nil && !o.outSet {
-		switch {
-		case code == github.CloneFailed:
-			return code, nil // nothing to copy
-		case o.repo.Branch != "" && code != github.PushFailed && code < 128:
-			return code, nil // pushed, unless a signal ended it before that
-		}
-	}
-	copying, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	say.Begin("Saving the workspace", "Saved to "+shortPath(o.out))
-	if copyErr := s.CopyWorkspace(copying, o.out); copyErr != nil {
-		return failed, errors.Join(err, fmt.Errorf("copy the workspace out: %w", copyErr))
-	}
-	say.End()
 	return code, err
-}
-
-// shortPath is path from the working folder, when it is below it.
-func shortPath(path string) string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return path
-	}
-	rel, err := filepath.Rel(wd, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return path
-	}
-	return "./" + rel
 }
 
 // show shows s's terminal, which comes on shown, until it ends. An agent that

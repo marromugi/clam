@@ -29,6 +29,9 @@ type Claude struct {
 	// Push tells Claude Code that its work is pushed once it ends, as
 	// github.Repo does with a Branch.
 	Push bool
+	// Continue has Claude Code go on with the last conversation in the
+	// workspace, when a kept sandbox has one.
+	Continue bool
 }
 
 // commitPrompt tells Claude what it cannot see about a run whose work is pushed.
@@ -44,6 +47,21 @@ const nobodyPrompt = "Nobody can answer questions during this run."
 const claudeState = `{"hasCompletedOnboarding": true, "bypassPermissionsModeAccepted": true,
 	"customApiKeyResponses": {"approved": ["` + claudeKey + `"], "rejected": []},
 	"projects": {"` + sandbox.Workspace + `": {"hasTrustDialogAccepted": true}}}`
+
+// startScript starts Claude Code with the arguments after $2, writing $1 as
+// its state when it has none, and with --continue when $2 is "continue" and
+// there is a conversation in the workspace to go on with.
+var startScript = `[ -e "$HOME/.claude.json" ] || printf %s "$1" > "$HOME/.claude.json"
+if [ "$2" = continue ] && ls "$HOME"/.claude/projects/` + projectFolder + `/*.jsonl >/dev/null 2>&1; then
+	shift 2
+	exec claude --continue "$@"
+fi
+shift 2
+exec claude "$@"`
+
+// projectFolder is where Claude Code keeps the workspace's conversations,
+// below ~/.claude/projects: its path with each / as -.
+var projectFolder = strings.ReplaceAll(sandbox.Workspace, "/", "-")
 
 // claudeKey stands for the key in the agent VM: Claude Code wants one.
 const claudeKey = "in-the-gateway"
@@ -68,7 +86,11 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 		"DISABLE_UPDATES=1",
 		"USE_BUILTIN_RIPGREP=0", // Alpine's own
 	)
-	spec.Command = []string{"/bin/sh", "-c", `printf %s "$1" > "$HOME/.claude.json"; shift; exec claude "$@"`, "claude", claudeState,
+	cont := ""
+	if c.Continue {
+		cont = "continue"
+	}
+	spec.Command = []string{"/bin/sh", "-c", startScript, "claude", claudeState, cont,
 		// The VM is what holds it.
 		"--dangerously-skip-permissions",
 		// The API's servers run the one and are asked about each host by the

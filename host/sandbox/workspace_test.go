@@ -25,7 +25,7 @@ type readyVM struct {
 func (v readyVM) Dial(context.Context) (net.Conn, error) { return nil, errors.New("no channel") }
 
 func (v readyVM) CopyIn(_ context.Context, src, dst string) error {
-	if dst != sandbox.Workspace {
+	if dst != "/clam-workspace" {
 		return nil
 	}
 	v.mu.Lock()
@@ -52,7 +52,14 @@ type readyBackend struct{ vm readyVM }
 
 func (b readyBackend) Start(context.Context, backend.Spec) (backend.VM, error) { return b.vm, nil }
 
-// The agent VM's /workspace is Spec.Workspace without what git ignores.
+func (b readyBackend) CreateVolume(context.Context, string, map[string]string) error { return nil }
+
+func (b readyBackend) Volumes(context.Context) ([]backend.Volume, error) { return nil, nil }
+
+func (b readyBackend) DeleteVolume(context.Context, string) error { return nil }
+
+// What is put in the agent VM's /workspace is Spec.Workspace without what git
+// ignores.
 func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -69,8 +76,12 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	}
 	var copied []string
 	b := readyBackend{readyVM{mu: &sync.Mutex{}, workspace: &copied}}
+	name, err := sandbox.Create(context.Background(), b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := sandbox.Start(context.Background(), b, sandbox.Spec{
-		Image: "image", AgentInit: init, GatewayInit: init,
+		Name: name, Image: "image", AgentInit: init, GatewayInit: init,
 		Command: []string{"true"}, Workspace: folder, PidsMax: 64, MemoryMiB: 256,
 	})
 	if err != nil {

@@ -79,9 +79,10 @@ func (r Repo) rules() []policy.Rule {
 	return rules
 }
 
-// cloneScript clones $1 at $2 into the folder it runs in, runs the command
-// after $3 there and, when $3 names a branch, pushes to it what the command
-// left, committed or not.
+// cloneScript clones $1 at $2 into the folder it runs in, unless an earlier
+// run of the sandbox did, runs the command after $3 there and, when $3 names a
+// branch, pushes to it what the command left, committed or not, and what an
+// earlier run left unpushed.
 const cloneScript = `
 url=$1 ref=$2 branch=$3
 shift 3
@@ -89,19 +90,23 @@ if ! command -v git >/dev/null; then
 	echo "clam: the image has no git" >&2
 	exit 125
 fi
-if ! git clone -q ${ref:+--branch "$ref"} -- "$url" .; then
-	echo "clam: the clone failed" >&2
-	exit 125
+if [ ! -e .git ]; then
+	if ! git clone -q ${ref:+--branch "$ref"} -- "$url" .; then
+		echo "clam: the clone failed" >&2
+		exit 125
+	fi
+	if [ -n "$branch" ]; then
+		git switch -q -c "$branch" &&
+			git config push.default current &&
+			git config push.autoSetupRemote true &&
+			git config user.name clam &&
+			git config user.email clam@localhost &&
+			git config clam.start "$(git rev-parse -q --verify HEAD)" || exit 125
+	fi
 fi
 if [ -z "$branch" ]; then
 	exec "$@"
 fi
-start=$(git rev-parse -q --verify HEAD)
-git switch -q -c "$branch" &&
-	git config push.default current &&
-	git config push.autoSetupRemote true &&
-	git config user.name clam &&
-	git config user.email clam@localhost || exit 125
 
 # Ctrl-C in a terminal goes to this shell too: it must live on to push.
 trap : INT
@@ -113,7 +118,8 @@ left=$(git status --porcelain) || exit 124
 if [ -n "$left" ]; then
 	git add -A && git commit -q --no-verify -m "Work not committed when the command ended" || exit 124
 fi
-if [ "$(git rev-parse -q --verify HEAD)" = "$start" ]; then
+pushed=$(git rev-parse -q --verify "refs/remotes/origin/$branch" || git config clam.start)
+if [ "$(git rev-parse -q --verify HEAD)" = "$pushed" ]; then
 	echo "clam: nothing to push" >&2
 	exit $code
 fi

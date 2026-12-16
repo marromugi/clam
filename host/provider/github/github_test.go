@@ -78,8 +78,12 @@ func TestCloneScript(t *testing.T) {
 	for _, c := range []struct {
 		name, ref, branch, command string
 		code                       int
-		refs                       string // the remote's, after
-		file                       string // a.txt on clam/work
+		// again, when set, is the command of a second run in the same
+		// folder, as a resumed sandbox has it, ending with againCode.
+		again     string
+		againCode int
+		refs      string // the remote's, after
+		file      string // a.txt on clam/work
 	}{
 		{name: "read only", command: "cat a.txt; echo changed > a.txt; exit 3", code: 3, refs: "main old"},
 		{name: "ref", ref: "old", command: "grep first a.txt", refs: "main old"},
@@ -92,6 +96,11 @@ func TestCloneScript(t *testing.T) {
 		{name: "failing hooks", branch: "clam/work", command: "echo new > a.txt; for h in pre-commit pre-push; do printf '#!/bin/sh\nexit 1\n' > .git/hooks/$h; chmod +x .git/hooks/$h; done", refs: "clam/work main old", file: "new\n"},
 		{name: "repository removed", branch: "clam/work", command: "rm -r -f .git", code: PushFailed, refs: "main old"},
 		{name: "push refused", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed, refs: "main old"},
+		{name: "read only resumed", command: "echo changed > a.txt", again: "grep changed a.txt", refs: "main old"},
+		{name: "resumed", branch: "clam/work", command: "echo new > a.txt", again: "grep new a.txt && echo newer > a.txt", refs: "clam/work main old", file: "newer\n"},
+		{name: "resumed with nothing done", branch: "clam/work", command: "echo new > a.txt", again: "exit 4", againCode: 4, refs: "clam/work main old", file: "new\n"},
+		{name: "resumed after a refused push", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed,
+			again: `git remote set-url origin "$REMOTE"`, refs: "clam/work main old", file: "new\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -99,7 +108,8 @@ func TestCloneScript(t *testing.T) {
 				cmd := exec.Command(args[0], args[1:]...)
 				cmd.Dir = in
 				// Not this machine's git settings, nor a repository above dir.
-				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES=" + dir}
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES=" + dir,
+					"REMOTE=" + filepath.Join(dir, "remote.git")}
 				out, err := cmd.CombinedOutput()
 				return string(out), err
 			}
@@ -119,13 +129,21 @@ func TestCloneScript(t *testing.T) {
 			if err := os.Mkdir(work, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			out, err := run(work, "/bin/sh", "-c", cloneScript, "clam", remote, c.ref, c.branch, "/bin/sh", "-c", c.command)
-			code := 0
-			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-				code = exit.ExitCode() // -1 when a signal ended the script itself
+			script := func(command string, want int) string {
+				t.Helper()
+				out, err := run(work, "/bin/sh", "-c", cloneScript, "clam", remote, c.ref, c.branch, "/bin/sh", "-c", command)
+				code := 0
+				if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+					code = exit.ExitCode() // -1 when a signal ended the script itself
+				}
+				if code != want {
+					t.Errorf("exit code %d, want %d\n%s", code, want, out)
+				}
+				return out
 			}
-			if code != c.code {
-				t.Errorf("exit code %d, want %d\n%s", code, c.code, out)
+			out := script(c.command, c.code)
+			if c.again != "" {
+				out += script(c.again, c.againCode)
 			}
 			if refs := strings.Fields(must(remote, "git", "for-each-ref", "--format=%(refname:short)")); strings.Join(refs, " ") != c.refs {
 				t.Errorf("remote has %q, want %q\n%s", refs, c.refs, out)
