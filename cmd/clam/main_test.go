@@ -478,11 +478,12 @@ func TestParseResume(t *testing.T) {
 }
 
 func TestAskKey(t *testing.T) {
+	before := say
 	const key = "sk-ant-typed"
 	for _, c := range []struct {
 		name     string
 		terminal bool
-		answers  []string // to the paste, then to keeping it
+		answers  []string // to the paste, then to keeping it; reading past them fails
 		keepErr  error
 		kept     bool
 		lines    []string // after the warning and the two questions
@@ -494,17 +495,22 @@ func TestAskKey(t *testing.T) {
 		{"not kept on no", true, []string{key, "n"}, nil, false, []string{"Pasted", "Not kept"}, ""},
 		{"keeping fails", true, []string{key, "y"}, errors.New("locked"), true, []string{"Pasted", "! not kept: locked"}, ""},
 		{"nothing pasted", true, []string{""}, nil, false, nil, "got nothing"},
+		{"not a key", true, []string{"two words"}, nil, false, nil, "secret with a space"},
+		{"the paste ends", true, nil, nil, false, nil, "EOF"},
+		{"the answer ends", true, []string{key}, nil, false, nil, "EOF"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var out strings.Builder
-			say = &status{w: &out, fancy: true}
-			before := say
 			t.Cleanup(func() { say = before })
+			say = &status{w: &out, fancy: true}
 			answers, kept := c.answers, false
 			p := keyPrompt{
 				terminal: c.terminal,
 				read: func(prompt string) (string, error) {
 					out.WriteString(prompt + "\r\n")
+					if len(answers) == 0 {
+						return "", errors.New("EOF")
+					}
 					a := answers[0]
 					answers = answers[1:]
 					return a, nil
@@ -533,5 +539,8 @@ func TestAskKey(t *testing.T) {
 				t.Errorf("said kept when keeping failed: %q", out.String())
 			}
 		})
+	}
+	if say != before {
+		t.Error("say left writing to a test's output")
 	}
 }
