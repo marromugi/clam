@@ -492,3 +492,93 @@ func TestNoGitFolder(t *testing.T) {
 		t.Errorf("copied %q, want %q", got, want)
 	}
 }
+
+// A .git git would not use, below the repository's root, does not hide the
+// repository's own patterns.
+func TestEmptyDotGitAbove(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".gitignore"), ".env\n")
+	write(t, filepath.Join(repo, ".git", "info", "exclude"), "*.pem\n")
+	sub := filepath.Join(repo, "sub")
+	write(t, filepath.Join(sub, ".env"), "TOKEN=secret\n")
+	write(t, filepath.Join(sub, "k.pem"), "")
+	write(t, filepath.Join(sub, "a.go"), "")
+	if err := os.Mkdir(filepath.Join(sub, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, copyOf(t, sub)); !slices.Equal(got, []string{"a.go"}) {
+		t.Errorf("copied %q", got)
+	}
+}
+
+// What config.worktree or [core ""] names does not replace the excludes
+// file git uses.
+func TestExcludesFileNotReplaced(t *testing.T) {
+	for name, set := range map[string]func(t *testing.T, repo string){
+		"config.worktree without the extension": func(t *testing.T, repo string) {
+			git(t, repo, "config", "core.excludesFile", filepath.Join(os.Getenv("HOME"), "ex"))
+			write(t, filepath.Join(repo, ".git", "config.worktree"), "[core]\n\texcludesFile = none\n")
+		},
+		"empty subsection": func(t *testing.T, repo string) {
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[core]\n\texcludesFile = ~/ex\n[core \"\"]\n\texcludesFile = ~/none\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			write(t, filepath.Join(os.Getenv("HOME"), "ex"), ".env\n")
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			set(t, repo)
+			write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
+			write(t, filepath.Join(repo, "a.go"), "")
+			if got := files(t, copyOf(t, repo)); !slices.Equal(got, []string{"a.go"}) {
+				t.Errorf("copied %q", got)
+			}
+			sameAsGit(t, repo)
+		})
+	}
+}
+
+// src spelled in another case or Unicode form than on the disk is matched
+// as the disk spells it.
+func TestSrcSpelledOtherwise(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	nfd := "café"
+	write(t, filepath.Join(repo, ".gitignore"), "sub/[S]ecret\n"+nfd+"/secret\n")
+	for _, dir := range []string{"sub", nfd} {
+		write(t, filepath.Join(repo, dir, "Secret"), "")
+		write(t, filepath.Join(repo, dir, "secret"), "")
+		write(t, filepath.Join(repo, dir, "a.go"), "")
+	}
+	for _, spelled := range []string{"SUB", "café"} {
+		t.Run(spelled, func(t *testing.T) {
+			src := filepath.Join(repo, spelled)
+			if _, err := os.Stat(src); err != nil {
+				t.Skip("the disk tells the spellings apart")
+			}
+			for _, f := range files(t, copyOf(t, src)) {
+				if strings.EqualFold(f, "secret") {
+					t.Errorf("copied %s", f)
+				}
+			}
+		})
+	}
+}
+
+// A git folder, or a folder in one, is not copied.
+func TestSrcInGitFolder(t *testing.T) {
+	isolate(t)
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	git(t, base, "init", "-q", "repo")
+	git(t, base, "init", "-q", "--bare", "bare")
+	for _, src := range []string{filepath.Join(repo, ".git"), filepath.Join(repo, ".git", "info"), filepath.Join(base, "bare")} {
+		if err := workspace.Copy(src, filepath.Join(t.TempDir(), "copy")); err == nil {
+			t.Errorf("copied %s", src)
+		}
+	}
+}

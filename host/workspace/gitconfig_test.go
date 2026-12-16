@@ -22,7 +22,9 @@ func TestParseConfig(t *testing.T) {
 		"# a comment = with \\\n[f]\n\tz = 4\n" +
 		"\tback = a\\\\\n\tafter = 5\n" +
 		"\tjoined = a\\\r\nb\r\n" +
-		"\tquoted = \" x\"\n\ttab =\tv\n"
+		"\tquoted = \" x\"\n\ttab =\tv\n" +
+		"\tjb = a\\\\\\\n b\n" +
+		"[g \"\"]\n\tk = 6\n"
 	path := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -44,7 +46,7 @@ func TestParseConfig(t *testing.T) {
 	var got []string
 	for _, e := range parseConfig([]byte(config)) {
 		k := e.section + "." + e.key
-		if e.subsection != "" {
+		if e.sub {
 			k = e.section + "." + e.subsection + "." + e.key
 		}
 		got = append(got, k+"="+e.value)
@@ -54,14 +56,14 @@ func TestParseConfig(t *testing.T) {
 	}
 	// A BOM before the first header is not part of it.
 	if e := parseConfig([]byte("\xef\xbb\xbf[core]\n\tk = v\n")); len(e) != 1 || e[0].section != "core" {
-		t.Errorf("read %q after a BOM", e)
+		t.Errorf("read %v after a BOM", e)
 	}
 	// A key with no name is not one.
 	if e := parseConfig([]byte("[extensions]\n\t= x\n")); len(e) != 0 {
-		t.Errorf("read %q", e)
+		t.Errorf("read %v", e)
 	}
 	// git refuses a header with no end; nothing under it is read.
 	if e := parseConfig([]byte("[a]\n[c\n\tlost = 1\n")); len(e) != 0 {
-		t.Errorf("read %q under a bad header", e)
+		t.Errorf("read %v under a bad header", e)
 	}
 }

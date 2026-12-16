@@ -19,11 +19,11 @@ import (
 // out is what these name, in git's order, the later winning: the user's
 // excludes file, the repository's info/exclude, and each .gitignore from the
 // repository's root down, src's own and those below it included; whether git
-// tracks it does not matter. The repository is the nearest folder from src up
-// that holds a .git; with none, src is the root. A folder below that holds a
-// .git is a repository too: what is in it is left out when its own files or
+// tracks it does not matter. Each folder from src up that holds a .git is a
+// repository src is in; with none, src is the root. A folder below that holds
+// a .git is a repository too: what is in it is left out when its own files or
 // those of a repository around it name it. src itself goes in even when
-// ignored.
+// ignored, as spelled on the disk; a src in a git folder is refused.
 //
 // Where git's settings would change what a pattern names, more is left out:
 // a name is matched with case folded and not, and composed (NFC) and as
@@ -34,36 +34,84 @@ import (
 // devices are left out. Files keep their permissions and times; folders are
 // made writable by their owner.
 func Copy(src, dst string) error {
-	src, err := filepath.EvalSymlinks(src)
+	src, err := realPath(src)
 	if err != nil {
 		return err
 	}
-	if src, err = filepath.Abs(src); err != nil {
-		return err
-	}
-	root := repoRoot(src)
-	rel, err := filepath.Rel(root, src)
-	if err != nil {
-		return err
-	}
-	rel = filepath.ToSlash(rel)
-	if rel == "." {
-		rel = ""
-	}
-	r, err := openRepo(root)
-	if err != nil {
-		return err
-	}
-	if rel != "" {
-		parts := strings.Split(rel, "/")
-		for i := range parts {
-			base := strings.Join(parts[:i], "/")
-			if r.patterns, err = readIgnore(r.patterns, filepath.Join(root, filepath.FromSlash(base), ".gitignore"), base, false); err != nil {
-				return err
-			}
+	for d := src; ; d = filepath.Dir(d) {
+		if strings.EqualFold(filepath.Base(d), ".git") || isGitDir(d) {
+			return fmt.Errorf("%s is in a git folder", src)
+		}
+		if filepath.Dir(d) == d {
+			break
 		}
 	}
-	return folder(src, dst, []scope{{repo: r, rel: rel}})
+	// Every repository src is in counts, the outermost first: git would
+	// use the nearest one that works, which is not decided here.
+	var scopes []scope
+	for _, root := range repoRoots(src) {
+		rel, err := filepath.Rel(root, src)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			rel = ""
+		}
+		r, err := openRepo(root)
+		if err != nil {
+			return err
+		}
+		if rel != "" {
+			parts := strings.Split(rel, "/")
+			for i := range parts {
+				base := strings.Join(parts[:i], "/")
+				if r.patterns, err = readIgnore(r.patterns, filepath.Join(root, filepath.FromSlash(base), ".gitignore"), base, false); err != nil {
+					return err
+				}
+			}
+		}
+		scopes = append(scopes, scope{repo: r, rel: rel})
+	}
+	return folder(src, dst, scopes)
+}
+
+// realPath is path made absolute, without links, and each name spelled as
+// on the disk, whatever case or Unicode form path spells it in.
+func realPath(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", err
+	}
+	real := string(filepath.Separator)
+	for _, name := range strings.Split(path, string(filepath.Separator)) {
+		if name == "" {
+			continue
+		}
+		want, err := os.Lstat(filepath.Join(real, name))
+		if err != nil {
+			return "", err
+		}
+		entries, err := os.ReadDir(real)
+		if err != nil {
+			return "", err
+		}
+		found := name
+		for _, e := range entries {
+			if e.Name() == name {
+				found = name
+				break
+			}
+			if info, err := os.Lstat(filepath.Join(real, e.Name())); err == nil && os.SameFile(info, want) {
+				found = e.Name()
+			}
+		}
+		real = filepath.Join(real, found)
+	}
+	return real, nil
 }
 
 // scope is a repository the copy is in, and where in it.

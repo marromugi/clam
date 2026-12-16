@@ -70,18 +70,24 @@ func openRepo(root string) (repo, error) {
 	return r, err
 }
 
-// repoRoot is the nearest folder from dir up that holds a .git, or dir.
-func repoRoot(dir string) string {
+// repoRoots are the folders from the root down to dir that hold a .git, or
+// dir with none.
+func repoRoots(dir string) []string {
+	var roots []string
 	for d := dir; ; {
 		if hasDotGit(d) {
-			return d
+			roots = append([]string{d}, roots...)
 		}
 		up := filepath.Dir(d)
 		if up == d {
-			return dir
+			break
 		}
 		d = up
 	}
+	if len(roots) == 0 {
+		return []string{dir}
+	}
+	return roots
 }
 
 func hasDotGit(dir string) bool {
@@ -161,7 +167,21 @@ func excludesFiles(root, git, common string) (file string, others []string, err 
 		}
 	}
 	if git != "" {
-		configs = append(configs, filepath.Join(common, "config"), filepath.Join(git, "config.worktree"))
+		configs = append(configs, filepath.Join(common, "config"))
+	}
+	// git reads config.worktree with extensions.worktreeConfig, which may be
+	// spelled in ways not read here: without it, what config.worktree names
+	// is used too, but does not win.
+	worktree := ""
+	if git != "" {
+		worktree = filepath.Join(git, "config.worktree")
+		for _, e := range readConfig(filepath.Join(common, "config")) {
+			if e.section == "extensions" && !e.sub && e.key == "worktreeconfig" && isTrue(e.value) {
+				configs = append(configs, worktree)
+				worktree = ""
+				break
+			}
+		}
 	}
 	c := configWalk{home: home, seen: map[string]bool{}}
 	set := false
@@ -171,13 +191,20 @@ func excludesFiles(root, git, common string) (file string, others []string, err 
 			return "", nil, err
 		}
 		for _, e := range entries {
-			if e.section == "core" && e.subsection == "" && e.key == "excludesfile" {
+			if e.section == "core" && !e.sub && e.key == "excludesfile" {
 				file, set = e.value, true
 			}
 		}
 		if err := c.includes(f, entries, 0); err != nil {
 			return "", nil, err
 		}
+	}
+	if worktree != "" {
+		entries, err := c.read(worktree)
+		if err != nil {
+			return "", nil, err
+		}
+		c.collect(entries)
 	}
 	if os.Getenv("GIT_CONFIG_NOSYSTEM") == "" {
 		system := []string{os.Getenv("GIT_CONFIG_SYSTEM")}
@@ -248,7 +275,7 @@ func (c *configWalk) read(path string) ([]configEntry, error) {
 
 func (c *configWalk) collect(entries []configEntry) {
 	for _, e := range entries {
-		if e.section == "core" && e.subsection == "" && e.key == "excludesfile" {
+		if e.section == "core" && !e.sub && e.key == "excludesfile" {
 			c.others = append(c.others, e.value)
 		}
 	}
@@ -261,7 +288,7 @@ func (c *configWalk) includes(path string, entries []configEntry, depth int) err
 		return nil
 	}
 	for _, e := range entries {
-		if e.key != "path" || !(e.section == "include" && e.subsection == "" || e.section == "includeif") {
+		if e.key != "path" || !(e.section == "include" && !e.sub || e.section == "includeif") {
 			continue
 		}
 		inc := c.path(e.value, filepath.Dir(path))
@@ -304,4 +331,23 @@ func (c *configWalk) path(p, base string) string {
 		p = filepath.Join(base, p)
 	}
 	return p
+}
+
+// readConfig reads the git config at path; one that cannot be read has no
+// variables here, and stops the copy where it is read for the excludes file.
+func readConfig(path string) []configEntry {
+	b, err := readRegular(path, true)
+	if err != nil {
+		return nil
+	}
+	return parseConfig(b)
+}
+
+// isTrue is a git boolean that is true.
+func isTrue(v string) bool {
+	switch strings.ToLower(v) {
+	case "true", "yes", "on", "1":
+		return true
+	}
+	return false
 }

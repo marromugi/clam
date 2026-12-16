@@ -8,6 +8,8 @@ import (
 // lower case, as git compares them; subsection keeps its case.
 type configEntry struct {
 	section, subsection, key, value string
+	// sub is set when the header names a subsection, empty or not.
+	sub bool
 }
 
 // parseConfig reads the variables of a git config file, in order. It follows
@@ -15,6 +17,7 @@ type configEntry struct {
 func parseConfig(b []byte) []configEntry {
 	var out []configEntry
 	var section, subsection string
+	var sub bool
 	lines := strings.Split(strings.TrimPrefix(string(b), "\xef\xbb\xbf"), "\n")
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))
@@ -27,7 +30,7 @@ func parseConfig(b []byte) []configEntry {
 				section = ""
 				continue
 			}
-			section, subsection = parseHeader(line[1:end])
+			section, subsection, sub = parseHeader(line[1:end])
 			line = strings.TrimSpace(line[end+1:])
 			if line == "" || line[0] == '#' || line[0] == ';' {
 				continue
@@ -37,8 +40,8 @@ func parseConfig(b []byte) []configEntry {
 		key = strings.ToLower(strings.TrimSpace(key))
 		value := "true"
 		if hasValue {
-			// A backslash at the end joins the next line.
-			for strings.HasSuffix(rest, "\\") && !strings.HasSuffix(rest, "\\\\") && i+1 < len(lines) {
+			// A backslash at the end, not itself escaped, joins the next line.
+			for endsInEscape(rest) && i+1 < len(lines) {
 				i++
 				rest = rest[:len(rest)-1] + strings.TrimSuffix(lines[i], "\r")
 			}
@@ -47,23 +50,28 @@ func parseConfig(b []byte) []configEntry {
 			key = key[:j]
 		}
 		if section != "" && key != "" {
-			out = append(out, configEntry{section, subsection, key, value})
+			out = append(out, configEntry{section, subsection, key, value, sub})
 		}
 	}
 	return out
 }
 
-func parseHeader(h string) (section, subsection string) {
+func endsInEscape(s string) bool {
+	n := len(s) - len(strings.TrimRight(s, "\\"))
+	return n%2 == 1
+}
+
+func parseHeader(h string) (section, subsection string, hasSub bool) {
 	h = strings.TrimSpace(h)
 	if name, sub, ok := strings.Cut(h, " "); ok {
 		sub = strings.TrimSpace(sub)
 		sub = strings.TrimSuffix(strings.TrimPrefix(sub, `"`), `"`)
 		sub = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(sub)
-		return strings.ToLower(name), sub
+		return strings.ToLower(name), sub, true
 	}
 	// The older form [section.subsection].
-	name, sub, _ := strings.Cut(h, ".")
-	return strings.ToLower(name), strings.ToLower(sub)
+	name, sub, ok := strings.Cut(h, ".")
+	return strings.ToLower(name), strings.ToLower(sub), ok
 }
 
 func parseValue(s string) string {
