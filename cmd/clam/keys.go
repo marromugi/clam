@@ -22,33 +22,58 @@ func userKeys() credential.Keys {
 	return credential.Keys{Getenv: os.Getenv, Kept: userKeychain.Get, Ask: askKey}
 }
 
-// askKey asks for k in this terminal, and whether to keep it.
-func askKey(k credential.Key) (string, error) {
-	value, err := typeKey(k, fmt.Sprintf("$%s is not set. ", k.Env))
-	if err != nil {
-		return "", fmt.Errorf("$%s is not set: %w", k.Env, err)
+// keyPrompt is where a key is asked for, and kept if the person says so.
+type keyPrompt struct {
+	terminal bool                                // whether there is a person to ask
+	read     func(prompt string) (string, error) // a line, unshown, its end always written
+	keep     func(name, value string) error
+}
+
+// userPrompt asks in this terminal and keeps in the macOS keychain.
+func userPrompt() keyPrompt {
+	return keyPrompt{
+		terminal: terminal.Is(os.Stdin),
+		read:     func(prompt string) (string, error) { return terminal.ReadSecret(os.Stdin, os.Stderr, prompt) },
+		keep:     userKeychain.Set,
 	}
-	fmt.Fprint(os.Stderr, "Keep it in the macOS keychain for next time? [Y/n] ")
-	// A terminal gives one line at a time.
-	line := make([]byte, 1024)
-	n, err := os.Stdin.Read(line)
+}
+
+// askKey asks for k in this terminal, and whether to keep it.
+func askKey(k credential.Key) (string, error) { return userPrompt().ask(k) }
+
+func (p keyPrompt) ask(k credential.Key) (string, error) {
+	if !p.terminal {
+		return "", fmt.Errorf("$%s is not set: want %s, and there is no terminal to ask in", k.Env, k.What)
+	}
+	say.Warn(fmt.Sprintf("$%s is not set", k.Env))
+	value, err := p.typeKey(k)
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(strings.TrimSpace(string(line[:n]))) {
+	// Read as the key is, so Answered lands on the question even when the
+	// answer was typed ahead.
+	answer, err := p.read(say.Question("Keep it in the macOS keychain for next time?", "[Y/n]"))
+	if err != nil {
+		return "", err
+	}
+	switch strings.ToLower(answer) {
 	case "", "y", "yes":
-		if err := userKeychain.Set(k.Name, value); err != nil {
+		if err := p.keep(k.Name, value); err != nil {
 			say.Warn("not kept: " + err.Error())
+			break
 		}
+		say.Answered("Kept in the macOS keychain")
+	default:
+		say.Answered("Not kept")
 	}
 	return value, nil
 }
 
-func typeKey(k credential.Key, before string) (string, error) {
-	if !terminal.Is(os.Stdin) {
+func (p keyPrompt) typeKey(k credential.Key) (string, error) {
+	if !p.terminal {
 		return "", fmt.Errorf("want %s, and there is no terminal to ask in", k.What)
 	}
-	value, err := terminal.ReadSecret(os.Stdin, os.Stderr, fmt.Sprintf("%sPaste %s (not shown): ", before, k.What))
+	value, err := p.read(say.Question("Paste "+k.What, "(not shown)"))
 	if err != nil {
 		return "", err
 	}
@@ -58,6 +83,7 @@ func typeKey(k credential.Key, before string) (string, error) {
 	if err := (protocol.Secret{Value: value}).Validate(); err != nil {
 		return "", err
 	}
+	say.Answered("Pasted " + k.What)
 	return value, nil
 }
 
@@ -89,7 +115,7 @@ func runKey(args []string) error {
 		}
 		return err
 	}
-	value, err := typeKey(k, "")
+	value, err := userPrompt().typeKey(k)
 	if err != nil {
 		return err
 	}

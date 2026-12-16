@@ -476,3 +476,71 @@ func TestParseResume(t *testing.T) {
 		t.Error("no name accepted")
 	}
 }
+
+func TestAskKey(t *testing.T) {
+	before := say
+	const key = "sk-ant-typed"
+	for _, c := range []struct {
+		name     string
+		terminal bool
+		answers  []string // to the paste, then to keeping it; reading past them fails
+		keepErr  error
+		kept     bool
+		lines    []string // after the warning and the two questions
+		err      string
+	}{
+		{"no terminal", false, nil, nil, false, nil, "$ANTHROPIC_API_KEY is not set: want"},
+		{"kept by default", true, []string{key, ""}, nil, true, []string{"Pasted", "Kept in the macOS keychain"}, ""},
+		{"kept on yes", true, []string{key, "Yes"}, nil, true, []string{"Pasted", "Kept in the macOS keychain"}, ""},
+		{"not kept on no", true, []string{key, "n"}, nil, false, []string{"Pasted", "Not kept"}, ""},
+		{"keeping fails", true, []string{key, "y"}, errors.New("locked"), true, []string{"Pasted", "! not kept: locked"}, ""},
+		{"nothing pasted", true, []string{""}, nil, false, nil, "got nothing"},
+		{"not a key", true, []string{"two words"}, nil, false, nil, "secret with a space"},
+		{"the paste ends", true, nil, nil, false, nil, "EOF"},
+		{"the answer ends", true, []string{key}, nil, false, nil, "EOF"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out strings.Builder
+			t.Cleanup(func() { say = before })
+			say = &status{w: &out, fancy: true}
+			answers, kept := c.answers, false
+			p := keyPrompt{
+				terminal: c.terminal,
+				read: func(prompt string) (string, error) {
+					out.WriteString(prompt + "\r\n")
+					if len(answers) == 0 {
+						return "", errors.New("EOF")
+					}
+					a := answers[0]
+					answers = answers[1:]
+					return a, nil
+				},
+				keep: func(name, value string) error {
+					kept = name == "anthropic" && value == key
+					return c.keepErr
+				},
+			}
+			value, err := p.ask(anthropic.APIKey)
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) || strings.Count(out.String()+err.Error(), "is not set") != 1 {
+					t.Fatalf("%v, after %q; want %q once", err, out.String(), c.err)
+				}
+				return
+			}
+			if err != nil || value != key || kept != c.kept {
+				t.Fatalf("%q, %v, kept %v", value, err, kept)
+			}
+			for _, line := range c.lines {
+				if !strings.Contains(out.String(), line) {
+					t.Errorf("no %q in %q", line, out.String())
+				}
+			}
+			if c.keepErr != nil && strings.Contains(out.String(), "Kept") {
+				t.Errorf("said kept when keeping failed: %q", out.String())
+			}
+		})
+	}
+	if say != before {
+		t.Error("say left writing to a test's output")
+	}
+}
