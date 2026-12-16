@@ -175,6 +175,25 @@ func (s *status) say(code, mark, text string) {
 	}
 }
 
+// Question is what to show before what the person types in answer: text,
+// then hint, such as "[Y/n]".
+func (s *status) Question(text, hint string) string {
+	if !s.fancy {
+		return text + " " + hint + " "
+	}
+	return s.paint(cyan, "?") + " " + text + " " + s.paint(dim, hint) + " "
+}
+
+// Answered puts text, marked done, over the question just answered. Only a
+// terminal shows it: elsewhere the answer stands for itself.
+func (s *status) Answered(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fancy {
+		fmt.Fprintf(s.w, "\x1b[1A\r\x1b[K%s %s\n", s.paint(green, "✓"), text)
+	}
+}
+
 // Write takes what the log package writes: a line each, warnings.
 func (s *status) Write(b []byte) (int, error) {
 	for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {

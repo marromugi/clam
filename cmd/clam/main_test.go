@@ -355,3 +355,30 @@ func TestClaudeSpecFromHelper(t *testing.T) {
 		}
 	}
 }
+
+func TestHelp(t *testing.T) {
+	for _, c := range commands {
+		for _, arg := range []string{"-h", "-help", "--help"} {
+			var err error
+			if c.name == "key" {
+				_, _, err = parseKey([]string{arg})
+			} else {
+				_, err = parse(c.name, []string{"-dir", ".", arg})
+			}
+			help := helpText("")
+			if !errors.As(err, &help) {
+				t.Errorf("clam %s %s: %v, want help", c.name, arg, err)
+				continue
+			}
+			if !strings.Contains(string(help), c.usage) {
+				t.Errorf("clam %s %s: help without its usage:\n%s", c.name, arg, help)
+			}
+			if c.name != "key" && !strings.Contains(string(help), "-out") {
+				t.Errorf("clam %s %s: help without its options:\n%s", c.name, arg, help)
+			}
+		}
+	}
+	if _, err := parse("run", []string{"-nope"}); err == nil || !strings.Contains(err.Error(), "clam run -h") {
+		t.Errorf("an unknown flag: %v", err)
+	}
+}

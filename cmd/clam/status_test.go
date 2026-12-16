@@ -117,3 +117,23 @@ func TestShortPath(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusQuestion(t *testing.T) {
+	var out strings.Builder
+	plainOut := &status{w: &out}
+	if got := plainOut.Question("Keep it?", "[Y/n]"); got != "Keep it? [Y/n] " {
+		t.Errorf("%q", got)
+	}
+	plainOut.Answered("Kept")
+	if out.Len() != 0 {
+		t.Errorf("an answer shown without a terminal: %q", out.String())
+	}
+	fancy := &status{w: &out, fancy: true}
+	if got := fancy.Question("Keep it?", "[Y/n]"); got != "? Keep it? [Y/n] " {
+		t.Errorf("%q", got)
+	}
+	fancy.Answered("Kept")
+	if got := out.String(); got != "\x1b[1A\r\x1b[K✓ Kept\n" {
+		t.Errorf("%q", got)
+	}
+}
