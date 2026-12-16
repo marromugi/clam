@@ -27,11 +27,11 @@ The new folder is `-out`, or `clam-out-<time>`. With `-dir` it lacks what was le
 To try `-repo` with a push, make an image with `git` and use the example config. `GITHUB_TOKEN` is a fine-grained personal access token for that repository alone, with Contents set to read and write:
 
 ```bash
-tools/git-image
+container build -t clam-git:latest images/git
 bin/clam run -config examples/github.json -repo owner/name -push -- /bin/sh -c 'date > clam-test.txt'
 ```
 
-`tools/git-image` makes `clam-git:latest`, an Alpine with `git` and any other package you name.
+`images/git` makes `clam-git:latest`, an Alpine with `git`. `--build-arg PACKAGES="nodejs npm"` adds other Alpine packages.
 
 Before using `-push`:
 
@@ -42,7 +42,7 @@ Before using `-push`:
 ### Claude Code
 
 ```bash
-tools/claude-image
+container build -t clam-claude:latest images/claude
 bin/clam claude -repo owner/name -push
 bin/clam claude -dir ./project
 bin/clam claude -repo owner/name -push -p "fix the failing test"
@@ -62,12 +62,24 @@ With `-p` it works on the prompt and ends, asking nobody; clam prints what it sa
 - The conversation is gone with the VM: `claude --resume` cannot take it up.
 - What the VM draws reaches this terminal without what acts outside the window, so copying to the clipboard from inside Claude Code does nothing. Select with the mouse as the terminal lets you.
 
-`tools/claude-image` makes `clam-claude:latest`: an Alpine with Claude Code, `git`, Node and any other package you name, such as `go`.
+`images/claude` makes `clam-claude:latest`: an Alpine with Claude Code, of the version its `VERSION` names, `git` and Node. `--build-arg PACKAGES="go"` adds other Alpine packages. For more than packages, make an image of your own `FROM clam-claude:latest` and name it in `clam.json`, with the hosts its tools fetch from:
+
+```dockerfile
+FROM clam-claude:latest
+RUN apk add --no-cache go && go install golang.org/x/tools/gopls@latest
+```
+
+```json
+{
+  "image": "clam-claude-go:latest",
+  "allow": {"hosts": ["proxy.golang.org", "sum.golang.org"]}
+}
+```
 
 ### Antigravity CLI
 
 ```bash
-tools/antigravity-image
+container build -t clam-antigravity:latest images/antigravity
 bin/clam antigravity -repo owner/name -push
 bin/clam antigravity -dir ./project -p "fix the failing test"
 ```
@@ -78,7 +90,7 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in Google AI Studio: clam has none.
 - The gateway refuses requests that have the Gemini API search the web, read a URL or run code, as for Claude. What agy sends to Google besides the model, usage statistics and update checks, is refused too.
 
-`tools/antigravity-image` makes `clam-antigravity:latest`: an Alpine with agy, of a version and checksum the script names, `git` and any other package you name.
+`images/antigravity` makes `clam-antigravity:latest`: an Alpine with agy, of the version and checksum its `VERSION` and `SHA512` name, and `git`, for arm64. `--build-arg PACKAGES` adds other Alpine packages.
 
 ### clam.json
 
@@ -109,6 +121,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 
 | Path | What |
 | --- | --- |
+| `images/` | one Dockerfile for each image clam names: `claude` and `antigravity` for their harnesses, `git` for `-repo` |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
 | `policy` | what the host has each VM enforce: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials |
 | `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; and from the host to a running gateway, the grants and secrets it sends |
@@ -167,7 +180,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `tools/claude-image`. `TestAntigravity` does the same for agy with the image of `tools/antigravity-image`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `images/claude`. `TestAntigravity` does the same for agy with the image of `images/antigravity`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
 
 ## Limits of the contract tests
 
