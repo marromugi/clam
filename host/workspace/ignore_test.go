@@ -26,6 +26,8 @@ func TestIgnored(t *testing.T) {
 		{"a/**\\/b", "a/x/y/b", false, false, true},
 		{"a/*", "a/b/c", false, false, false},
 		{"[a-c]", "c", false, false, true},
+		{"**/*x", "x/b/x", false, false, true},
+		{"***/*a", "xbx/xb/a", false, false, true},
 		{"[a-c]", "a", false, false, true},
 		{"[a-c]", "d", false, false, false},
 		{"[b-c]", "b", false, false, true},

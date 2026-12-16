@@ -372,6 +372,13 @@ func TestDecomposedFolder(t *testing.T) {
 	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
 		t.Errorf("copied %q", got)
 	}
+	// A pattern in that folder's .gitignore naming a decomposed name
+	// composed.
+	write(t, filepath.Join(dir, "abe\u0301", "x.env"), "TOKEN=secret\n")
+	write(t, filepath.Join(dir, ".gitignore"), "/ab\u00e9/x.env\n")
+	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
+		t.Errorf("copied %q", got)
+	}
 }
 
 // An excludes file named where git may also read it is used too: in a file a
@@ -399,9 +406,29 @@ func TestExcludesFileElsewhere(t *testing.T) {
 		}, true},
 		"environment": {func(t *testing.T, home string) {
 			t.Setenv("GIT_CONFIG_COUNT", "1")
-			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesfile")
 			t.Setenv("GIT_CONFIG_VALUE_0", filepath.Join(home, "ex"))
 		}, true},
+		"linked, from an include": {func(t *testing.T, home string) {
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = inc\n")
+			write(t, filepath.Join(home, "inc"), "[core]\n\texcludesFile = ~/link\n")
+			if err := os.Symlink(filepath.Join(home, "ex"), filepath.Join(home, "link")); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"included by the system config": {func(t *testing.T, home string) {
+			os.Unsetenv("GIT_CONFIG_NOSYSTEM")
+			write(t, os.Getenv("GIT_CONFIG_GLOBAL"), "")
+			write(t, filepath.Join(home, "system"), "[include]\n\tpath = "+filepath.Join(home, "inc")+"\n")
+			write(t, filepath.Join(home, "inc"), "[core]\n\texcludesFile = "+filepath.Join(home, "ex")+"\n")
+			t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(home, "system"))
+		}, true},
+		"global config /dev/null, relative path from the environment": {func(t *testing.T, home string) {
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+			t.Setenv("GIT_CONFIG_VALUE_0", "ex")
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolate(t)
@@ -412,6 +439,9 @@ func TestExcludesFileElsewhere(t *testing.T) {
 			git(t, repo, "init", "-q")
 			write(t, filepath.Join(repo, ".env"), "TOKEN=secret\n")
 			write(t, filepath.Join(repo, "a.go"), "")
+			if os.Getenv("GIT_CONFIG_VALUE_0") == "ex" {
+				write(t, filepath.Join(repo, "ex"), ".env\nex\n")
+			}
 			if got := files(t, copyOf(t, repo)); !slices.Equal(got, []string{"a.go"}) {
 				t.Errorf("copied %q", got)
 			}
@@ -473,6 +503,15 @@ func TestNoGitFolder(t *testing.T) {
 	git(t, repo, "clone", "-q", "--bare", repo, filepath.Join(repo, "backup.git"))
 	git(t, filepath.Join(repo, "backup.git"), "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
 	write(t, filepath.Join(repo, "sub", ".git"), "gitdir: ../.git\nghp_secret\n")
+	// A worktree's git folder, and one whose objects is a link, by other
+	// names.
+	write(t, filepath.Join(repo, "wtgit", "HEAD"), "ref: refs/heads/main\n")
+	write(t, filepath.Join(repo, "wtgit", "commondir"), "ghp_secret\n")
+	write(t, filepath.Join(repo, "linked", "HEAD"), "ref: refs/heads/main\n")
+	write(t, filepath.Join(repo, "linked", "config"), "ghp_secret\n")
+	if err := os.Symlink(filepath.Join(repo, ".git", "objects"), filepath.Join(repo, "linked", "objects")); err != nil {
+		t.Fatal(err)
+	}
 	write(t, filepath.Join(repo, "up", ".GIT", "config"), "ghp_secret\n")
 	dst := copyOf(t, repo)
 	if hits := tokenIn(t, dst, "ghp_secret"); len(hits) > 0 {
@@ -580,5 +619,37 @@ func TestSrcInGitFolder(t *testing.T) {
 		if err := workspace.Copy(src, filepath.Join(t.TempDir(), "copy")); err == nil {
 			t.Errorf("copied %s", src)
 		}
+	}
+}
+
+// A link to a folder in a repository is held to that repository's patterns.
+func TestSrcLinked(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".gitignore"), "secret\n")
+	write(t, filepath.Join(repo, "sub", "secret"), "")
+	write(t, filepath.Join(repo, "sub", "a.go"), "")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(repo, "sub"), link); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, copyOf(t, link)); !slices.Equal(got, []string{"a.go"}) {
+		t.Errorf("copied %q", got)
+	}
+}
+
+// A .git link that points nowhere does not hide the repository around it.
+func TestDanglingDotGit(t *testing.T) {
+	isolate(t)
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, filepath.Join(repo, ".gitignore"), "secret\n")
+	write(t, filepath.Join(repo, "sub", "secret"), "")
+	if err := os.Symlink("/nonexistent", filepath.Join(repo, "sub", ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, copyOf(t, filepath.Join(repo, "sub"))); len(got) != 0 {
+		t.Errorf("copied %q", got)
 	}
 }

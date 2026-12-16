@@ -1,8 +1,10 @@
 package workspace
 
 import (
+	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -21,5 +23,27 @@ func TestConfigPathOtherUser(t *testing.T) {
 	}
 	if got := c.path("ex", "/root"); got != "/root/ex" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Without GIT_CONFIG_SYSTEM, the system configs where git builds put them
+// are read.
+func TestSystemConfigs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", "")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "")
+	system := filepath.Join(home, "system")
+	if err := os.WriteFile(system, []byte("[core]\n\texcludesFile = /ex\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := systemConfigs
+	systemConfigs = []string{system}
+	t.Cleanup(func() { systemConfigs = old })
+	_, others, err := excludesFiles(home, "", "")
+	if err != nil || !slices.Contains(others, "/ex") {
+		t.Errorf("others %q, %v", others, err)
 	}
 }

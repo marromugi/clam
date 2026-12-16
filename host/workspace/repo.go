@@ -264,7 +264,8 @@ type configWalk struct {
 // read reads the config at path; no file has no variables.
 func (c *configWalk) read(path string) ([]configEntry, error) {
 	b, err := readRegular(path, true)
-	if errors.Is(err, fs.ErrNotExist) {
+	// /dev/null is git's empty config.
+	if errors.Is(err, fs.ErrNotExist) || path == os.DevNull {
 		return nil, nil
 	}
 	if err != nil {

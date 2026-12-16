@@ -119,8 +119,6 @@ type scope struct {
 	repo
 	// rel is the folder being copied, relative to the repository's root.
 	rel string
-	// ignored is set below a folder the repository ignores.
-	ignored bool
 }
 
 // folder copies src to dst. scopes are the repositories src is in, the
@@ -158,8 +156,7 @@ func folder(src, dst string, scopes []scope) error {
 				sc.rel += "/"
 			}
 			sc.rel += name
-			sc.ignored = sc.ignored || ignored(sc.patterns, sc.rel, e.IsDir()) || sc.ignores(sc.rel, e.IsDir())
-			ignoredBy = ignoredBy || sc.ignored
+			ignoredBy = ignoredBy || ignored(sc.patterns, sc.rel, e.IsDir()) || sc.ignores(sc.rel, e.IsDir())
 		}
 		if ignoredBy {
 			continue
