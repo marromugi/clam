@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,41 +63,5 @@ func TestParseConfig(t *testing.T) {
 	// git refuses a header with no end; nothing under it is read.
 	if e := parseConfig([]byte("[a]\n[c\n\tlost = 1\n")); len(e) != 0 {
 		t.Errorf("read %q under a bad header", e)
-	}
-}
-
-// minimalConfig keeps the format, the author and the extensions, and only a
-// relative worktree.
-func TestMinimalConfig(t *testing.T) {
-	in := []configEntry{
-		{"core", "", "repositoryformatversion", "1"},
-		{"core", "", "bare", "false"},
-		{"core", "", "worktree", "../.."},
-		{"core", "", "worktree", "/host/path"},
-		{"core", "", "fsmonitor", "touch /tmp/x"},
-		{"user", "", "name", "A \"q\" \\ b\n\tc"},
-		{"user", "", "email", "a@b"},
-		{"user", "", "signingkey", "k"},
-		{"extensions", "", "objectformat", "sha256"},
-		{"extensions", "", "token", "t"},
-		{"extensions", "", "partialclone", "https://u:t@h/r"},
-		{"core", "", "bare", "https://u:t@h/r"},
-		{"remote", "origin", "url", "https://u:t@h/r"},
-		{"core", "x", "bare", "true"},
-	}
-	got := parseConfig(minimalConfig(in))
-	want := []configEntry{
-		{"core", "", "repositoryformatversion", "1"},
-		{"core", "", "bare", "false"},
-		{"core", "", "worktree", "../.."},
-		{"user", "", "name", "A \"q\" \\ b\n\tc"},
-		{"user", "", "email", "a@b"},
-		{"extensions", "", "objectformat", "sha256"},
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("kept %q, want %q", got, want)
-	}
-	if out := minimalConfig(in[:1]); bytes.Contains(out, []byte("extensions")) || bytes.Contains(out, []byte("user")) {
-		t.Errorf("empty sections written:\n%s", out)
 	}
 }

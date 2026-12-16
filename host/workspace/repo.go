@@ -12,13 +12,12 @@ import (
 )
 
 // repo is what decides what goes in below a repository's root: the patterns
-// of its excludes files, and what its index tracks.
+// of its excludes files.
 type repo struct {
 	patterns []pattern
 	// others are the patterns of each other file git might read as the
 	// user's excludes file; a name any of them ignores is left out too.
-	others  [][]pattern
-	tracked tracked
+	others [][]pattern
 }
 
 // ignores reports whether one of r.others ignores rel.
@@ -31,7 +30,7 @@ func (r repo) ignores(rel string, dir bool) bool {
 	return false
 }
 
-// openRepo reads the excludes files and the index of the repository at root,
+// openRepo reads the excludes files of the repository at root,
 // or, when root holds no .git, only the user's excludes file. Later
 // patterns win: the excludes file, then info/exclude.
 func openRepo(root string) (repo, error) {
@@ -65,19 +64,9 @@ func openRepo(root string) (repo, error) {
 		}
 	}
 	if git == "" {
-		r.tracked = tracked{}
 		return r, nil
 	}
-	if r.patterns, err = readIgnore(r.patterns, filepath.Join(common, "info", "exclude"), "", true); err != nil {
-		return r, err
-	}
-	hashSize := 20
-	for _, e := range readConfig(filepath.Join(common, "config")) {
-		if e.section == "extensions" && e.subsection == "" && e.key == "objectformat" && e.value == "sha256" {
-			hashSize = 32
-		}
-	}
-	r.tracked, err = readIndex(filepath.Join(git, "index"), hashSize)
+	r.patterns, err = readIgnore(r.patterns, filepath.Join(common, "info", "exclude"), "", true)
 	return r, err
 }
 
@@ -145,16 +134,6 @@ func commonDir(git string) (string, error) {
 		common = filepath.Join(git, common)
 	}
 	return common, nil
-}
-
-// readConfig reads the git config file at path; no file, or one that cannot
-// be read, has no variables.
-func readConfig(path string) []configEntry {
-	b, err := readRegular(path, true)
-	if err != nil {
-		return nil
-	}
-	return parseConfig(b)
 }
 
 // excludesFiles finds the user's excludes file for the repository at root as

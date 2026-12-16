@@ -56,7 +56,7 @@ type Spec struct {
 	// PidsMax and MemoryMiB limit the agent.
 	PidsMax, MemoryMiB int
 	// Workspace, when set, is the host folder the agent gets a copy of, made
-	// by workspace.Copy: without what git ignores there.
+	// by workspace.Copy: without what git ignores there or .git.
 	Workspace string
 	// Setup, when set, is a shell command run as root in the agent VM before
 	// the agent starts. The VM has no network. SetupFiles is a host folder it

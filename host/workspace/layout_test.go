@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"clam/host/workspace"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 func copyOf(t *testing.T, src string) string {
@@ -22,20 +24,22 @@ func copyOf(t *testing.T, src string) string {
 	return dst
 }
 
-// gitLists is what git lists below dir: tracked, and untracked but not
-// ignored.
+// gitLists is what git does not ignore below dir, tracked or not.
 func gitLists(t *testing.T, dir string) []string {
 	t.Helper()
-	var out []string
-	for _, args := range [][]string{{"ls-files", "-z"}, {"ls-files", "-o", "--exclude-standard", "-z"}} {
+	ignored := map[string]bool{}
+	for _, args := range [][]string{{"ls-files", "-o", "-i", "--exclude-standard", "-z"}, {"ls-files", "-c", "-i", "--exclude-standard", "-z"}} {
 		for _, f := range strings.Split(git(t, dir, args...), "\x00") {
-			if f != "" {
-				out = append(out, f)
-			}
+			ignored[norm.NFC.String(f)] = true
 		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	var out []string
+	for _, f := range files(t, dir) {
+		if !ignored[norm.NFC.String(f)] && !ignored[f] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func sameAsGit(t *testing.T, repo string) {
@@ -81,62 +85,7 @@ func TestDecomposedName(t *testing.T) {
 	sameAsGit(t, repo)
 }
 
-// No config of a git folder goes in uncut, however the folder is named or
-// its HEAD made.
-func TestGitFolderFound(t *testing.T) {
-	for name, change := range map[string]func(t *testing.T, repo string){
-		"HEAD a link": func(t *testing.T, repo string) {
-			head := filepath.Join(repo, ".git", "HEAD")
-			os.Remove(head)
-			if err := os.Symlink("refs/heads/main", head); err != nil {
-				t.Fatal(err)
-			}
-		},
-		".Git": func(t *testing.T, repo string) {
-			if runtime.GOOS != "darwin" {
-				t.Skip("git finds .Git on a case-insensitive disk only")
-			}
-			if err := os.Rename(filepath.Join(repo, ".git"), filepath.Join(repo, ".Git")); err != nil {
-				t.Fatal(err)
-			}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			isolate(t)
-			repo := t.TempDir()
-			git(t, repo, "init", "-q", "-b", "main")
-			git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
-			write(t, filepath.Join(repo, ".git", "config~"), "url = https://user:ghp_secret@github.com/o/r\n")
-			write(t, filepath.Join(repo, ".git", "remotes", "origin"), "URL: https://user:ghp_secret@github.com/o/r\n")
-			write(t, filepath.Join(repo, ".git", "config.worktree"), "[http]\n\textraHeader = Authorization: ghp_secret\n")
-			write(t, filepath.Join(repo, ".git", "CONFIG.bak"), "url = https://user:ghp_secret@github.com/o/r\n")
-			write(t, filepath.Join(repo, ".git", "branches", "origin"), "https://user:ghp_secret@github.com/o/r\n")
-			wt := filepath.Join(repo, ".git", "worktrees", "wt")
-			write(t, filepath.Join(wt, "HEAD"), "ref: refs/heads/main\n")
-			write(t, filepath.Join(wt, "commondir"), "../..\n")
-			write(t, filepath.Join(wt, "config.worktree"), "[http]\n\textraHeader = Authorization: ghp_secret\n")
-			tags := filepath.Join(repo, ".git", "refs", "tags")
-			write(t, filepath.Join(tags, "v1"), "")
-			if err := os.Chmod(tags, 0o555); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.Chmod(tags, 0o755) })
-			change(t, repo)
-			dst := copyOf(t, repo)
-			filepath.WalkDir(dst, func(p string, e os.DirEntry, err error) error {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if b, _ := os.ReadFile(p); !e.IsDir() && strings.Contains(string(b), "ghp_secret") {
-					t.Errorf("%s holds the token", p)
-				}
-				return nil
-			})
-		})
-	}
-}
-
-// A submodule is held to its own excludes and index, not the outer ones.
+// A submodule is held to its own excludes and the outer ones.
 func TestSubmodule(t *testing.T) {
 	isolate(t)
 	base := t.TempDir()
@@ -157,16 +106,8 @@ func TestSubmodule(t *testing.T) {
 	write(t, filepath.Join(sub, ".env"), "TOKEN=secret\n")
 	write(t, filepath.Join(sub, "x.log"), "")
 	write(t, filepath.Join(sub, "notes.txt"), "")
-	var want []string
-	for _, f := range gitLists(t, repo) {
-		if f != "sub" {
-			want = append(want, f)
-		}
-	}
-	for _, f := range gitLists(t, sub) {
-		want = append(want, "sub/"+f)
-	}
-	slices.Sort(want)
+	// kept.tmp, tracked in the submodule, is named by the outer *.tmp.
+	want := []string{".gitignore", ".gitmodules", "sub/.gitignore", "sub/lib.go", "sub/notes.txt"}
 	if got := files(t, copyOf(t, repo)); !slices.Equal(got, want) {
 		t.Errorf("copied %q, git lists %q", got, want)
 	}
@@ -187,8 +128,7 @@ func TestReadOnlyFolder(t *testing.T) {
 	}
 }
 
-// A linked worktree reads info/exclude from the repository's common folder,
-// and its own index.
+// A linked worktree reads info/exclude from the repository's common folder.
 func TestWorktree(t *testing.T) {
 	isolate(t)
 	base := t.TempDir()
@@ -354,9 +294,8 @@ func TestNestedRepositoryKeepsOuterPatterns(t *testing.T) {
 			if got := tokenIn(t, dst, "TOKEN=secret"); len(got) > 0 {
 				t.Errorf("copied %q", got)
 			}
-			// What the outer index tracks stays in.
-			if got := files(t, dst); !slices.Contains(got, "lib/a.go") && !slices.Contains(got, "build/keep") {
-				t.Errorf("copied %q, without the tracked file", got)
+			if got := files(t, dst); slices.Contains(got, "build/keep") {
+				t.Errorf("copied %q, with what the outer repository ignores", got)
 			}
 		})
 	}
@@ -374,103 +313,6 @@ func TestPrecomposeOff(t *testing.T) {
 	write(t, filepath.Join(repo, nfd+".key"), "")
 	git(t, repo, "add", "-f", nfd+".key")
 	sameAsGit(t, repo)
-}
-
-// Nothing a git folder's config names goes in, whether the folder is
-// .git, a separate git folder, or found through a linked objects folder.
-func TestGitFolderSecrets(t *testing.T) {
-	const url = "https://user:ghp_secret@github.com/o/r"
-	for name, make := range map[string]func(t *testing.T, repo string){
-		"included file": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			write(t, filepath.Join(repo, ".git", "secrets.inc"), "[http]\n\textraHeader = Authorization: Bearer ghp_secret\n")
-			write(t, filepath.Join(repo, ".git", "conf.d", "more"), "[remote \"x\"]\n\turl = "+url+"\n")
-			git(t, repo, "config", "include.path", "secrets.inc")
-			git(t, repo, "config", "includeIf.onbranch:main.path", "conf.d/more")
-		},
-		"linked objects": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			objects := filepath.Join(t.TempDir(), "objects")
-			if err := os.Rename(filepath.Join(repo, ".git", "objects"), objects); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(objects, filepath.Join(repo, ".git", "objects")); err != nil {
-				t.Fatal(err)
-			}
-			git(t, repo, "config", "remote.origin.url", url)
-		},
-		"separate git folder": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q", "--separate-git-dir", filepath.Join(repo, "gitdata"))
-			git(t, repo, "config", "remote.origin.url", url)
-		},
-		"include spelled otherwise": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			gitDir := filepath.Join(repo, ".git")
-			write(t, filepath.Join(gitDir, "abs.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
-			write(t, filepath.Join(gitDir, "case.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
-			write(t, filepath.Join(gitDir, "chain1.inc"), "[include]\n\tpath = chain2.inc\n")
-			write(t, filepath.Join(gitDir, "chain2.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
-			write(t, filepath.Join(gitDir, "refs", "wt.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
-			// The path as given, through the link the temporary folder may sit behind.
-			git(t, repo, "config", "--add", "include.path", filepath.Join(gitDir, "abs.inc"))
-			if runtime.GOOS == "darwin" {
-				git(t, repo, "config", "--add", "include.path", "CASE.INC")
-			} else {
-				git(t, repo, "config", "--add", "include.path", "case.inc")
-			}
-			git(t, repo, "config", "--add", "include.path", "chain1.inc")
-			git(t, repo, "config", "extensions.worktreeConfig", "true")
-			write(t, filepath.Join(gitDir, "config.worktree"), "[include]\n\tpath = refs/wt.inc\n")
-		},
-		"folder only like a git folder": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
-			git(t, repo, "add", ".gitignore")
-			write(t, filepath.Join(repo, "cache", "HEAD"), "ref\n")
-			write(t, filepath.Join(repo, "cache", "objects", "x"), "")
-			write(t, filepath.Join(repo, "cache", "secret.env"), "ghp_secret\n")
-		},
-		"tracked bare repository": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			git(t, repo, "init", "-q", "--bare", "testdata/fixture.git")
-			git(t, filepath.Join(repo, "testdata", "fixture.git"), "config", "remote.origin.url", url)
-			git(t, repo, "add", "-f", "testdata")
-		},
-		"include from a submodule's git folder": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			write(t, filepath.Join(repo, ".git", "info", "creds"), "[http]\n\textraHeader = Bearer ghp_secret\n")
-			git(t, repo, "init", "-q", "--bare", filepath.Join(repo, ".git", "modules", "sub"))
-			git(t, filepath.Join(repo, ".git", "modules", "sub"), "config", "include.path", "../../info/creds")
-		},
-		"files shaped otherwise": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			write(t, filepath.Join(repo, ".git", "refs", "heads", "x.inc"), "[http]\n\textraHeader = Bearer ghp_secret\n")
-			write(t, filepath.Join(repo, ".git", "X_HEAD"), "ghp_secret\n")
-			write(t, filepath.Join(repo, ".git", "objects", "info", "alternates"), "/ghp_secret\n")
-			write(t, filepath.Join(repo, ".git", "rebase-merge", "git-rebase-todo"), "exec curl ghp_secret\n")
-		},
-		"bare repository inside": func(t *testing.T, repo string) {
-			git(t, repo, "init", "-q")
-			git(t, repo, "init", "-q", "--bare", "mirror.git")
-			git(t, filepath.Join(repo, "mirror.git"), "config", "remote.origin.url", url)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			isolate(t)
-			repo := t.TempDir()
-			make(t, repo)
-			write(t, filepath.Join(repo, "a.go"), "")
-			git(t, repo, "add", "a.go")
-			commit(t, repo)
-			dst := copyOf(t, repo)
-			if got := tokenIn(t, dst, "ghp_secret"); len(got) > 0 {
-				t.Errorf("token in %q", got)
-			}
-			if log := git(t, dst, "log", "--format=%s"); log != "c\n" {
-				t.Errorf("git log in the copy: %q", log)
-			}
-		})
-	}
 }
 
 // Whatever the repository's settings say, a name a pattern names with case
@@ -502,70 +344,6 @@ func TestSettingsLeaveOutMore(t *testing.T) {
 				t.Errorf("copied %q", got)
 			}
 		})
-	}
-}
-
-// A folder a sparse index holds whole tracks nothing below it: what a
-// pattern names there stays out.
-func TestSparseIndex(t *testing.T) {
-	isolate(t)
-	repo := t.TempDir()
-	git(t, repo, "init", "-q")
-	write(t, filepath.Join(repo, ".gitignore"), "*.env\n")
-	write(t, filepath.Join(repo, "in", "a.go"), "")
-	write(t, filepath.Join(repo, "out", "b"), "")
-	git(t, repo, "add", ".")
-	commit(t, repo)
-	git(t, repo, "sparse-checkout", "set", "--cone", "--sparse-index", "in")
-	write(t, filepath.Join(repo, "out", "x.env"), "TOKEN=secret\n")
-	if got := tokenIn(t, copyOf(t, repo), "TOKEN=secret"); len(got) > 0 {
-		t.Errorf("copied %q", got)
-	}
-}
-
-// A pull given a URL with a token writes it into the reflog.
-func TestPullTokenInReflog(t *testing.T) {
-	isolate(t)
-	base := t.TempDir()
-	server := filepath.Join(base, "server")
-	git(t, base, "init", "-q", "-b", "main", server)
-	write(t, filepath.Join(server, "a"), "1")
-	git(t, server, "add", "a")
-	commit(t, server)
-	repo := filepath.Join(base, "repo")
-	git(t, base, "clone", "-q", server, repo)
-	write(t, filepath.Join(server, "a"), "2")
-	git(t, server, "add", "a")
-	commit(t, server)
-	const url = "https://user:ghp_secret@example.invalid/r.git"
-	git(t, repo, "-c", "url."+server+".insteadOf="+url, "pull", "-q", "--ff-only", url, "main")
-	if got := tokenIn(t, repo, "ghp_secret"); len(got) == 0 {
-		t.Fatal("the pull wrote no token: the test shows nothing")
-	}
-	dst := copyOf(t, repo)
-	if got := tokenIn(t, dst, "ghp_secret"); len(got) > 0 {
-		t.Errorf("token in %q", got)
-	}
-	if log := git(t, dst, "log", "--format=%s"); log != "c\nc\n" {
-		t.Errorf("git log in the copy: %q", log)
-	}
-}
-
-// A shallow clone's history is read in the copy.
-func TestShallow(t *testing.T) {
-	isolate(t)
-	base := t.TempDir()
-	server := filepath.Join(base, "server")
-	git(t, base, "init", "-q", "-b", "main", server)
-	for _, c := range []string{"1", "2"} {
-		write(t, filepath.Join(server, "a"), c)
-		git(t, server, "add", "a")
-		commit(t, server)
-	}
-	repo := filepath.Join(base, "repo")
-	git(t, base, "clone", "-q", "--depth", "1", "file://"+server, repo)
-	if log := git(t, copyOf(t, repo), "log", "--format=%s"); log != "c\n" {
-		t.Errorf("git log in the copy: %q", log)
 	}
 }
 
@@ -653,7 +431,6 @@ func TestPipesRead(t *testing.T) {
 	}{
 		".gitignore": {"sub/.gitignore", false},
 		"config":     {".git/config", true},
-		"index":      {"n/.git/index", true},
 		".git file":  {"n/.git", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -681,23 +458,37 @@ func TestPipesRead(t *testing.T) {
 	}
 }
 
-// A .git file goes in only as the one line git writes.
-func TestDotGitFile(t *testing.T) {
+// No git folder goes in: a .git folder or file in any case, a bare
+// repository, a linked worktree's git folder.
+func TestNoGitFolder(t *testing.T) {
 	isolate(t)
-	src := t.TempDir()
-	write(t, filepath.Join(src, "a", ".git"), "gitdir: ../.git/modules/a\n")
-	write(t, filepath.Join(src, "b", ".git"), "gitdir: ../x\ntoken\n")
-	if err := os.MkdirAll(filepath.Join(src, ".git", "modules", "a"), 0o755); err != nil {
-		t.Fatal(err)
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	git(t, base, "init", "-q", "repo")
+	write(t, filepath.Join(repo, "a.go"), "")
+	git(t, repo, "add", ".")
+	commit(t, repo)
+	git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
+	git(t, repo, "worktree", "add", "-q", filepath.Join(repo, "wt"))
+	git(t, repo, "clone", "-q", "--bare", repo, filepath.Join(repo, "backup.git"))
+	git(t, filepath.Join(repo, "backup.git"), "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
+	write(t, filepath.Join(repo, "sub", ".git"), "gitdir: ../.git\nghp_secret\n")
+	write(t, filepath.Join(repo, "up", ".GIT", "config"), "ghp_secret\n")
+	dst := copyOf(t, repo)
+	if hits := tokenIn(t, dst, "ghp_secret"); len(hits) > 0 {
+		t.Errorf("token in %q", hits)
 	}
-	if err := os.MkdirAll(filepath.Join(src, "x"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	dst := copyOf(t, src)
-	if _, err := os.Lstat(filepath.Join(dst, "a", ".git")); err != nil {
-		t.Error(err)
-	}
-	if _, err := os.Lstat(filepath.Join(dst, "b", ".git")); err == nil {
-		t.Error("b/.git copied")
+	var got []string
+	filepath.WalkDir(dst, func(p string, e os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(dst, p)
+		got = append(got, filepath.ToSlash(rel))
+		return nil
+	})
+	want := []string{".", "a.go", "sub", "up", "wt", "wt/a.go"}
+	if !slices.Equal(got, want) {
+		t.Errorf("copied %q, want %q", got, want)
 	}
 }

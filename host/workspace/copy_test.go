@@ -1,7 +1,6 @@
 package workspace_test
 
 import (
-	"bytes"
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
@@ -82,8 +81,7 @@ func files(t *testing.T, dir string) []string {
 func TestCopyLeavesOutIgnored(t *testing.T) {
 	excludes := isolate(t)
 	repo := filepath.Join(t.TempDir(), "repo")
-	// objects/ would name .git/objects, were .git held to patterns.
-	write(t, filepath.Join(repo, ".gitignore"), ".env\n*.key\nobjects/\n")
+	write(t, filepath.Join(repo, ".gitignore"), ".env\n*.key\n")
 	write(t, filepath.Join(repo, "app", ".gitignore"), "local/\n!keep.key\n")
 	write(t, filepath.Join(repo, "main.go"), "package main\n")
 	write(t, filepath.Join(repo, "config"), "mine\n")
@@ -107,47 +105,30 @@ func TestCopyLeavesOutIgnored(t *testing.T) {
 	git(t, repo, "commit", "-q", "-m", "first")
 	git(t, repo, "config", "remote.origin.url", "https://user:ghp_secret@github.com/o/r")
 	git(t, repo, "config", "http.extraHeader", "Authorization: Bearer ghp_secret")
-	git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-	git(t, repo, "branch", "config-x")
-	// Packs and packed refs, which history is then read from.
-	git(t, repo, "gc", "-q")
 	// No git runs in repo after this: it would run the command.
-	git(t, repo, "config", "core.fsmonitor", "touch /tmp/ran")
+	ran := filepath.Join(t.TempDir(), "ran")
+	git(t, repo, "config", "core.fsmonitor", "touch "+ran)
 
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := workspace.Copy(repo, dst); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{".gitignore", "app/.gitignore", "app/app.go", "app/deep/public.key", "app/keep.key", "app/local/tracked.json", "app/notes.txt", "config", "main.go"}
+	// What git tracks is left out too when a pattern names it.
+	want := []string{".gitignore", "app/.gitignore", "app/app.go", "app/keep.key", "app/notes.txt", "config", "main.go"}
 	if got := files(t, dst); !slices.Equal(got, want) {
 		t.Errorf("copied %q, want %q", got, want)
 	}
-
 	if b, err := os.ReadFile(filepath.Join(dst, "config")); err != nil || string(b) != "mine\n" {
 		t.Errorf("the folder's own config: %q %v", b, err)
 	}
-	config, err := os.ReadFile(filepath.Join(dst, ".git", "config"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(filepath.Join(dst, ".git")); err == nil {
+		t.Error(".git copied")
 	}
-	for _, s := range []string{"secret", "fsmonitor", "remote", "extraheader"} {
-		if bytes.Contains(bytes.ToLower(config), []byte(s)) {
-			t.Errorf(".git/config has %q:\n%s", s, config)
-		}
+	if hits := tokenIn(t, dst, "secret"); len(hits) > 0 {
+		t.Errorf("secret in %q", hits)
 	}
-	// The copy is a repository git reads, its history and author there.
-	if log := git(t, dst, "log", "--format=%s"); log != "first\n" {
-		t.Errorf("git log in the copy: %q", log)
-	}
-	// Refs under remotes and a branch named config-x are refs, not config.
-	git(t, dst, "rev-parse", "--verify", "-q", "origin/main")
-	git(t, dst, "rev-parse", "--verify", "-q", "config-x")
-	git(t, dst, "commit", "-q", "--allow-empty", "-m", "second")
-	if log := git(t, dst, "log", "-1", "--format=%an %ae"); log != "t t@t\n" {
-		t.Errorf("git log in the copy: %q", log)
-	}
-	if st := git(t, dst, "status", "--porcelain"); st != "?? app/keep.key\n?? app/notes.txt\n" {
-		t.Errorf("git status in the copy:\n%s", st)
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("core.fsmonitor ran")
 	}
 }
 
@@ -264,7 +245,7 @@ func TestCopyMatchesGit(t *testing.T) {
 		}
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			repo := t.TempDir()
-			git(t, repo, "init", "-q", "--object-format="+pick([]string{"sha1", "sha256"}))
+			git(t, repo, "init", "-q")
 			for range 12 {
 				var parts []string
 				for range 1 + r.IntN(3) {
@@ -291,12 +272,11 @@ func TestCopyMatchesGit(t *testing.T) {
 			write(t, filepath.Join(repo, ".git", "info", "exclude"), patterns())
 			write(t, excludes, patterns())
 
-			// Some files are tracked whatever the patterns say.
+			// Some files are tracked, which changes nothing.
 			all := files(t, repo)
 			for range r.IntN(4) {
 				git(t, repo, "add", "-f", "--", pick(all))
 			}
-			git(t, repo, "update-index", "--index-version", pick([]string{"2", "3", "4"}))
 			// Copy leaves out what git does with either core.ignorecase.
 			git(t, repo, "config", "core.ignorecase", "true")
 			folded := gitLists(t, repo)

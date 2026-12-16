@@ -15,7 +15,7 @@
 // clam <command> -h prints how to use one command.
 //
 // The command runs in a clone of the GitHub repository, made in the VM, or in
-// a copy of the folder without what git ignores there. With -push its work ends up on a new branch under
+// a copy of the folder without what git ignores there or .git. With -push its work ends up on a new branch under
 // clam/; otherwise, or when the push fails, what it left is copied to a new
 // folder. clam prints what the command prints and exits with its exit code.
 //
@@ -196,7 +196,7 @@ func parse(verb string, args []string) (options, error) {
 	default:
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
 	}
-	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of, without what git ignores there")
+	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of, without what git ignores there or .git")
 	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
 	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")

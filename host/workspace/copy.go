@@ -1,18 +1,15 @@
 // Package workspace makes the copy of a host folder that goes into an agent
-// VM: everything in it but what git would ignore there, read from the
-// gitignore files and the index themselves, and its .git with no config that
-// could hold a secret. It runs no git.
+// VM: everything in it but what git would ignore there and any git folder,
+// read from the gitignore files themselves. It runs no git.
 package workspace
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -21,20 +18,19 @@ import (
 // Copy makes dst, which must not exist, a copy of the host folder src. Left
 // out is what these name, in git's order, the later winning: the user's
 // excludes file, the repository's info/exclude, and each .gitignore from the
-// repository's root down, src's own and those below it included. The
-// repository is the nearest folder from src up that holds a .git; with none,
-// src is the root. A folder below that holds a .git is a repository too: what
-// is in it is left out when its own files or those of a repository around it
-// name it. src itself goes in even when ignored, and so does every file a
-// repository's index holds.
+// repository's root down, src's own and those below it included; whether git
+// tracks it does not matter. The repository is the nearest folder from src up
+// that holds a .git; with none, src is the root. A folder below that holds a
+// .git is a repository too: what is in it is left out when its own files or
+// those of a repository around it name it. src itself goes in even when
+// ignored.
 //
 // Where git's settings would change what a pattern names, more is left out:
 // a name is matched with case folded and not, and composed (NFC) and as
 // written.
 //
-// A git folder, found by what it holds, keeps only what copyGitDir says.
-// Folders named .git are not held to patterns; another git folder is, as
-// git holds it. Symbolic links are copied as links; sockets, pipes and
+// No git folder goes in: no .git, in any case, and no folder holding what a
+// git folder does. Symbolic links are copied as links; sockets, pipes and
 // devices are left out. Files keep their permissions and times; folders are
 // made writable by their owner.
 func Copy(src, dst string) error {
@@ -80,7 +76,7 @@ type scope struct {
 }
 
 // folder copies src to dst. scopes are the repositories src is in, the
-// outermost first. What one of them ignores and none tracks stays out.
+// outermost first. What one of them ignores stays out.
 func folder(src, dst string, scopes []scope) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -103,24 +99,11 @@ func folder(src, dst string, scopes []scope) error {
 	for _, e := range entries {
 		name := e.Name()
 		s, d := filepath.Join(src, name), filepath.Join(dst, name)
-		// git ignores nothing in a .git.
-		if name == ".git" {
-			switch keep := false; {
-			case e.IsDir():
-				err = copyGitDir(s, d)
-			case e.Type().IsRegular():
-				// A worktree's or a submodule's: one gitdir line.
-				if keep, err = matches(s, gitFile); keep && err == nil {
-					err = copyEntry(s, d)
-				}
-			}
-			if err != nil {
-				return err
-			}
+		if strings.EqualFold(name, ".git") || e.IsDir() && isGitDir(s) {
 			continue
 		}
 		below := slices.Clone(scopes)
-		ignoredBy, tracked := false, false
+		ignoredBy := false
 		for i := range below {
 			sc := &below[i]
 			if sc.rel != "" {
@@ -129,15 +112,11 @@ func folder(src, dst string, scopes []scope) error {
 			sc.rel += name
 			sc.ignored = sc.ignored || ignored(sc.patterns, sc.rel, e.IsDir()) || sc.ignores(sc.rel, e.IsDir())
 			ignoredBy = ignoredBy || sc.ignored
-			tracked = tracked || sc.tracked.has(sc.rel, e.IsDir())
 		}
-		if ignoredBy && !tracked {
+		if ignoredBy {
 			continue
 		}
-		switch {
-		case e.IsDir() && isGitDir(s):
-			err = copyGitDir(s, d)
-		case e.IsDir():
+		if e.IsDir() {
 			if hasDotGit(s) {
 				r, err := openRepo(s)
 				if err != nil {
@@ -146,7 +125,7 @@ func folder(src, dst string, scopes []scope) error {
 				below = append(below, scope{repo: r})
 			}
 			err = folder(s, d, below)
-		default:
+		} else {
 			err = copyEntry(s, d)
 		}
 		if err != nil {
@@ -170,8 +149,6 @@ func readIgnore(ps []pattern, path, base string, follow bool) ([]pattern, error)
 	}
 	return append(ps[:len(ps):len(ps)], parsePatterns(b, base)...), nil
 }
-
-var gitFile = regexp.MustCompile(`^gitdir: [^\n]+\n?$`)
 
 var errNotRegular = errors.New("not a regular file")
 
@@ -254,56 +231,4 @@ func isGitDir(dir string) bool {
 	}
 	_, err := os.Lstat(filepath.Join(dir, "commondir"))
 	return err == nil
-}
-
-// minimalConfig keeps of a git config what git needs to read the repository:
-// no remote, credential, header, include, hook or command goes in.
-func minimalConfig(entries []configEntry) []byte {
-	var core, user, ext bytes.Buffer
-	for _, e := range entries {
-		if e.subsection != "" {
-			continue
-		}
-		switch {
-		case e.section == "core" && e.key == "repositoryformatversion" && configWord.MatchString(e.value):
-		case e.section == "core" && e.key == "bare" && configWord.MatchString(e.value):
-		case e.section == "core" && e.key == "worktree" && !filepath.IsAbs(e.value):
-		case e.section == "user" && (e.key == "name" || e.key == "email"):
-			fmt.Fprintf(&user, "\t%s = %s\n", e.key, quote(e.value))
-			continue
-		case e.section == "extensions" && extensions[e.key] && configWord.MatchString(e.value):
-			fmt.Fprintf(&ext, "\t%s = %s\n", e.key, quote(e.value))
-			continue
-		default:
-			continue
-		}
-		fmt.Fprintf(&core, "\t%s = %s\n", e.key, quote(e.value))
-	}
-	var b bytes.Buffer
-	b.WriteString("[core]\n")
-	b.Write(core.Bytes())
-	if user.Len() > 0 {
-		b.WriteString("[user]\n")
-		b.Write(user.Bytes())
-	}
-	if ext.Len() > 0 {
-		b.WriteString("[extensions]\n")
-		b.Write(ext.Bytes())
-	}
-	return b.Bytes()
-}
-
-// extensions are the repository extensions git knows, lowercased.
-var extensions = map[string]bool{
-	"noop": true, "noop-v1": true, "preciousobjects": true, "partialclone": true,
-	"worktreeconfig": true, "objectformat": true, "compatobjectformat": true, "refstorage": true,
-}
-
-// configWord is a value of a kept setting other than a path or a name: a
-// number, a boolean, a format, a remote's name.
-var configWord = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
-
-func quote(v string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "\b", `\b`)
-	return `"` + r.Replace(v) + `"`
 }
