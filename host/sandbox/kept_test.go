@@ -3,7 +3,10 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +17,8 @@ import (
 // volumes keeps volumes in memory.
 type volumes struct {
 	vols map[string]backend.Volume
+	// refuse is a name CreateVolume fails on.
+	refuse string
 }
 
 func (v *volumes) Start(context.Context, backend.Spec) (backend.VM, error) {
@@ -21,7 +26,7 @@ func (v *volumes) Start(context.Context, backend.Spec) (backend.VM, error) {
 }
 
 func (v *volumes) CreateVolume(_ context.Context, name string, labels map[string]string) error {
-	if _, ok := v.vols[name]; ok {
+	if _, ok := v.vols[name]; ok || strings.HasSuffix(name, v.refuse) && v.refuse != "" {
 		return errors.New("already there")
 	}
 	v.vols[name] = backend.Volume{Name: name, Labels: maps.Clone(labels), Bytes: int64(len(name))}
@@ -85,6 +90,10 @@ func TestKept(t *testing.T) {
 	if err := Delete(ctx, b, first); err != nil {
 		t.Fatal(err)
 	}
+	dir, _ := lockDir()
+	if _, err := os.Stat(filepath.Join(dir, first+".lock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("lock file of %s after Delete: %v", first, err)
+	}
 	if _, err := Find(ctx, b, first); !errors.Is(err, ErrNotKept) {
 		t.Errorf("Find after Delete: %v, want ErrNotKept", err)
 	}
@@ -111,5 +120,14 @@ func TestKept(t *testing.T) {
 	}
 	if len(b.vols) != 4 {
 		t.Errorf("volumes left %v, want the four others", slices.Collect(maps.Keys(b.vols)))
+	}
+
+	// A sandbox half made is taken back.
+	b.refuse = homeVolume
+	if _, err := Create(ctx, b, "three"); err == nil {
+		t.Error("Create without its home volume")
+	}
+	if len(b.vols) != 4 {
+		t.Errorf("volumes left %v by a Create that failed", slices.Collect(maps.Keys(b.vols)))
 	}
 }

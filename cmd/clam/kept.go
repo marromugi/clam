@@ -84,26 +84,38 @@ func (r record) options(name string, printing bool, args []string) (options, err
 	return o, o.takeArgs(args, &printing, prompt)
 }
 
-func resume(args []string) (int, error) {
+// parseResume reads the arguments of `clam resume`: -p, the sandbox's name,
+// and a prompt or a command, after "--" or not.
+func parseResume(args []string) (printing bool, name string, rest []string, err error) {
 	flags := flag.NewFlagSet("clam resume", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
-	printing := flags.Bool("p", false, "work on the prompt and end, in place of opening the agent")
+	flags.BoolVar(&printing, "p", false, "work on the prompt and end, in place of opening the agent")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		var options strings.Builder
 		flags.SetOutput(&options)
 		flags.PrintDefaults()
-		return 0, commandHelp("resume", options.String())
+		return false, "", nil, commandHelp("resume", options.String())
 	} else if err != nil {
-		return failed, fmt.Errorf("%w; see `clam resume -h`", err)
+		return false, "", nil, fmt.Errorf("%w; see `clam resume -h`", err)
 	}
-	rest := flags.Args()
+	rest = flags.Args()
 	if len(rest) == 0 {
-		return failed, errors.New("which sandbox? `clam list` shows them")
+		return false, "", nil, errors.New("which sandbox? `clam list` shows them")
 	}
-	name, rest := rest[0], rest[1:]
+	name, rest = rest[0], rest[1:]
 	if len(rest) > 0 && rest[0] == "--" {
 		rest = rest[1:]
+	}
+	return printing, name, rest, nil
+}
+
+func resume(args []string) (int, error) {
+	printing, name, rest, err := parseResume(args)
+	if help := helpText(""); errors.As(err, &help) {
+		return 0, err
+	} else if err != nil {
+		return failed, err
 	}
 	kept, err := sandbox.Find(context.Background(), applecontainer.New(), name)
 	if err != nil {
@@ -113,7 +125,7 @@ func resume(args []string) (int, error) {
 	if err := json.Unmarshal([]byte(kept.Record), &r); err != nil {
 		return failed, fmt.Errorf("%s: its record of how it was made does not read (%v); `clam delete %[1]s` takes it away", name, err)
 	}
-	o, err := r.options(name, *printing, rest)
+	o, err := r.options(name, printing, rest)
 	if err != nil {
 		return failed, err
 	}

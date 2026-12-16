@@ -223,7 +223,22 @@ func TestResume(t *testing.T, b backend.Backend, image string) {
 
 	again := spec
 	again.Workspace = ""
-	again.Command = []string{"/bin/sh", "-c", `cat kept.txt "$HOME/.agent/state"; echo $(ls -A /workspace) / $(ls -A /home)`}
+	again.Command = []string{"/bin/sh", "-c", `cat kept.txt "$HOME/.agent/state" got-term; rm got-term started; echo $(ls -A /workspace) / $(ls -A /home)`}
+	// Stopped while it runs, the agent gets SIGTERM, and what it then writes
+	// is kept.
+	stopped := again
+	stopped.Command = []string{"/bin/sh", "-c", `trap 'echo term > got-term; exit 0' TERM; touch started; while :; do sleep 1; done`}
+	s, err := sandbox.Start(ctx, b, stopped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, cancel := context.WithTimeout(ctx, 20*time.Second)
+	s.Wait(running, io.Discard)
+	cancel()
+	if err := s.Stop(); err != nil {
+		t.Error(err)
+	}
+
 	// A clam killed while it ran leaves its agent VM, holding the volumes.
 	left, err := b.Start(ctx, backend.Spec{Name: spec.Name + "-agent", Image: image, Init: []string{"/bin/sleep", "600"},
 		Mounts: []backend.Mount{{Volume: spec.Name + "-workspace", Path: "/workspace"}, {Volume: spec.Name + "-home", Path: "/home"}}})
@@ -232,13 +247,13 @@ func TestResume(t *testing.T, b backend.Backend, image string) {
 	}
 	defer left.Stop(ctx)
 	out := wait(again)
-	if want := "kept\nhome\nfrom-host kept.txt / agent\n"; out != want {
+	if want := "kept\nhome\nterm\nfrom-host kept.txt / agent\n"; out != want {
 		t.Errorf("resumed: output %q, want %q", out, want)
 	}
 	// A setup that fails keeps the agent from starting.
 	failing := again
 	failing.Setup = "false"
-	s, err := sandbox.Start(ctx, b, failing)
+	s, err = sandbox.Start(ctx, b, failing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +573,17 @@ func prepare(t *testing.T, ctx context.Context, b backend.Backend, dir string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := sandbox.Delete(context.Background(), b, name); err != nil {
+		ctx := context.Background()
+		if err := sandbox.Delete(ctx, b, name); err != nil {
+			t.Error(err)
+		}
+		vols, err := b.Volumes(ctx)
+		for _, v := range vols {
+			if strings.HasPrefix(v.Name, name) {
+				t.Errorf("volume %s left after Delete", v.Name)
+			}
+		}
+		if err != nil {
 			t.Error(err)
 		}
 	})

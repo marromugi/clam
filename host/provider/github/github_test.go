@@ -82,6 +82,7 @@ func TestCloneScript(t *testing.T) {
 		// folder, as a resumed sandbox has it, ending with againCode.
 		again     string
 		againCode int
+		say       string // in what the second run prints
 		refs      string // the remote's, after
 		file      string // a.txt on clam/work
 	}{
@@ -100,7 +101,7 @@ func TestCloneScript(t *testing.T) {
 			again: "cat a.txt && ! [ -e junk ]", refs: "main old"},
 		{name: "read only resumed", command: "echo changed > a.txt", again: "grep changed a.txt", refs: "main old"},
 		{name: "resumed", branch: "clam/work", command: "echo new > a.txt", again: "grep new a.txt && echo newer > a.txt", refs: "clam/work main old", file: "newer\n"},
-		{name: "resumed with nothing done", branch: "clam/work", command: "echo new > a.txt", again: "exit 4", againCode: 4, refs: "clam/work main old", file: "new\n"},
+		{name: "resumed with nothing done", branch: "clam/work", command: "echo new > a.txt", again: "exit 4", againCode: 4, say: "clam: nothing to push", refs: "clam/work main old", file: "new\n"},
 		{name: "resumed after a refused push", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed,
 			again: `git remote set-url origin "$REMOTE"`, refs: "clam/work main old", file: "new\n"},
 	} {
@@ -145,7 +146,11 @@ func TestCloneScript(t *testing.T) {
 			}
 			out := script(c.command, c.code)
 			if c.again != "" {
-				out += script(c.again, c.againCode)
+				second := script(c.again, c.againCode)
+				if !strings.Contains(second, c.say) {
+					t.Errorf("second run said %q, want %q", second, c.say)
+				}
+				out += second
 			}
 			if refs := strings.Fields(must(remote, "git", "for-each-ref", "--format=%(refname:short)")); strings.Join(refs, " ") != c.refs {
 				t.Errorf("remote has %q, want %q\n%s", refs, c.refs, out)

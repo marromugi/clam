@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -455,5 +456,23 @@ func TestRecord(t *testing.T) {
 		if err != nil || !c.want(got) {
 			t.Errorf("%s %q, resumed with %q: %+v, %v", c.verb, c.made, c.resume, got, err)
 		}
+	}
+}
+
+func TestParseResume(t *testing.T) {
+	for args, want := range map[string]string{
+		"clam-0123abcd":           "false clam-0123abcd []",
+		"-p clam-0123abcd go on":  "true clam-0123abcd [go on]",
+		"clam-0123abcd -- ls -la": "false clam-0123abcd [ls -la]",
+		"clam-0123abcd -- -- x":   "false clam-0123abcd [-- x]",
+		"clam-0123abcd ls":        "false clam-0123abcd [ls]",
+	} {
+		printing, name, rest, err := parseResume(strings.Fields(args))
+		if got := fmt.Sprint(printing, " ", name, " ", rest); err != nil || got != want {
+			t.Errorf("%s: %s, %v; want %s", args, got, err, want)
+		}
+	}
+	if _, _, _, err := parseResume(nil); err == nil {
+		t.Error("no name accepted")
 	}
 }

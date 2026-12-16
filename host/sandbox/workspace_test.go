@@ -98,6 +98,10 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init,
+		Command: []string{"true"}, PidsMax: 64, MemoryMiB: 256}); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("started a sandbox already running: %v", err)
+	}
 	if err := s.Stop(); err != nil {
 		t.Error(err)
 	}
