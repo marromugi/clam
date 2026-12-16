@@ -180,6 +180,11 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		}
 		launch.Terminal = term.slave
 	}
+	for _, dir := range a.Shared {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	}
 	trim(a.Shared)
 	agent, err := launch.Start()
 	if err != nil {
