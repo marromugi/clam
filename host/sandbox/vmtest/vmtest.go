@@ -228,6 +228,17 @@ func TestResume(t *testing.T, b backend.Backend, image string) {
 	if want := "kept\nhome\nfrom-host kept.txt / agent\n"; out != want {
 		t.Errorf("resumed: output %q, want %q", out, want)
 	}
+	// A setup that fails keeps the agent from starting.
+	failing := again
+	failing.Setup = "false"
+	s, err := sandbox.Start(ctx, b, failing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	if code, err := s.Wait(ctx, io.Discard); err == nil {
+		t.Errorf("setup failed, yet the agent ran: exit code %d", code)
+	}
 }
 
 // TestTerminal checks the terminal an agent gets: its size, what is typed, keys

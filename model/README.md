@@ -1,6 +1,6 @@
 # Sandbox model
 
-A TLA+ model of the sandbox without the agent: agent VM, host manager, gateway VM, the copy into the VM, and the VM's terminal on the host. An agent VM holds the agent and may hold an MCP server, each a sender with its own socket and rules. The agent is the attacker; the MCP server does only what its tool does, with whatever data the agent hands it. Files never go back to a host folder: the workspace stays in a volume.
+A TLA+ model of the sandbox without the agent: agent VM, host manager, gateway VM, the copy into the VM, and the VM's terminal on the host. An agent VM holds the agent and may hold an MCP server, each a sender with its own socket and rules. The agent is the attacker; the MCP server does only what its tool does, with whatever data the agent hands it. Files never go back to a host folder: the workspace and the agent's home stay in volumes.
 
 ```bash
 tools/tlc-cases model/Sandbox.tla

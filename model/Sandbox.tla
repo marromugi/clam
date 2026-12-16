@@ -10,7 +10,7 @@
 (* write any bytes to its terminal, and ask any host it reaches to act for *)
 (* it. The MCP server does only what its tool does. The user, search       *)
 (* results, the hosts' answers and the host are the only other actors.     *)
-(* Files never go back to a host folder: the workspace stays in a volume.  *)
+(* Files never go back to a host folder: workspace and home stay in volumes.*)
 (* model/README.md lists what of this the code does not do yet.          *)
 (*                                                                         *)
 (* Every constant below is a design choice, a backend guarantee, or a      *)

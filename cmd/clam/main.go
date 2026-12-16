@@ -404,9 +404,7 @@ func start(o options) (code int, err error) {
 	}
 	defer func() {
 		stopErr := s.Stop()
-		if stopErr == nil && o.kept == "" && o.repo != nil && code == github.CloneFailed {
-			stopErr = dropNew()
-		} else if stopErr == nil {
+		if stopErr == nil {
 			say.Note(fmt.Sprintf("Kept as %s: `clam resume %[1]s` goes on with it, `clam delete %[1]s` deletes it", spec.Name))
 		}
 		if stopErr != nil {

@@ -224,7 +224,7 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 
 	// A new volume has an empty lost+found.
-	cmd := "rmdir " + Workspace + "/lost+found " + homes + "/lost+found 2>/dev/null; mkdir -p " + Home + " && exec /clam/agent-init /clam/agent.json"
+	cmd := "{ rmdir " + Workspace + "/lost+found " + homes + "/lost+found 2>/dev/null; true; } && mkdir -p " + Home + " && exec /clam/agent-init /clam/agent.json"
 	if copied != "" {
 		cmd = "cp -a " + workspaceCopy + "/. " + Workspace + "/ && rm -rf " + workspaceCopy + " && " + cmd
 	}

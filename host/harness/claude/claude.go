@@ -29,7 +29,7 @@ type Claude struct {
 	// Push tells Claude Code that its work is pushed once it ends, as
 	// github.Repo does with a Branch.
 	Push bool
-	// Continue has Claude Code go on with the last conversation in the
+	// Continue has Claude Code go on with the latest conversation in the
 	// workspace, when a kept sandbox has one.
 	Continue bool
 }
@@ -49,15 +49,18 @@ const claudeState = `{"hasCompletedOnboarding": true, "bypassPermissionsModeAcce
 	"projects": {"` + sandbox.Workspace + `": {"hasTrustDialogAccepted": true}}}`
 
 // startScript starts Claude Code with the arguments after $2, writing $1 as
-// its state when it has none, and with --continue when $2 is "continue" and
-// there is a conversation in the workspace to go on with.
+// its state when it has none. When $2 is "continue" and the workspace has a
+// conversation, it resumes the latest by its id: --continue finds none made
+// with --print.
 var startScript = `[ -e "$HOME/.claude.json" ] || printf %s "$1" > "$HOME/.claude.json"
-if [ "$2" = continue ] && ls "$HOME"/.claude/projects/` + projectFolder + `/*.jsonl >/dev/null 2>&1; then
-	shift 2
-	exec claude --continue "$@"
+last=
+if [ "$2" = continue ]; then
+	last=$(ls -t "$HOME"/.claude/projects/` + projectFolder + `/*.jsonl 2>/dev/null | head -n 1)
+	last=${last##*/}
+	last=${last%.jsonl}
 fi
 shift 2
-exec claude "$@"`
+exec claude ${last:+--resume "$last"} "$@"`
 
 // projectFolder is where Claude Code keeps the workspace's conversations,
 // below ~/.claude/projects: its path with each / as -.

@@ -11,9 +11,9 @@
 //	copy_modes       CopyIn and CopyOut keep contents and modes
 //	gateway_vm       an Outbound VM has a network yet sees no host file
 //	volume_trim      a volume takes of the host's disk what its files take,
-//	                 once a VM trims it (VolumesTrim)
+//	                 once a VM trims it
 //	volume_kept      what a VM wrote in a volume is in it in the next VM given
-//	                 it (VolumesKept)
+//	                 it
 //
 // VM a has a volume throughout, so no_host_files holds with one. volume_kept
 // stops a: it runs last.
