@@ -24,19 +24,21 @@ func userKeys() credential.Keys {
 
 // askKey asks for k in this terminal, and whether to keep it.
 func askKey(k credential.Key) (string, error) {
+	if !terminal.Is(os.Stdin) {
+		return "", fmt.Errorf("$%s is not set: want %s, and there is no terminal to ask in", k.Env, k.What)
+	}
 	say.Warn(fmt.Sprintf("$%s is not set", k.Env))
 	value, err := typeKey(k)
 	if err != nil {
-		return "", fmt.Errorf("$%s is not set: %w", k.Env, err)
+		return "", err
 	}
-	fmt.Fprint(os.Stderr, say.Question("Keep it in the macOS keychain for next time?", "[Y/n]"))
-	// A terminal gives one line at a time.
-	line := make([]byte, 1024)
-	n, err := os.Stdin.Read(line)
+	// Read unshown, as the key is, so the answer always ends its line and
+	// Answered lands on the question even when it was typed ahead.
+	answer, err := terminal.ReadSecret(os.Stdin, os.Stderr, say.Question("Keep it in the macOS keychain for next time?", "[Y/n]"))
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(strings.TrimSpace(string(line[:n]))) {
+	switch strings.ToLower(answer) {
 	case "", "y", "yes":
 		if err := userKeychain.Set(k.Name, value); err != nil {
 			say.Warn("not kept: " + err.Error())
