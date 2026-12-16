@@ -1,8 +1,0 @@
-#!/bin/sh
-# Makes the image clam-git:latest: alpine:3.22 with git, for `clam run -repo`.
-# Name other Alpine packages to have them too: tools/git-image nodejs npm
-set -eu
-name="clam-git-image-$$"
-trap 'container delete --force "$name" >/dev/null 2>&1 || true' EXIT
-container run --name "$name" alpine:3.22 apk add --no-cache git "$@"
-container commit "$name" clam-git:latest

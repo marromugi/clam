@@ -1,5 +1,5 @@
 // Package claude runs Claude Code as a sandbox's agent. The image needs
-// `claude`, as tools/claude-image makes it.
+// `claude`, as Image has it.
 package claude
 
 import (
@@ -10,6 +10,9 @@ import (
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
 )
+
+// Image is the image images/claude makes.
+const Image = "clam-claude:latest"
 
 // Claude is how Claude Code is run.
 type Claude struct {

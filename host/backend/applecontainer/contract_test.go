@@ -14,6 +14,8 @@ import (
 	agentvm "clam/guest/agent/vmtest"
 	"clam/host/backend"
 	"clam/host/backend/contract"
+	"clam/host/harness/antigravity"
+	"clam/host/harness/claude"
 	sandboxvm "clam/host/sandbox/vmtest"
 )
 
@@ -45,19 +47,17 @@ func TestTerminal(t *testing.T) {
 }
 
 func TestClaude(t *testing.T) {
-	const image = "clam-claude:latest"
-	if _, err := run(context.Background(), "image", "inspect", image); err != nil {
-		t.Skip("no " + image + ": make it with tools/claude-image")
+	if _, err := run(context.Background(), "image", "inspect", claude.Image); err != nil {
+		t.Skip("no " + claude.Image + ": make it from images/claude")
 	}
-	sandboxvm.TestClaude(t, New(), image)
+	sandboxvm.TestClaude(t, New(), claude.Image)
 }
 
 func TestAntigravity(t *testing.T) {
-	const image = "clam-antigravity:latest"
-	if _, err := run(context.Background(), "image", "inspect", image); err != nil {
-		t.Skip("no " + image + ": make it with tools/antigravity-image")
+	if _, err := run(context.Background(), "image", "inspect", antigravity.Image); err != nil {
+		t.Skip("no " + antigravity.Image + ": make it from images/antigravity")
 	}
-	sandboxvm.TestAntigravity(t, New(), image)
+	sandboxvm.TestAntigravity(t, New(), antigravity.Image)
 }
 
 func TestAgentVM(t *testing.T) {
