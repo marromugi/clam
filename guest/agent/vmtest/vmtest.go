@@ -46,7 +46,7 @@ var agent = policy.Agent{Process: policy.Process{
 	Env:       []string{"PATH=/usr/bin:/bin"},
 	UID:       uid,
 	GID:       gid,
-	Workspace: workspace,
+	Shared:    []string{workspace},
 	PidsMax:   pidsMax,
 	MemoryMiB: 256,
 }, Relay: policy.Identity{UID: 900, GID: 900}}

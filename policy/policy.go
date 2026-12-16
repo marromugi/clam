@@ -47,10 +47,11 @@ type Process struct {
 	// UID and GID the process runs as. Never 0.
 	UID int `json:"uid"`
 	GID int `json:"gid"`
-	// Workspace is the folder the process shares with the rest of the VM, so
-	// the host can copy it out; agent-init gives it to UID and GID. What the
+	// Shared are top-level folders the process shares with the rest of the
+	// VM, each a volume kept after it; agent-init gives them to UID and GID,
+	// and trims them before the process starts and after it ends. What the
 	// process writes anywhere else only it sees.
-	Workspace string `json:"workspace"`
+	Shared []string `json:"shared"`
 	// PidsMax and MemoryMiB limit the process's cgroup. Both must be set.
 	PidsMax   int `json:"pidsMax"`
 	MemoryMiB int `json:"memoryMiB"`
@@ -58,7 +59,7 @@ type Process struct {
 
 // systemFolders are what a Linux root and clam use.
 var systemFolders = []string{
-	"/bin", "/boot", "/clam", "/clam-layers", "/clam-ready", "/dev", "/etc", "/home", "/lib", "/lib64",
+	"/bin", "/boot", "/clam", "/clam-layers", "/clam-ready", "/dev", "/etc", "/lib", "/lib64",
 	"/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var",
 }
 
@@ -79,9 +80,14 @@ func (s Agent) Validate() error {
 	if s.Relay.UID == p.UID {
 		return fmt.Errorf("relay: uid %d is the agent's", p.UID)
 	}
+	if len(p.Shared) == 0 {
+		return errors.New("agent: no shared folder")
+	}
 	// A system folder here would be handed to the agent for the whole VM.
-	if w := p.Workspace; filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
-		return fmt.Errorf("agent: workspace %q: must be a top-level folder of its own", w)
+	for _, w := range p.Shared {
+		if filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
+			return fmt.Errorf("agent: shared folder %q: must be a top-level folder of its own", w)
+		}
 	}
 	if s.CA != "" {
 		if err := checkCA([]byte(s.CA)); err != nil {

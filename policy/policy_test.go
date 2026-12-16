@@ -14,7 +14,7 @@ import (
 func valid() Agent {
 	return Agent{Process: Process{
 		Command: []string{"/bin/agent"}, UID: 1000, GID: 1000,
-		Workspace: "/workspace", PidsMax: 64, MemoryMiB: 256,
+		Shared: []string{"/workspace", "/home"}, PidsMax: 64, MemoryMiB: 256,
 	}, Relay: Identity{UID: 900, GID: 900}}
 }
 
@@ -52,11 +52,13 @@ func TestValidate(t *testing.T) {
 		{"root gid", func(s *Agent) { s.Process.GID = 0 }, "must not be root"},
 		{"no pids limit", func(s *Agent) { s.Process.PidsMax = 0 }, "both must be set"},
 		{"no memory limit", func(s *Agent) { s.Process.MemoryMiB = 0 }, "both must be set"},
-		{"no workspace", func(s *Agent) { s.Process.Workspace = "" }, "workspace"},
-		{"workspace is /", func(s *Agent) { s.Process.Workspace = "/" }, "workspace"},
-		{"relative workspace", func(s *Agent) { s.Process.Workspace = "workspace" }, "workspace"},
-		{"nested workspace", func(s *Agent) { s.Process.Workspace = "/usr/local" }, "workspace"},
-		{"system workspace", func(s *Agent) { s.Process.Workspace = "/etc" }, "workspace"},
+		{"no shared folder", func(s *Agent) { s.Process.Shared = nil }, "shared"},
+		{"empty shared folder", func(s *Agent) { s.Process.Shared = []string{""} }, "shared"},
+		{"second shared folder is a system one", func(s *Agent) { s.Process.Shared = []string{"/workspace", "/etc"} }, "shared"},
+		{"workspace is /", func(s *Agent) { s.Process.Shared = []string{"/"} }, "shared"},
+		{"relative workspace", func(s *Agent) { s.Process.Shared = []string{"workspace"} }, "shared"},
+		{"nested workspace", func(s *Agent) { s.Process.Shared = []string{"/usr/local"} }, "shared"},
+		{"system workspace", func(s *Agent) { s.Process.Shared = []string{"/etc"} }, "shared"},
 		{"root relay", func(s *Agent) { s.Relay.UID = 0 }, "must not be root"},
 		{"relay as agent", func(s *Agent) { s.Relay.UID = s.Process.UID }, "is the agent's"},
 		{"CA with its key", func(s *Agent) { s.CA = ca + key }, "nothing else"},
@@ -64,7 +66,7 @@ func TestValidate(t *testing.T) {
 		{"text before the CA", func(s *Agent) { s.CA = "x\n" + ca }, "nothing else"},
 		{"CA not PEM", func(s *Agent) { s.CA = "x" }, "nothing else"},
 		{"certificate of no CA", func(s *Agent) { s.CA = leaf }, "not a CA"},
-		{"unclean workspace", func(s *Agent) { s.Process.Workspace = "/../etc" }, "workspace"},
+		{"unclean workspace", func(s *Agent) { s.Process.Shared = []string{"/../etc"} }, "shared"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
