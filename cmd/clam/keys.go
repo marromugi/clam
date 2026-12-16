@@ -24,11 +24,12 @@ func userKeys() credential.Keys {
 
 // askKey asks for k in this terminal, and whether to keep it.
 func askKey(k credential.Key) (string, error) {
-	value, err := typeKey(k, fmt.Sprintf("$%s is not set. ", k.Env))
+	say.Warn(fmt.Sprintf("$%s is not set", k.Env))
+	value, err := typeKey(k)
 	if err != nil {
 		return "", fmt.Errorf("$%s is not set: %w", k.Env, err)
 	}
-	fmt.Fprint(os.Stderr, "Keep it in the macOS keychain for next time? [Y/n] ")
+	fmt.Fprint(os.Stderr, say.Question("Keep it in the macOS keychain for next time?", "[Y/n]"))
 	// A terminal gives one line at a time.
 	line := make([]byte, 1024)
 	n, err := os.Stdin.Read(line)
@@ -39,16 +40,20 @@ func askKey(k credential.Key) (string, error) {
 	case "", "y", "yes":
 		if err := userKeychain.Set(k.Name, value); err != nil {
 			say.Warn("not kept: " + err.Error())
+			break
 		}
+		say.Answered("Kept in the macOS keychain")
+	default:
+		say.Answered("Not kept")
 	}
 	return value, nil
 }
 
-func typeKey(k credential.Key, before string) (string, error) {
+func typeKey(k credential.Key) (string, error) {
 	if !terminal.Is(os.Stdin) {
 		return "", fmt.Errorf("want %s, and there is no terminal to ask in", k.What)
 	}
-	value, err := terminal.ReadSecret(os.Stdin, os.Stderr, fmt.Sprintf("%sPaste %s (not shown): ", before, k.What))
+	value, err := terminal.ReadSecret(os.Stdin, os.Stderr, say.Question("Paste "+k.What, "(not shown)"))
 	if err != nil {
 		return "", err
 	}
@@ -58,6 +63,7 @@ func typeKey(k credential.Key, before string) (string, error) {
 	if err := (protocol.Secret{Value: value}).Validate(); err != nil {
 		return "", err
 	}
+	say.Answered("Pasted " + k.What)
 	return value, nil
 }
 
@@ -89,7 +95,7 @@ func runKey(args []string) error {
 		}
 		return err
 	}
-	value, err := typeKey(k, "")
+	value, err := typeKey(k)
 	if err != nil {
 		return err
 	}
