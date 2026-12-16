@@ -96,6 +96,8 @@ func TestCloneScript(t *testing.T) {
 		{name: "failing hooks", branch: "clam/work", command: "echo new > a.txt; for h in pre-commit pre-push; do printf '#!/bin/sh\nexit 1\n' > .git/hooks/$h; chmod +x .git/hooks/$h; done", refs: "clam/work main old", file: "new\n"},
 		{name: "repository removed", branch: "clam/work", command: "rm -r -f .git", code: PushFailed, refs: "main old"},
 		{name: "push refused", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed, refs: "main old"},
+		{name: "clone cut short", command: "rm a.txt; git config --unset clam.cloned; echo junk > junk", code: 0,
+			again: "cat a.txt && ! [ -e junk ]", refs: "main old"},
 		{name: "read only resumed", command: "echo changed > a.txt", again: "grep changed a.txt", refs: "main old"},
 		{name: "resumed", branch: "clam/work", command: "echo new > a.txt", again: "grep new a.txt && echo newer > a.txt", refs: "clam/work main old", file: "newer\n"},
 		{name: "resumed with nothing done", branch: "clam/work", command: "echo new > a.txt", again: "exit 4", againCode: 4, refs: "clam/work main old", file: "new\n"},

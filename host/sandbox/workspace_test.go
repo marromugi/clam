@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -48,13 +50,21 @@ func (v readyVM) CopyOut(_ context.Context, _, dst string) error {
 
 func (v readyVM) Stop(context.Context) error { return nil }
 
-type readyBackend struct{ vm readyVM }
+type readyBackend struct {
+	vm   readyVM
+	vols map[string]backend.Volume
+}
 
 func (b readyBackend) Start(context.Context, backend.Spec) (backend.VM, error) { return b.vm, nil }
 
-func (b readyBackend) CreateVolume(context.Context, string, map[string]string) error { return nil }
+func (b readyBackend) CreateVolume(_ context.Context, name string, labels map[string]string) error {
+	b.vols[name] = backend.Volume{Name: name, Labels: labels}
+	return nil
+}
 
-func (b readyBackend) Volumes(context.Context) ([]backend.Volume, error) { return nil, nil }
+func (b readyBackend) Volumes(context.Context) ([]backend.Volume, error) {
+	return slices.Collect(maps.Values(b.vols)), nil
+}
 
 func (b readyBackend) DeleteVolume(context.Context, string) error { return nil }
 
@@ -62,6 +72,7 @@ func (b readyBackend) DeleteVolume(context.Context, string) error { return nil }
 // ignores.
 func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "none"))
 	folder := t.TempDir()
@@ -75,7 +86,7 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	var copied []string
-	b := readyBackend{readyVM{mu: &sync.Mutex{}, workspace: &copied}}
+	b := readyBackend{readyVM{mu: &sync.Mutex{}, workspace: &copied}, map[string]backend.Volume{}}
 	name, err := sandbox.Create(context.Background(), b, "")
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +100,15 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	}
 	if err := s.Stop(); err != nil {
 		t.Error(err)
+	}
+	for v := range b.vols {
+		if strings.HasSuffix(v, "-home") {
+			delete(b.vols, v)
+		}
+	}
+	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init,
+		Command: []string{"true"}, PidsMax: 64, MemoryMiB: 256}); err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Errorf("started with its home volume gone: %v", err)
 	}
 	slices.Sort(copied)
 	if want := []string{".gitignore", "main.go"}; !slices.Equal(copied, want) {

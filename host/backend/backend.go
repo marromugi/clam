@@ -56,6 +56,8 @@ type Volume struct {
 
 // Backend starts VMs and keeps volumes.
 type Backend interface {
+	// Start starts spec's VM. One left running under spec.Name is ended
+	// first, so a name must be in one caller's hands at a time.
 	Start(ctx context.Context, spec Spec) (VM, error)
 	// CreateVolume makes an empty volume. labels are kept with it.
 	CreateVolume(ctx context.Context, name string, labels map[string]string) error

@@ -63,6 +63,13 @@ func (b *Backend) Start(ctx context.Context, spec backend.Spec) (backend.VM, err
 	}
 	v := &vm{name: spec.Name, dir: dir, channel: filepath.Join(dir, "channel.sock")}
 
+	// A clam that was killed, or cut short while starting, leaves its VM.
+	if _, err := run(ctx, "inspect", spec.Name); err == nil {
+		if _, err := run(ctx, "delete", "--force", spec.Name); err != nil {
+			os.RemoveAll(dir)
+			return nil, fmt.Errorf("start %s: %w", spec.Name, err)
+		}
+	}
 	if _, err := run(ctx, b.runArgs(spec, v.channel)...); err != nil {
 		// Cut short, it may have left the VM half made or running.
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

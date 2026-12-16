@@ -176,6 +176,12 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if s.lock, err = lock(spec.Name); err != nil {
 		return nil, err
 	}
+	// A volume missing would be made anew, empty and without labels.
+	if k, err := Find(ctx, b, spec.Name); err != nil {
+		return nil, err
+	} else if k.Missing != "" {
+		return nil, fmt.Errorf("%s: its volume %s is gone; `clam delete %[1]s` takes the rest away", spec.Name, k.Missing)
+	}
 	if s.dir, err = os.MkdirTemp("", "clam-sandbox-"); err != nil {
 		return nil, err
 	}

@@ -111,7 +111,7 @@ func resume(args []string) (int, error) {
 	}
 	var r record
 	if err := json.Unmarshal([]byte(kept.Record), &r); err != nil {
-		return failed, fmt.Errorf("%s: %w", name, err)
+		return failed, fmt.Errorf("%s: its record of how it was made does not read (%v); `clam delete %[1]s` takes it away", name, err)
 	}
 	o, err := r.options(name, *printing, rest)
 	if err != nil {

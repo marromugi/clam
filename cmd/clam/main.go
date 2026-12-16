@@ -338,7 +338,9 @@ func start(o options) (code int, err error) {
 		if err := o.repo.Apply(&spec); err != nil {
 			return failed, err
 		}
-		waiting = "Cloning " + o.repo.Name
+		if o.kept == "" {
+			waiting = "Cloning " + o.repo.Name
+		}
 	}
 	stdout = &firstOutput{flusher: stdout, f: say.Drop}
 	var shown chan net.Conn // the sandbox's terminal, when it has one

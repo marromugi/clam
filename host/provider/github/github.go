@@ -80,7 +80,8 @@ func (r Repo) rules() []policy.Rule {
 }
 
 // cloneScript clones $1 at $2 into the folder it runs in, unless an earlier
-// run of the sandbox did, runs the command after $3 there and, when $3 names a
+// run of the sandbox finished one; what a clone cut short left is removed
+// first. It runs the command after $3 there and, when $3 names a
 // branch, pushes to it what the command left, committed or not, and what an
 // earlier run left unpushed.
 const cloneScript = `
@@ -90,7 +91,8 @@ if ! command -v git >/dev/null; then
 	echo "clam: the image has no git" >&2
 	exit 125
 fi
-if [ ! -e .git ]; then
+if [ "$(git config --file .git/config clam.cloned 2>/dev/null)" != true ]; then
+	find . -mindepth 1 -maxdepth 1 -exec rm -rf {} + || exit 125
 	if ! git clone -q ${ref:+--branch "$ref"} -- "$url" .; then
 		echo "clam: the clone failed" >&2
 		exit 125
@@ -103,6 +105,7 @@ if [ ! -e .git ]; then
 			git config user.email clam@localhost &&
 			git config clam.start "$(git rev-parse -q --verify HEAD)" || exit 125
 	fi
+	git config clam.cloned true || exit 125
 fi
 if [ -z "$branch" ]; then
 	exec "$@"

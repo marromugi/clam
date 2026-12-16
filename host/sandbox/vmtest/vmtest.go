@@ -224,6 +224,13 @@ func TestResume(t *testing.T, b backend.Backend, image string) {
 	again := spec
 	again.Workspace = ""
 	again.Command = []string{"/bin/sh", "-c", `cat kept.txt "$HOME/.agent/state"; echo $(ls -A /workspace) / $(ls -A /home)`}
+	// A clam killed while it ran leaves its agent VM, holding the volumes.
+	left, err := b.Start(ctx, backend.Spec{Name: spec.Name + "-agent", Image: image, Init: []string{"/bin/sleep", "600"},
+		Mounts: []backend.Mount{{Volume: spec.Name + "-workspace", Path: "/workspace"}, {Volume: spec.Name + "-home", Path: "/home"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer left.Stop(ctx)
 	out := wait(again)
 	if want := "kept\nhome\nfrom-host kept.txt / agent\n"; out != want {
 		t.Errorf("resumed: output %q, want %q", out, want)

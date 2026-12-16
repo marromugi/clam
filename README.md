@@ -32,7 +32,7 @@ bin/clam resume clam-1a2b3c4d        # start it again where it left off
 bin/clam delete clam-1a2b3c4d        # take it and what is in it away
 ```
 
-`clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone; the config's setup runs again. So are grants the gateway made while it ran. One sandbox runs once at a time.
+`clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time.
 
 With `-repo` the clone is not made again. With `-push` every run that ends pushes what it left to the same branch; one ended by Ctrl-C or Ctrl-] pushes nothing, and the next run that ends pushes its work too. A sandbox whose clone failed is not kept.
 

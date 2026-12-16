@@ -41,6 +41,7 @@ func (v *volumes) DeleteVolume(_ context.Context, name string) error {
 }
 
 func TestKept(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	b := &volumes{vols: map[string]backend.Volume{
 		// Not a kept sandbox's: no label, a label of another's, a name not clam's.
@@ -99,5 +100,16 @@ func TestKept(t *testing.T) {
 	if _, err := lock("../x"); err == nil {
 		t.Error("locked a name not a sandbox's")
 	}
-	Delete(ctx, b, second)
+
+	// A volume gone is named, and what is left can still be deleted.
+	delete(b.vols, second+homeVolume)
+	if k, err := Find(ctx, b, second); err != nil || k.Missing != second+homeVolume {
+		t.Errorf("Find with its home gone: %+v, %v", k, err)
+	}
+	if err := Delete(ctx, b, second); err != nil {
+		t.Errorf("Delete with its home gone: %v", err)
+	}
+	if len(b.vols) != 4 {
+		t.Errorf("volumes left %v, want the four others", slices.Collect(maps.Keys(b.vols)))
+	}
 }

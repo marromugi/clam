@@ -37,6 +37,8 @@ type Kept struct {
 	Record string
 	// Bytes is what its volumes take of the host's disk.
 	Bytes int64
+	// Missing names a volume of it that is gone.
+	Missing string
 }
 
 // Create makes a new kept sandbox with record, which the caller reads back
@@ -64,6 +66,7 @@ func List(ctx context.Context, b backend.Backend) ([]Kept, error) {
 		return nil, err
 	}
 	byName := map[string]*Kept{}
+	parts := map[string]int{}
 	for _, v := range vols {
 		name := v.Labels[nameLabel]
 		if !keptName.MatchString(name) || (v.Name != name+workspaceVolume && v.Name != name+homeVolume) {
@@ -75,9 +78,16 @@ func List(ctx context.Context, b backend.Backend) ([]Kept, error) {
 			byName[name] = k
 		}
 		k.Bytes += v.Bytes
+		parts[name]++
 	}
 	kept := make([]Kept, 0, len(byName))
 	for _, k := range byName {
+		if parts[k.Name] < 2 {
+			k.Missing = k.Name + homeVolume
+			if !slices.ContainsFunc(vols, func(v backend.Volume) bool { return v.Name == k.Name+workspaceVolume }) {
+				k.Missing = k.Name + workspaceVolume
+			}
+		}
 		kept = append(kept, *k)
 	}
 	slices.SortFunc(kept, func(a, b Kept) int { return cmp.Compare(a.Name, b.Name) })
@@ -101,7 +111,8 @@ func Find(ctx context.Context, b backend.Backend, name string) (Kept, error) {
 // Delete removes the kept sandbox name and what is in it. It refuses one that
 // is running.
 func Delete(ctx context.Context, b backend.Backend, name string) error {
-	if _, err := Find(ctx, b, name); err != nil {
+	k, err := Find(ctx, b, name)
+	if err != nil {
 		return err
 	}
 	l, err := lock(name)
@@ -111,7 +122,9 @@ func Delete(ctx context.Context, b backend.Backend, name string) error {
 	defer l.Close()
 	var errs []error
 	for _, v := range []string{workspaceVolume, homeVolume} {
-		errs = append(errs, b.DeleteVolume(ctx, name+v))
+		if k.Missing != name+v {
+			errs = append(errs, b.DeleteVolume(ctx, name+v))
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
@@ -119,13 +132,30 @@ func Delete(ctx context.Context, b backend.Backend, name string) error {
 	return os.Remove(l.Name())
 }
 
+// lockDir holds a file for each kept sandbox, locked while it is in use.
+// Not $TMPDIR, which one user's processes may set apart.
+func lockDir() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "clam", "locks")
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
 // lock is held while the kept sandbox name is in use, and closing it lets go.
-// A volume is in one VM at most, but the gateway VM starts first.
+// It keeps the sandbox's VM names in one clam's hands: a volume is in one VM
+// at most, but the gateway VM starts first, and starting a VM ends one left
+// under its name.
 func lock(name string) (*os.File, error) {
 	if !keptName.MatchString(name) {
 		return nil, fmt.Errorf("%q: not the name of a sandbox", name)
 	}
-	f, err := os.OpenFile(filepath.Join(os.TempDir(), name+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	dir, err := lockDir()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
