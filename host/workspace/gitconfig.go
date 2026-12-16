@@ -56,9 +56,24 @@ func parseConfig(b []byte) []configEntry {
 	return out
 }
 
+// endsInEscape reports whether s ends in a backslash that is not escaped and
+// not in a comment.
 func endsInEscape(s string) bool {
-	n := len(s) - len(strings.TrimRight(s, "\\"))
-	return n%2 == 1
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\':
+			if i == len(s)-1 {
+				return true
+			}
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == '#' || c == ';'):
+			return false
+		}
+	}
+	return false
 }
 
 func parseHeader(h string) (section, subsection string, hasSub bool) {

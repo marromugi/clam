@@ -23,7 +23,8 @@ import (
 // repository src is in; with none, src is the root. A folder below that holds
 // a .git is a repository too: what is in it is left out when its own files or
 // those of a repository around it name it. src itself goes in even when
-// ignored, as spelled on the disk; a src in a git folder is refused.
+// ignored, as spelled on the disk; a src in a git folder is refused. A
+// repository around the nearest one that cannot be read is passed over.
 //
 // Where git's settings would change what a pattern names, more is left out:
 // a name is matched with case folded and not, and composed (NFC) and as
@@ -39,7 +40,7 @@ func Copy(src, dst string) error {
 		return err
 	}
 	for d := src; ; d = filepath.Dir(d) {
-		if strings.EqualFold(filepath.Base(d), ".git") || isGitDir(d) {
+		if isGitDir(d) {
 			return fmt.Errorf("%s is in a git folder", src)
 		}
 		if filepath.Dir(d) == d {
@@ -49,7 +50,8 @@ func Copy(src, dst string) error {
 	// Every repository src is in counts, the outermost first: git would
 	// use the nearest one that works, which is not decided here.
 	var scopes []scope
-	for _, root := range repoRoots(src) {
+	roots := repoRoots(src)
+	for i, root := range roots {
 		rel, err := filepath.Rel(root, src)
 		if err != nil {
 			return err
@@ -59,6 +61,11 @@ func Copy(src, dst string) error {
 			rel = ""
 		}
 		r, err := openRepo(root)
+		// One around the nearest that cannot be read is not the one git
+		// uses.
+		if err != nil && i < len(roots)-1 {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -95,10 +102,8 @@ func realPath(path string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		entries, err := os.ReadDir(real)
-		if err != nil {
-			return "", err
-		}
+		// A folder that cannot be listed keeps the name as given.
+		entries, _ := os.ReadDir(real)
 		found := name
 		for _, e := range entries {
 			if e.Name() == name {

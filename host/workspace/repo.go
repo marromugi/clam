@@ -175,12 +175,15 @@ func excludesFiles(root, git, common string) (file string, others []string, err 
 	worktree := ""
 	if git != "" {
 		worktree = filepath.Join(git, "config.worktree")
+		on := false
 		for _, e := range readConfig(filepath.Join(common, "config")) {
-			if e.section == "extensions" && !e.sub && e.key == "worktreeconfig" && isTrue(e.value) {
-				configs = append(configs, worktree)
-				worktree = ""
-				break
+			if e.section == "extensions" && !e.sub && e.key == "worktreeconfig" {
+				on = isTrue(e.value)
 			}
+		}
+		if on {
+			configs = append(configs, worktree)
+			worktree = ""
 		}
 	}
 	c := configWalk{home: home, seen: map[string]bool{}}
@@ -264,8 +267,7 @@ type configWalk struct {
 // read reads the config at path; no file has no variables.
 func (c *configWalk) read(path string) ([]configEntry, error) {
 	b, err := readRegular(path, true)
-	// /dev/null is git's empty config.
-	if errors.Is(err, fs.ErrNotExist) || path == os.DevNull {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegular) && isDevNull(path) {
 		return nil, nil
 	}
 	if err != nil {
@@ -351,4 +353,15 @@ func isTrue(v string) bool {
 		return true
 	}
 	return false
+}
+
+// isDevNull reports whether path is /dev/null however reached, which git
+// reads as an empty config.
+func isDevNull(path string) bool {
+	a, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(os.DevNull)
+	return err == nil && os.SameFile(a, b)
 }

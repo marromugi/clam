@@ -24,7 +24,8 @@ func TestParseConfig(t *testing.T) {
 		"\tjoined = a\\\r\nb\r\n" +
 		"\tquoted = \" x\"\n\ttab =\tv\n" +
 		"\tjb = a\\\\\\\n b\n" +
-		"[g \"\"]\n\tk = 6\n"
+		"[g \"\"]\n\tk = 6\n" +
+		"[h]\n\tk = a # c \\\n\tl = 7\n\tm = \"a#\\\n b\"\n"
 	path := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
 		t.Fatal(err)

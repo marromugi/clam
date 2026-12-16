@@ -653,3 +653,81 @@ func TestDanglingDotGit(t *testing.T) {
 		t.Errorf("copied %q", got)
 	}
 }
+
+// extensions.worktreeConfig, the last value winning, decides whether
+// config.worktree names the excludes file.
+func TestWorktreeConfigLastValue(t *testing.T) {
+	isolate(t)
+	home := os.Getenv("HOME")
+	write(t, filepath.Join(home, "ex"), "secret\n")
+	write(t, filepath.Join(home, "none"), "\n")
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "config", "core.excludesFile", filepath.Join(home, "ex"))
+	git(t, repo, "config", "--add", "extensions.worktreeConfig", "true")
+	git(t, repo, "config", "--add", "extensions.worktreeConfig", "false")
+	write(t, filepath.Join(repo, ".git", "config.worktree"), "[core]\n\texcludesFile = "+filepath.Join(home, "none")+"\n")
+	write(t, filepath.Join(repo, "secret"), "")
+	write(t, filepath.Join(repo, "a.go"), "")
+	sameAsGit(t, repo)
+}
+
+// What git passes on the way to src does not stop the copy: a .git it
+// cannot use around the repository, a folder that cannot be listed, a
+// folder named .git that holds no repository.
+func TestAncestorsGitPasses(t *testing.T) {
+	for name, set := range map[string]func(t *testing.T, outer string){
+		".git without gitdir": func(t *testing.T, outer string) {
+			write(t, filepath.Join(outer, ".git"), "nothing\n")
+		},
+		"unreadable .git": func(t *testing.T, outer string) {
+			write(t, filepath.Join(outer, ".git", "HEAD"), "ref: refs/heads/main\n")
+			write(t, filepath.Join(outer, ".git", "config"), "")
+			if err := os.Chmod(filepath.Join(outer, ".git", "config"), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"not listable": func(t *testing.T, outer string) {
+			if err := os.Chmod(outer, 0o311); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(outer, 0o755) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			outer := filepath.Join(t.TempDir(), ".git")
+			repo := filepath.Join(outer, "x", "repo")
+			write(t, filepath.Join(repo, ".gitignore"), "secret\n")
+			write(t, filepath.Join(repo, "secret"), "")
+			write(t, filepath.Join(repo, "a.go"), "")
+			git(t, repo, "init", "-q")
+			set(t, outer)
+			if got := files(t, copyOf(t, repo)); !slices.Equal(got, []string{".gitignore", "a.go"}) {
+				t.Errorf("copied %q", got)
+			}
+		})
+	}
+}
+
+// /dev/null as the global config, however reached, is an empty one.
+func TestGlobalConfigDevNull(t *testing.T) {
+	for name, set := range map[string]func(t *testing.T, home string){
+		"spelled otherwise": func(t *testing.T, home string) { t.Setenv("GIT_CONFIG_GLOBAL", "/dev//null") },
+		"linked": func(t *testing.T, home string) {
+			os.Unsetenv("GIT_CONFIG_GLOBAL")
+			if err := os.Symlink(os.DevNull, filepath.Join(home, ".gitconfig")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			set(t, os.Getenv("HOME"))
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			write(t, filepath.Join(repo, "a.go"), "")
+			sameAsGit(t, repo)
+		})
+	}
+}
