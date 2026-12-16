@@ -102,18 +102,3 @@ func TestFirstOutput(t *testing.T) {
 		t.Errorf("called %d times", calls)
 	}
 }
-
-func TestShortPath(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	for path, want := range map[string]string{
-		dir + "/clam-out-1": "./clam-out-1",
-		dir + "/a/b":        "./a/b",
-		"/elsewhere/out":    "/elsewhere/out",
-		dir + "/../out":     dir + "/../out",
-	} {
-		if got := shortPath(path); got != want {
-			t.Errorf("%s: got %s, want %s", path, got, want)
-		}
-	}
-}

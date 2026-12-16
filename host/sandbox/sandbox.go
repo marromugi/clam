@@ -8,13 +8,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -38,12 +35,19 @@ const (
 	guestLogs = "/var/log/clam"
 	// Workspace is the agent's folder in its VM, where its command starts.
 	Workspace = "/workspace"
-	// Home is a folder for the agent's HOME, made in every agent VM.
+	// Home is a folder for the agent's HOME, made in every agent VM, in homes.
 	Home = "/home/agent"
+	// homes is kept, as Workspace is.
+	homes = "/home"
+	// workspaceCopy is where Spec.Workspace is copied before it is moved into
+	// the workspace's volume: a copy into a volume's folder is lost.
+	workspaceCopy = "/clam-workspace"
 )
 
 // Spec is a sandbox to start: an agent VM and its gateway VM.
 type Spec struct {
+	// Name is the kept sandbox, made by Create, that the agent VM works in.
+	Name string
 	// Image is both VMs' root. It must have /bin/sh and the system's CA
 	// certificates.
 	Image string
@@ -55,8 +59,9 @@ type Spec struct {
 	Env     []string
 	// PidsMax and MemoryMiB limit the agent.
 	PidsMax, MemoryMiB int
-	// Workspace, when set, is the host folder the agent gets a copy of, made
-	// by workspace.Copy: without what git ignores there or .git.
+	// Workspace, when set, is the host folder put in the kept sandbox's
+	// workspace, made by workspace.Copy: without what git ignores there or
+	// .git. Only a sandbox's first start sets it.
 	Workspace string
 	// Setup, when set, is a shell command run as root in the agent VM before
 	// the agent starts. The VM has no network. SetupFiles is a host folder it
@@ -138,7 +143,7 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 	agent = policy.Agent{
 		Process: policy.Process{
 			Command: s.Command, Dir: Workspace, Env: s.Env, UID: 1000, GID: 1000,
-			Workspace: Workspace, PidsMax: s.PidsMax, MemoryMiB: s.MemoryMiB,
+			Shared: []string{Workspace, homes}, PidsMax: s.PidsMax, MemoryMiB: s.MemoryMiB,
 		},
 		Relay: policy.Identity{UID: 900, GID: 900},
 		CA:    ca,
@@ -153,10 +158,11 @@ type Sandbox struct {
 	Agent, Gateway backend.VM
 	dir            string // for what is copied in and out; the caller's user's alone
 	stopStreams    context.CancelFunc
+	lock           *os.File
 }
 
-// Start starts both VMs and the agent. When it fails, or ctx ends
-// before it returns, it leaves nothing running.
+// Start starts both VMs and the agent, in the kept sandbox spec.Name. When it
+// fails, or ctx ends before it returns, it leaves nothing running.
 func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err error) {
 	if len(spec.Command) == 0 {
 		return nil, errors.New("no command")
@@ -167,12 +173,19 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 			err = errors.Join(err, s.Stop())
 		}
 	}()
+	if s.lock, err = lock(spec.Name); err != nil {
+		return nil, err
+	}
+	// A volume missing would be made anew, empty and without labels.
+	if k, err := Find(ctx, b, spec.Name); err != nil {
+		return nil, err
+	} else if k.Missing != "" {
+		return nil, fmt.Errorf("%s: its volume %s is gone; `clam delete %[1]s` takes the rest away", spec.Name, k.Missing)
+	}
 	if s.dir, err = os.MkdirTemp("", "clam-sandbox-"); err != nil {
 		return nil, err
 	}
-	id := make([]byte, 4)
-	rand.Read(id)
-	name := "clam-" + hex.EncodeToString(id)
+	name := spec.Name
 	certPEM, keyPEM, err := NewCA()
 	if err != nil {
 		return nil, err
@@ -216,14 +229,19 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 		}
 	}
 
-	cmd := "mkdir -p " + Home + " && exec /clam/agent-init /clam/agent.json"
+	// A new volume has an empty lost+found.
+	cmd := "{ rmdir " + Workspace + "/lost+found " + homes + "/lost+found 2>/dev/null; true; } && mkdir -p " + Home + " && exec /clam/agent-init /clam/agent.json"
+	if copied != "" {
+		cmd = "cp -a " + workspaceCopy + "/. " + Workspace + "/ && rm -rf " + workspaceCopy + " && " + cmd
+	}
 	if spec.Setup != "" {
 		cmd = "{ " + spec.Setup + "; } && " + cmd
 	}
 	// Besides the agent's own limit, the VM needs room for its init and relay.
-	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: spec.MemoryMiB + 512},
+	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: spec.MemoryMiB + 512,
+		Mounts: []backend.Mount{{Volume: name + workspaceVolume, Path: Workspace}, {Volume: name + homeVolume, Path: homes}}},
 		cmd, files{"agent-init": binary(spec.AgentInit), "agent.json": data(agent)},
-		map[string]string{Workspace: copied, "/clam-setup": spec.SetupFiles})
+		map[string]string{workspaceCopy: copied, "/clam-setup": spec.SetupFiles})
 	if err != nil {
 		return nil, err
 	}
@@ -427,16 +445,8 @@ func (s *Sandbox) Wait(ctx context.Context, out io.Writer) (code int, err error)
 	return code, err
 }
 
-// CopyWorkspace makes dst, which must not exist, a copy of the agent's
-// workspace. The agent wrote what is in it.
-func (s *Sandbox) CopyWorkspace(ctx context.Context, dst string) error {
-	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s: already there (%v)", dst, err)
-	}
-	return s.Agent.CopyOut(ctx, Workspace, dst)
-}
-
-// Stop ends both VMs. What the agent wrote is gone with them.
+// Stop ends both VMs. What the agent wrote in its workspace and home stays in
+// the kept sandbox.
 func (s *Sandbox) Stop() error {
 	if s.stopStreams != nil {
 		s.stopStreams()
@@ -449,6 +459,9 @@ func (s *Sandbox) Stop() error {
 	}
 	if s.dir != "" {
 		errs = append(errs, os.RemoveAll(s.dir))
+	}
+	if s.lock != nil {
+		errs = append(errs, s.lock.Close())
 	}
 	return errors.Join(errs...)
 }

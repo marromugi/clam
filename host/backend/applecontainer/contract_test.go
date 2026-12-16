@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 
 	agentvm "clam/guest/agent/vmtest"
@@ -40,6 +41,10 @@ func TestTools(t *testing.T) {
 
 func TestRepo(t *testing.T) {
 	sandboxvm.TestRepo(t, New(), image())
+}
+
+func TestResume(t *testing.T) {
+	sandboxvm.TestResume(t, New(), image())
 }
 
 func TestTerminal(t *testing.T) {
@@ -80,6 +85,20 @@ func TestContractCatches(t *testing.T) {
 			want: []string{"no_network", "own_channel"},
 		},
 		{
+			name: "no-volumes",
+			make: func(string) backend.Backend {
+				return &Backend{mountFlags: func([]backend.Mount) []string { return nil }}
+			},
+			want: []string{"volume_trim", "volume_kept"},
+		},
+		{
+			name: "volume-length",
+			make: func(string) backend.Backend {
+				return &Backend{volumeBytes: func(st syscall.Stat_t) int64 { return st.Size }}
+			},
+			want: []string{"volume_trim"},
+		},
+		{
 			name: "mount",
 			make: func(dir string) backend.Backend {
 				return &Backend{extraFlags: []string{"--volume", dir + ":/mnt/host"}}
@@ -89,13 +108,14 @@ func TestContractCatches(t *testing.T) {
 		{
 			name: "no-cap",
 			make: func(string) backend.Backend { return &Backend{initCaps: []string{}} },
-			want: []string{"init_privileges"},
+			// Trimming needs CAP_SYS_ADMIN.
+			want: []string{"init_privileges", "volume_trim"},
 		},
 		{
 			// Every request meant for the first VM reaches the second, and back.
 			name: "swapped-channels",
 			make: func(string) backend.Backend { return &swapped{Backend: New()} },
-			want: []string{"no_host_files", "own_channel", "copy_modes"},
+			want: []string{"no_host_files", "own_channel", "copy_modes", "volume_trim", "volume_kept"},
 		},
 		{
 			name: "file-by-file",

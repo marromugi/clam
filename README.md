@@ -12,17 +12,31 @@ bin/clam run -repo owner/name -push -- ./agent.sh
 bin/clam run -dir ./project -- ./agent.sh
 ```
 
-`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity` and `key`.
+`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity`, `resume`, `list`, `delete` and `key`.
 
-The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
+The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
 | | `-repo owner/name` | `-dir folder` |
 | --- | --- | --- |
 | The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there — what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your excludes file name — even if git tracks it; where git's settings would leave out less, more is left out. No `.git` goes in, nor any other git folder, so the command has the files but no history, remotes or credentials of the repository. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
 | It may reach | that repository, to fetch; with `-push`, to push to whatever the token may write | what `clam.json` says |
-| Its work goes | with `-push`, to a new branch `clam/<time>-<number>`, what the command did not commit included; otherwise, or when the push fails or on Ctrl-C, to a new folder | to a new folder; the one it came from is not touched |
+| Its work goes | with `-push`, to a new branch `clam/<time>-<number>` when the command ends, what it did not commit included; it also stays in the kept sandbox | to the kept sandbox; the folder it came from is not touched |
 
-The new folder is `-out`, or `clam-out-<time>`. With `-dir` it lacks what was left out going in, `.git` included, so copying it back over the folder with deletions on would delete those files. The command wrote what is in it: look it over, links and git hooks included, before running or opening it.
+### Kept sandboxes
+
+Nothing comes back to this Mac. A sandbox's `/workspace` and `/home` (the agent's `HOME` is `/home/agent`) are two Apple Container volumes, kept once it ends:
+
+```bash
+bin/clam list                        # name, when made, what it takes of the disk, and where from
+bin/clam resume clam-1a2b3c4d        # start it again where it left off
+bin/clam delete clam-1a2b3c4d        # take it and what is in it away
+```
+
+`clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time.
+
+With `-repo` the clone is not made again. With `-push` every run that ends pushes what it left to the same branch; one ended by Ctrl-C or Ctrl-] pushes nothing, and the next run that ends pushes its work too. A sandbox whose clone failed is not kept.
+
+A volume's file on this Mac grows as the agent writes and does not shrink when it deletes. The agent VM gives back the space of deleted files before the agent starts and once it ends, so what `clam list` shows stays near what is in it, about 70 MB more for the two file systems. `node_modules` and the like count in full.
 
 To try `-repo` with a push, make an image with `git` and use the example config. `GITHUB_TOKEN` is a fine-grained personal access token for that repository alone, with Contents set to read and write:
 
@@ -48,7 +62,7 @@ bin/clam claude -dir ./project
 bin/clam claude -repo owner/name -push -p "fix the failing test"
 ```
 
-`clam claude` opens Claude Code in this terminal; it runs in the VM. It asks for no permissions there, as the VM is what holds it. `/exit` ends it as usual, and the work goes where `clam run` sends it. Ctrl-] leaves at once, even when nothing answers; the workspace is then copied to a new folder, not pushed. A prompt given is what it starts on.
+`clam claude` opens Claude Code in this terminal; it runs in the VM. It asks for no permissions there, as the VM is what holds it. `/exit` ends it as usual, and the work goes where `clam run` sends it. Ctrl-] leaves at once, even when nothing answers; the work is then kept, not pushed. A prompt given is what it starts on.
 
 With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
 
@@ -59,7 +73,7 @@ With `-p` it works on the prompt and ends, asking nobody; clam prints what it sa
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none.
 - Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.
 - The repository's own Claude Code settings, hooks and MCP servers are used, inside the VM.
-- The conversation is gone with the VM: `claude --resume` cannot take it up.
+- `clam resume` opens Claude Code on the last conversation in the workspace; `/resume` in it, or `claude --resume`, lists the others.
 - What the VM draws reaches this terminal without what acts outside the window, so copying to the clipboard from inside Claude Code does nothing. Select with the mouse as the terminal lets you.
 
 `images/claude` makes `clam-claude:latest`: an Alpine with Claude Code, of the version its `VERSION` names, `git` and Node. `--build-arg PACKAGES="go"` adds other Alpine packages. For more than packages, make an image of your own `FROM clam-claude:latest` and name it in `clam.json`, with the hosts its tools fetch from:
@@ -126,15 +140,15 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `policy` | what the host has each VM enforce: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials |
 | `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; and from the host to a running gateway, the grants and secrets it sends |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, a root of their own, PID and network namespaces, dropping privileges, a syscall filter, a socket only one uid may open |
-| `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace |
+| `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace and `/home`. Trims both, kept volumes, before the agent starts and after it ends; on SIGTERM ends the agent first |
 | `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, leaving any the host set |
 | `guest/agent/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent reaches it at `127.0.0.1:3128` in its own network namespace |
 | `guest/gateway` | the gateway's four processes. The channel hands each stream from the host to the front, or, with a grant or a secret, to the judge; the front terminates each sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge decides it by the rules and grants and sends a request rebuilt from what the front read, with the rule's credential; the connector opens TCP to public addresses only |
 | `guest/gateway/init` | PID 1 of the gateway VM: starts the channel, front, judge and connector, each as its own uid with no privileges; only the connector has a network |
-| `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, stop |
+| `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, volumes kept apart from VMs, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
-| `host/sandbox` | starts a sandbox's two VMs, waits for the agent and copies its workspace out; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets; makes each sandbox's CA. It knows nothing of the services the agent reaches or the program it runs |
+| `host/sandbox` | keeps sandboxes in volumes, and lists and deletes them; starts a sandbox's two VMs on them and waits for the agent; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets; makes each sandbox's CA. It knows nothing of the services the agent reaches or the program it runs |
 | `host/provider/github` | a clone of a GitHub repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token |
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
 | `host/provider/google` | the Gemini API's generateContent, the same way |
@@ -180,7 +194,7 @@ go test -tags contract ./...
 go test -tags contract -run 'TestContract$/no_network' ./host/backend/applecontainer
 ```
 
-`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`. `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `images/claude`. `TestAntigravity` does the same for agy with the image of `images/antigravity`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools` and `TestRepo` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
+`TestContract` checks the guarantees: `no_network`, `no_host_files`, `own_channel`, `init_privileges`, `copy_modes`, `gateway_vm`, `volume_trim` (a trimmed volume takes of the host's disk what its files take) and `volume_kept` (what one VM wrote in a volume, the next one given it reads). `TestContractCatches` breaks one guarantee at a time and expects exactly the matching tests to fail. `TestAgentVM` runs agent-init as PID 1 of a VM and checks, from inside the agent and from the host, what the agent can and cannot do; its `without` cases leave out one mechanism at a time and expect exactly the matching checks to fail. `TestGatewayVM` runs a whole sandbox, an agent VM and a gateway VM, and checks from inside the agent what reaches the internet; it needs example.com and is skipped without it. `TestTools` does the same with `curl`, `git` and Node as they are, which it fetches as Alpine packages (about 45 MB) on each run; it also needs github.com. `TestRepo` starts a sandbox with a clone of a public repository, and again on what it kept. `TestResume` checks that a sandbox's workspace and home are there when it starts again, and that 256 MB written and deleted take none of the host's disk. `TestTerminal` checks the terminal an agent can have: size, input, Ctrl-C and hanging up. `TestClaude` runs Claude Code with a made-up key as far as the Claude API's answer; it is skipped without the image of `images/claude`. `TestAntigravity` does the same for agy with the image of `images/antigravity`. `TestImageSettings` starts a VM from an image with an entrypoint and a user of its own. A new backend gets the same tests by calling `contract.Test`, `Test` from `guest/agent/vmtest`, and `Test`, `TestTools`, `TestRepo` and `TestResume` from `host/sandbox/vmtest` from its own test file. Apple Container needs the `alpine:3.22` image, or `CLAM_CONTRACT_IMAGE` (any image with `/bin/sh` and the system's CA certificates; `TestTools` and `TestRepo` want an Alpine).
 
 ## Limits of the contract tests
 

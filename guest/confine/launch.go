@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"syscall"
 )
@@ -191,9 +192,12 @@ func RunStageIfAsked() {
 }
 
 // reap runs st's command as PID 1 of its PID namespace, already confined as
-// the command will be, and collects orphans until the command ends. It
-// returns the command's exit code, 128 and the signal if one ended it.
+// the command will be, and collects orphans until the command ends. It passes
+// SIGTERM on to the command. It returns the command's exit code, 128 and the
+// signal if one ended it.
 func reap(st stage) (int, error) {
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
 	bin, err := exec.LookPath(st.Command[0])
 	if err != nil {
 		return 0, err
@@ -207,6 +211,11 @@ func reap(st stage) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	go func() {
+		for range terms {
+			syscall.Kill(child, syscall.SIGTERM)
+		}
+	}()
 	for {
 		var ws syscall.WaitStatus
 		pid, err := syscall.Wait4(-1, &ws, 0, nil)

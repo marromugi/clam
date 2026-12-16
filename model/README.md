@@ -1,6 +1,6 @@
 # Sandbox model
 
-A TLA+ model of the sandbox without the agent: agent VM, host manager, gateway VM, the copy into the VM, and the VM's terminal on the host. An agent VM holds the agent and may hold an MCP server, each a sender with its own socket and rules. The agent is the attacker; the MCP server does only what its tool does, with whatever data the agent hands it. Files never go back to a host folder: the workspace stays in a volume.
+A TLA+ model of the sandbox without the agent: agent VM, host manager, gateway VM, the copy into the VM, and the VM's terminal on the host. An agent VM holds the agent and may hold an MCP server, each a sender with its own socket and rules. The agent is the attacker; the MCP server does only what its tool does, with whatever data the agent hands it. Files never go back to a host folder: the workspace and the agent's home stay in volumes.
 
 ```bash
 tools/tlc-cases model/Sandbox.tla
@@ -53,7 +53,6 @@ Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-
 
 The model is the design decided; the code does not do all of it yet.
 
-- No copy back: the workspace is still copied out to `clam-out-*`; a volume replaces it in #5.
 - The MCP sender: nothing starts one yet; MCP servers run as the agent.
 - `RefuseActing` holds only under the provider rules (`messagesApi`, `geminiApi`), not for every rule host: #8.
 - `TerminalFiltered`: `host/terminal/filter.go` passes CSI sequences unless known not to draw: #9.

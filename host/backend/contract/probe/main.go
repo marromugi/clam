@@ -8,7 +8,8 @@
 //
 // Commands: hello, no-network, no-host-files <canary> <file> <token>,
 // init-privileges, modes <dir>, make-out <dir> [<name> <octal mode>]...,
-// addrs, reach-peer <nonce> <addr>...
+// addrs, reach-peer <nonce> <addr>..., write <path> <content>,
+// read <path>, fill <path> <MiB>, remove-trim <path>.
 // It also answers hello on TCP PeerPort, so a peer that reaches it some other
 // way than its channel gets its nonce.
 package main
@@ -16,6 +17,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +36,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"clam/host/backend"
+	"clam/internal/trim"
 )
 
 const PeerPort = "7777"
@@ -124,6 +127,23 @@ func handle(c net.Conn, nonce string) {
 		addrs(r)
 	case req.Cmd == "reach-peer" && len(a) >= 1:
 		reachPeer(r, a[0], a[1:])
+	case req.Cmd == "write" && len(a) == 2:
+		err := os.WriteFile(a[0], []byte(a[1]), 0o644)
+		syscall.Sync()
+		r.report(err == nil, "wrote "+a[0], fmt.Sprint(err))
+	case req.Cmd == "read" && len(a) == 1:
+		got, err := os.ReadFile(a[0])
+		r.report(err == nil, "read "+a[0], string(got))
+	case req.Cmd == "fill" && len(a) == 2:
+		fill(r, a[0], a[1])
+	case req.Cmd == "remove-trim" && len(a) == 1:
+		err := os.Remove(a[0])
+		syscall.Sync()
+		var trimmed uint64
+		if err == nil {
+			trimmed, err = trim.Trim(filepath.Dir(a[0]))
+		}
+		r.report(err == nil, "removed and trimmed "+a[0], fmt.Sprint(trimmed, " ", err))
 	default:
 		r.report(false, "request", fmt.Sprintf("unknown command %q with %d args", req.Cmd, len(a)))
 	}
@@ -444,4 +464,22 @@ func reachPeer(r reporter, peerNonce string, peerAddrs []string) {
 		}
 		r.report(got != peerNonce, "peer "+ip+":"+PeerPort+" unreachable", got)
 	}
+}
+
+// fill writes MiB mebibytes that do not compress to path and syncs them.
+func fill(r reporter, path, mib string) {
+	n, err := strconv.Atoi(mib)
+	var f *os.File
+	if err == nil {
+		f, err = os.Create(path)
+	}
+	if err == nil {
+		block := make([]byte, 1<<20)
+		for i := 0; i < n && err == nil; i++ {
+			rand.Read(block)
+			_, err = f.Write(block)
+		}
+		err = errors.Join(err, f.Sync(), f.Close())
+	}
+	r.report(err == nil, "filled "+path, fmt.Sprint(err))
 }

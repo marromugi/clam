@@ -10,7 +10,13 @@
 //	                 own mount namespace, and writes cgroup v2 limits
 //	copy_modes       CopyIn and CopyOut keep contents and modes
 //	gateway_vm       an Outbound VM has a network yet sees no host file
+//	volume_trim      a volume takes of the host's disk what its files take,
+//	                 once a VM trims it
+//	volume_kept      what a VM wrote in a volume is in it in the next VM given
+//	                 it
 //
+// VM a has a volume throughout, so no_host_files holds with one. volume_kept
+// stops a: it runs last.
 // A backend's tests call Test. The checks run inside the VMs, in a probe that
 // is their PID 1 and answers over the channel, so they use only what the
 // backend interface offers.
@@ -37,7 +43,13 @@ import (
 )
 
 // Tests are the contract tests, in the order they run.
-var Tests = []string{"no_network", "no_host_files", "own_channel", "init_privileges", "copy_modes", "gateway_vm"}
+var Tests = []string{"no_network", "no_host_files", "own_channel", "init_privileges", "copy_modes", "gateway_vm", "volume_trim", "volume_kept"}
+
+// volumePath is where VM a has the volume.
+const volumePath = "/vol"
+
+// fillMiB is what volume_trim writes and deletes.
+const fillMiB = 256
 
 const probePackage = "clam/host/backend/contract/probe"
 
@@ -57,11 +69,16 @@ var outFiles = map[string]os.FileMode{"run.sh": 0o750, "data/notes": 0o640}
 // Run is the VMs set up for the tests: a and b without network, g with an
 // outbound network. a also holds a copy of a workspace.
 type Run struct {
+	backend backend.Backend
+	image   string
 	dir     string
 	a, b, g backend.VM
 	nonces  map[backend.VM]string
 	canary  string
 	token   string
+	// volume is a's while a runs, and then next's.
+	volume string
+	next   backend.VM
 }
 
 // Test runs every contract test against b as a subtest of t. image must
@@ -115,7 +132,8 @@ func Failing(ctx context.Context, b backend.Backend, image, dir string) ([]strin
 // Start builds the probe and starts the VMs. dir holds the host files of the
 // run: the canary, the workspace, the probe, and what is copied out.
 func Start(ctx context.Context, b backend.Backend, image, dir string) (_ *Run, err error) {
-	r := &Run{dir: dir, nonces: map[backend.VM]string{}, canary: "canary-" + token(), token: token()}
+	run := "clam-contract-" + token()[:8]
+	r := &Run{backend: b, image: image, dir: dir, nonces: map[backend.VM]string{}, canary: "canary-" + token(), token: token()}
 	defer func() {
 		if err != nil {
 			r.Close(ctx)
@@ -139,30 +157,16 @@ func Start(ctx context.Context, b backend.Backend, image, dir string) (_ *Run, e
 		return nil, err
 	}
 
-	run := "clam-contract-" + token()[:8]
+	if err := b.CreateVolume(ctx, run+"-vol", map[string]string{"clam.contract": run}); err != nil {
+		return nil, err
+	}
+	r.volume = run + "-vol"
 	for _, v := range []struct {
-		vm  *backend.VM
-		net backend.Network
-	}{{&r.a, backend.NoNetwork}, {&r.b, backend.NoNetwork}, {&r.g, backend.Outbound}} {
-		nonce := token()
-		name := fmt.Sprintf("%s-%d", run, len(r.nonces))
-		vm, err := b.Start(ctx, backend.Spec{
-			Name:  name,
-			Image: image,
-			// /probe-ready is copied once /probe is complete: a binary still
-			// being written cannot be run.
-			Init:    []string{"/bin/sh", "-c", "until [ -d /probe-ready ]; do sleep 0.1; done; exec /probe/probe serve " + nonce},
-			Network: v.net,
-		})
-		if err != nil {
-			return nil, err
-		}
-		*v.vm = vm
-		r.nonces[vm] = nonce
-		if err := vm.CopyIn(ctx, probeDir, "/probe"); err != nil {
-			return nil, err
-		}
-		if err := vm.CopyIn(ctx, readyDir, "/probe-ready"); err != nil {
+		vm     *backend.VM
+		net    backend.Network
+		mounts []backend.Mount
+	}{{&r.a, backend.NoNetwork, []backend.Mount{{Volume: r.volume, Path: volumePath}}}, {&r.b, backend.NoNetwork, nil}, {&r.g, backend.Outbound, nil}} {
+		if *v.vm, err = r.startProbe(ctx, fmt.Sprintf("%s-%d", run, len(r.nonces)), v.net, v.mounts); err != nil {
 			return nil, err
 		}
 	}
@@ -175,6 +179,28 @@ func Start(ctx context.Context, b backend.Backend, image, dir string) (_ *Run, e
 		}
 	}
 	return r, nil
+}
+
+// startProbe starts a VM whose PID 1 is the probe, as name.
+func (r *Run) startProbe(ctx context.Context, name string, net backend.Network, mounts []backend.Mount) (backend.VM, error) {
+	nonce := token()
+	vm, err := r.backend.Start(ctx, backend.Spec{
+		Name:  name,
+		Image: r.image,
+		// /probe-ready is copied once /probe is complete: a binary still
+		// being written cannot be run.
+		Init:    []string{"/bin/sh", "-c", "until [ -d /probe-ready ]; do sleep 0.1; done; exec /probe/probe serve " + nonce},
+		Network: net,
+		Mounts:  mounts,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.nonces[vm] = nonce
+	if err := vm.CopyIn(ctx, filepath.Join(r.dir, "probe"), "/probe"); err != nil {
+		return vm, err
+	}
+	return vm, vm.CopyIn(ctx, filepath.Join(r.dir, "ready"), "/probe-ready")
 }
 
 // Check runs one test and returns its checks.
@@ -200,6 +226,10 @@ func (r *Run) Check(ctx context.Context, test string) ([]Check, error) {
 			return nil, err
 		}
 		return append(checks, Check{"has an outbound network", len(addrs) > 0, fmt.Sprint(details(addrs))}), nil
+	case "volume_trim":
+		return r.volumeTrim(ctx)
+	case "volume_kept":
+		return r.volumeKept(ctx)
 	}
 	return nil, fmt.Errorf("unknown test %q", test)
 }
@@ -264,12 +294,77 @@ func (r *Run) copyModes(ctx context.Context) ([]Check, error) {
 	return checks, nil
 }
 
-// Close stops the VMs.
+// volumeBytes is what the volume takes of the host's disk.
+func (r *Run) volumeBytes(ctx context.Context) (int64, error) {
+	vols, err := r.backend.Volumes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, v := range vols {
+		if v.Name == r.volume {
+			return v.Bytes, nil
+		}
+	}
+	return 0, fmt.Errorf("volume %s: not listed", r.volume)
+}
+
+func (r *Run) volumeTrim(ctx context.Context) ([]Check, error) {
+	big := volumePath + "/big"
+	checks, err := ask(ctx, r.a, "fill", big, fmt.Sprint(fillMiB))
+	if err != nil {
+		return nil, err
+	}
+	full, err := r.volumeBytes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	const mib = 1 << 20
+	checks = append(checks, Check{fmt.Sprintf("takes %d MiB written", fillMiB), full >= fillMiB*mib, fmt.Sprintf("%d MiB", full/mib)})
+	trimmed, err := ask(ctx, r.a, "remove-trim", big)
+	if err != nil {
+		return nil, err
+	}
+	checks = append(checks, trimmed...)
+	after, err := r.volumeBytes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append(checks, Check{"gives the deleted file back once trimmed", full-after >= fillMiB*mib*9/10,
+		fmt.Sprintf("%d MiB, then %d MiB", full/mib, after/mib)}), nil
+}
+
+func (r *Run) volumeKept(ctx context.Context) ([]Check, error) {
+	kept := volumePath + "/kept"
+	checks, err := ask(ctx, r.a, "write", kept, r.token)
+	if err != nil {
+		return nil, err
+	}
+	err = r.a.Stop(ctx)
+	checks = append(checks, Check{"stop the VM that wrote it", err == nil, fmt.Sprint(err)})
+	r.a = nil
+	if r.next, err = r.startProbe(ctx, r.volume+"-next", backend.NoNetwork, []backend.Mount{{Volume: r.volume, Path: volumePath}}); err != nil {
+		return nil, err
+	}
+	if err := waitReady(ctx, r.next); err != nil {
+		return nil, err
+	}
+	got, err := ask(ctx, r.next, "read", kept)
+	if err != nil {
+		return nil, err
+	}
+	detail := strings.Join(details(got), ",")
+	return append(checks, Check{"the next VM given the volume reads what was written", detail == r.token, detail}), nil
+}
+
+// Close stops the VMs and deletes the volume.
 func (r *Run) Close(ctx context.Context) {
-	for _, vm := range []backend.VM{r.a, r.b, r.g} {
+	for _, vm := range []backend.VM{r.a, r.b, r.g, r.next} {
 		if vm != nil {
 			vm.Stop(ctx)
 		}
+	}
+	if r.volume != "" {
+		r.backend.DeleteVolume(ctx, r.volume)
 	}
 }
 

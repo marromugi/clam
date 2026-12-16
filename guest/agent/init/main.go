@@ -15,8 +15,11 @@
 //
 // It writes the agent's output to LogDir/agent.log, or when the policy has a
 // terminal carries that to the host, and its own checks, as
-// JSON lines, to LogDir/init.log. LogDir/done appears once the agent exits,
-// holding its exit code, or nothing when it never started.
+// JSON lines, to LogDir/init.log. LogDir/done appears once the agent exits
+// and the shared folders are synced and trimmed, holding the agent's exit
+// code, or nothing when it never started.
+// SIGTERM ends the agent: it gets SIGTERM, and SIGKILL agentGrace later.
+// After done, SIGTERM ends agent-init and with it the VM.
 // It refuses to start the agent when the kernel lacks what the policy needs.
 package main
 
@@ -27,6 +30,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"syscall"
@@ -35,6 +39,7 @@ import (
 	"clam/guest/agent/egress"
 	"clam/guest/agent/relay"
 	"clam/guest/confine"
+	fitrim "clam/internal/trim"
 	"clam/policy"
 	"clam/protocol"
 )
@@ -44,6 +49,8 @@ const (
 	// relayArg runs agent-init as the relay, with the channel listener on fd 3,
 	// the agent's proxy listener on fd 4 and terminalPath's on fd 5.
 	relayArg = "--relay"
+	// agentGrace is how long the agent has to end after SIGTERM.
+	agentGrace = 10 * time.Second
 )
 
 // relayPid is reaped by finish, which notes when the relay is gone.
@@ -59,16 +66,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: agent-init <agent.json>")
 		os.Exit(2)
 	}
-	code, err := run(os.Args[1])
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
+	stopping := make(chan struct{})
+	go func() {
+		<-terms
+		close(stopping)
+	}()
+	code, err := run(os.Args[1], stopping)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "agent-init:", err)
 		note(false, "agent-init", err.Error())
 	}
-	finish(code)
+	finish(code, stopping)
 }
 
-// run returns the agent's exit code once it has exited.
-func run(policyPath string) (code string, err error) {
+// run returns the agent's exit code once it has exited, or once stopping
+// closes and it has been ended.
+func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 	if err := os.MkdirAll(LogDir, 0o755); err != nil {
 		return "", err
 	}
@@ -152,7 +167,7 @@ func run(policyPath string) (code string, err error) {
 		UID:     a.UID,
 		GID:     a.GID,
 		Network: netns,
-		Root:    &confine.Root{ReadOnly: []string{filepath.Dir(policyPath)}, Shared: []string{a.Workspace}},
+		Root:    &confine.Root{ReadOnly: []string{filepath.Dir(policyPath)}, Shared: a.Shared},
 		OwnPIDs: true,
 		Cgroup:  cg,
 		Stdout:  logf,
@@ -165,6 +180,12 @@ func run(policyPath string) (code string, err error) {
 		}
 		launch.Terminal = term.slave
 	}
+	for _, dir := range a.Shared {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	trim(a.Shared)
 	agent, err := launch.Start()
 	if err != nil {
 		if term != nil {
@@ -175,11 +196,27 @@ func run(policyPath string) (code string, err error) {
 	if term != nil {
 		term.serve()
 	}
+	exited := make(chan struct{})
+	go func() {
+		select {
+		case <-exited:
+			return
+		case <-stopping:
+		}
+		agent.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(agentGrace):
+			agent.Process.Kill()
+		}
+	}()
 	waitErr := agent.Wait()
+	close(exited)
 	if term != nil {
 		term.finish()
 	}
 	note(true, "agent exited", fmt.Sprint(waitErr))
+	trim(a.Shared)
 	code = strconv.Itoa(agent.ProcessState.ExitCode())
 	if killed := agent.ProcessState.Sys().(syscall.WaitStatus); killed.Signaled() {
 		code = strconv.Itoa(128 + int(killed.Signal()))
@@ -187,12 +224,28 @@ func run(policyPath string) (code string, err error) {
 	return code, nil
 }
 
-// finish marks the run done and stays PID 1, reaping orphans.
-func finish(code string) {
+// trim writes out what is cached and trims each of dirs, so the volumes
+// they are give the host back what deleted files took.
+func trim(dirs []string) {
+	syscall.Sync()
+	for _, dir := range dirs {
+		n, err := fitrim.Trim(dir)
+		note(err == nil, "trim "+dir, fmt.Sprint(n, " ", err))
+	}
+}
+
+// finish marks the run done and stays PID 1, reaping orphans, until stopping
+// closes.
+func finish(code string, stopping <-chan struct{}) {
 	// Renamed into place, so done is never seen without its code.
 	part := filepath.Join(LogDir, "done.part")
 	os.WriteFile(part, []byte(code), 0o644)
 	os.Rename(part, filepath.Join(LogDir, "done"))
+	syscall.Sync()
+	go func() {
+		<-stopping
+		os.Exit(0)
+	}()
 	for {
 		var ws syscall.WaitStatus
 		pid, err := syscall.Wait4(-1, &ws, 0, nil)

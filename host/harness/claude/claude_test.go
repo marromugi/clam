@@ -1,9 +1,13 @@
 package claude
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
@@ -28,5 +32,51 @@ func TestApply(t *testing.T) {
 	}
 	if (Claude{Print: true, Key: anthropic.Key{Value: "sk-a"}}).Apply(&sandbox.Spec{}) == nil {
 		t.Error("-p with no prompt accepted")
+	}
+}
+
+// The start script writes Claude Code's state only when there is none, and
+// resumes the latest conversation by its id when asked to and there is one.
+func TestStartScript(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	start := func(cont string) string {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-c", startScript, "claude", "STATE", cont, "--model", "m")
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := start("continue"); got != "--model m" {
+		t.Errorf("no conversation yet: claude %q", got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".claude.json")); string(b) != "STATE" {
+		t.Errorf(".claude.json %q, want STATE", b)
+	}
+	os.WriteFile(filepath.Join(home, ".claude.json"), []byte("CLAUDE'S OWN"), 0o644)
+	project := filepath.Join(home, ".claude", "projects", projectFolder)
+	os.MkdirAll(project, 0o755)
+	old, latest := filepath.Join(project, "old-id.jsonl"), filepath.Join(project, "latest-id.jsonl")
+	os.WriteFile(old, nil, 0o644)
+	os.WriteFile(latest, nil, 0o644)
+	os.Chtimes(old, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
+	if got := start("continue"); got != "--resume latest-id --model m" {
+		t.Errorf("resumed: claude %q", got)
+	}
+	if got := start(""); got != "--model m" {
+		t.Errorf("not resumed: claude %q", got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".claude.json")); string(b) != "CLAUDE'S OWN" {
+		t.Errorf(".claude.json written over: %q", b)
+	}
+	var spec sandbox.Spec
+	if err := (Claude{Continue: true, Key: anthropic.Key{Value: "sk-a"}}).Apply(&spec); err != nil || spec.Command[5] != "continue" {
+		t.Errorf("Continue: command %q, %v", spec.Command, err)
 	}
 }

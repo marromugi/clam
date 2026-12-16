@@ -131,7 +131,7 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 	if err := (github.Repo{Name: "octocat/Hello-World"}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
-	buildInits(t, ctx, dir, &spec)
+	prepare(t, ctx, b, dir, &spec)
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
@@ -149,14 +149,118 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 			t.Errorf("no %q in the output", want)
 		}
 	}
-	work := filepath.Join(dir, "out")
-	if err := s.CopyWorkspace(ctx, work); err != nil {
+	if err := s.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(work, "mine.txt")); string(got) != "mine\n" {
-		t.Errorf("mine.txt %q, %v", got, err)
+	// Resumed, the clone and what the command left are there.
+	again := spec
+	again.Command = []string{"/bin/sh", "-c", `cat mine.txt; git log --oneline | wc -l`}
+	if err := (github.Repo{Name: "octocat/Hello-World"}).Apply(&again); err != nil {
+		t.Fatal(err)
+	}
+	s, err = sandbox.Start(ctx, b, again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	var out2 bytes.Buffer
+	if code, err := s.Wait(ctx, &out2); code != 0 || err != nil {
+		t.Errorf("resumed: exit code %d, %v\n%s", code, err, out2.String())
+	}
+	if !strings.HasPrefix(out2.String(), "mine\n") {
+		t.Errorf("resumed: output %q, want mine.txt's", out2.String())
 	}
 	t.Logf("output:\n%s", out.String())
+}
+
+// TestResume checks that what the agent leaves in its workspace and home is
+// there when the kept sandbox starts again, and that a large file it wrote and
+// deleted takes none of the host's disk once it ends.
+func TestResume(t *testing.T, b backend.Backend, image string) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	spec := sandbox.Spec{
+		Image: image, Workspace: filepath.Join(dir, "workspace"),
+		Env:     []string{"PATH=/usr/bin:/bin", "HOME=" + sandbox.Home},
+		PidsMax: 64, MemoryMiB: 256,
+		Command: []string{"/bin/sh", "-c", `set -e
+			echo kept > kept.txt
+			mkdir -p "$HOME/.agent" && echo home > "$HOME/.agent/state"
+			dd if=/dev/urandom of=big bs=1048576 count=256 2>/dev/null
+			sync
+			rm big`},
+	}
+	if err := os.MkdirAll(filepath.Join(spec.Workspace, "from-host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prepare(t, ctx, b, dir, &spec)
+	wait := func(spec sandbox.Spec) string {
+		t.Helper()
+		s, err := sandbox.Start(ctx, b, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		code, err := s.Wait(ctx, &out)
+		if err := s.Stop(); err != nil {
+			t.Error(err)
+		}
+		if code != 0 || err != nil {
+			t.Fatalf("exit code %d, %v\n%s", code, err, out.String())
+		}
+		return out.String()
+	}
+	wait(spec)
+	kept, err := sandbox.Find(ctx, b, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mib = 1 << 20
+	if kept.Bytes > 100*mib {
+		t.Errorf("volumes take %d MiB after 256 MiB written and deleted, want under 100", kept.Bytes/mib)
+	}
+	t.Logf("volumes take %d MiB", kept.Bytes/mib)
+
+	again := spec
+	again.Workspace = ""
+	again.Command = []string{"/bin/sh", "-c", `cat kept.txt "$HOME/.agent/state" got-term; rm got-term started; echo $(ls -A /workspace) / $(ls -A /home)`}
+	// Stopped while it runs, the agent gets SIGTERM, and what it then writes
+	// is kept.
+	stopped := again
+	stopped.Command = []string{"/bin/sh", "-c", `trap 'echo term > got-term; exit 0' TERM; touch started; while :; do sleep 1; done`}
+	s, err := sandbox.Start(ctx, b, stopped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, cancel := context.WithTimeout(ctx, 20*time.Second)
+	s.Wait(running, io.Discard)
+	cancel()
+	if err := s.Stop(); err != nil {
+		t.Error(err)
+	}
+
+	// A clam killed while it ran leaves its agent VM, holding the volumes.
+	left, err := b.Start(ctx, backend.Spec{Name: spec.Name + "-agent", Image: image, Init: []string{"/bin/sleep", "600"},
+		Mounts: []backend.Mount{{Volume: spec.Name + "-workspace", Path: "/workspace"}, {Volume: spec.Name + "-home", Path: "/home"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer left.Stop(ctx)
+	out := wait(again)
+	if want := "kept\nhome\nterm\nfrom-host kept.txt / agent\n"; out != want {
+		t.Errorf("resumed: output %q, want %q", out, want)
+	}
+	// A setup that fails keeps the agent from starting.
+	failing := again
+	failing.Setup = "false"
+	s, err = sandbox.Start(ctx, b, failing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	if code, err := s.Wait(ctx, io.Discard); err == nil {
+		t.Errorf("setup failed, yet the agent ran: exit code %d", code)
+	}
 }
 
 // TestTerminal checks the terminal an agent gets: its size, what is typed, keys
@@ -176,7 +280,7 @@ func TestTerminal(t *testing.T, b backend.Backend, image string) {
 		if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		buildInits(t, ctx, dir, &spec)
+		prepare(t, ctx, b, dir, &spec)
 		s, err := sandbox.Start(ctx, b, spec)
 		if err != nil {
 			t.Fatal(err)
@@ -264,7 +368,7 @@ func TestClaude(t *testing.T, b backend.Backend, image string) {
 	spec.Command = append([]string{"/bin/sh", "-c", `env
 		curl -s https://api.anthropic.com/v1/messages -H 'Content-Type: application/json' -d '{"tools": [{"type": "web_fetch_20260318", "name": "web_fetch"}]}'
 		exec "$@"`, "sh"}, spec.Command...)
-	buildInits(t, ctx, dir, &spec)
+	prepare(t, ctx, b, dir, &spec)
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +418,7 @@ func TestAntigravity(t *testing.T, b backend.Backend, image string) {
 		"$@"; code=$?
 		cat "$HOME/.gemini/GEMINI.md"
 		exit $code`, "sh"}, spec.Command...)
-	buildInits(t, ctx, dir, &spec)
+	prepare(t, ctx, b, dir, &spec)
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +487,7 @@ func fetchPackages(t *testing.T, b backend.Backend, image, dir string, names ...
 func run(t *testing.T, b backend.Backend, dir string, spec sandbox.Spec, args ...string) (gw backend.VM, checked int) {
 	t.Helper()
 	ctx := context.Background()
-	buildInits(t, ctx, dir, &spec)
+	prepare(t, ctx, b, dir, &spec)
 	spec.Workspace = filepath.Join(dir, "workspace")
 	build(t, ctx, "clam/host/sandbox/vmtest/agentprobe", filepath.Join(spec.Workspace, "agentprobe"))
 	spec.Command = append([]string{"/workspace/agentprobe"}, args...)
@@ -460,8 +564,30 @@ func readChecks(b []byte) []check {
 	return checks
 }
 
-func buildInits(t *testing.T, ctx context.Context, dir string, spec *sandbox.Spec) {
+// prepare builds spec's inits and gives it a new kept sandbox, deleted once
+// the test ends.
+func prepare(t *testing.T, ctx context.Context, b backend.Backend, dir string, spec *sandbox.Spec) {
 	t.Helper()
+	name, err := sandbox.Create(ctx, b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if err := sandbox.Delete(ctx, b, name); err != nil {
+			t.Error(err)
+		}
+		vols, err := b.Volumes(ctx)
+		for _, v := range vols {
+			if strings.HasPrefix(v.Name, name) {
+				t.Errorf("volume %s left after Delete", v.Name)
+			}
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	spec.Name = name
 	bin := filepath.Join(dir, "bin")
 	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")
 	build(t, ctx, "clam/guest/agent/init", spec.AgentInit)
