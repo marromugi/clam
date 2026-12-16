@@ -5,6 +5,7 @@ package applecontainer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -24,9 +25,23 @@ type Backend struct {
 	networkFlags func(backend.Network) []string
 	initCaps     []string
 	extraFlags   []string
+	mountFlags   func([]backend.Mount) []string
+	volumeBytes  func(syscall.Stat_t) int64
 }
 
 func New() *Backend { return &Backend{} }
+
+func mountFlags(mounts []backend.Mount) []string {
+	var flags []string
+	for _, m := range mounts {
+		flags = append(flags, "--mount", "type=volume,source="+m.Volume+",target="+m.Path)
+	}
+	return flags
+}
+
+// volumeBytes is what a volume's image file takes: it is sparse, so its
+// blocks, not its length.
+func volumeBytes(st syscall.Stat_t) int64 { return st.Blocks * 512 }
 
 func networkFlags(n backend.Network) []string {
 	if n == backend.NoNetwork {
@@ -79,6 +94,11 @@ func (b *Backend) runArgs(spec backend.Spec, channel string) []string {
 	if spec.MemoryMiB > 0 {
 		args = append(args, "--memory", strconv.Itoa(spec.MemoryMiB)+"M")
 	}
+	mf := mountFlags
+	if b.mountFlags != nil {
+		mf = b.mountFlags
+	}
+	args = append(args, mf(spec.Mounts)...)
 	args = append(args, "--publish-socket", channel+":"+backend.ChannelPath)
 	// Init is PID 1 and root whatever entrypoint and user the image names.
 	args = append(args, "--user", "0:0", "--entrypoint", spec.Init[0], spec.Image)
@@ -108,8 +128,54 @@ func (v *vm) CopyOut(ctx context.Context, src, dst string) error {
 }
 
 func (v *vm) Stop(ctx context.Context) error {
-	_, err := run(ctx, "stop", v.name)
+	_, err := run(ctx, "stop", "--time", strconv.Itoa(int(backend.StopGrace.Seconds())), v.name)
 	os.RemoveAll(v.dir)
+	return err
+}
+
+func (b *Backend) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+	args := []string{"volume", "create"}
+	for k, v := range labels {
+		args = append(args, "--label", k+"="+v)
+	}
+	_, err := run(ctx, append(args, name)...)
+	return err
+}
+
+func (b *Backend) Volumes(ctx context.Context) ([]backend.Volume, error) {
+	out, err := run(ctx, "volume", "list", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var listed []struct {
+		Configuration struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+			// Source is the volume's image file on the host.
+			Source string `json:"source"`
+		} `json:"configuration"`
+	}
+	if err := json.Unmarshal(out, &listed); err != nil {
+		return nil, fmt.Errorf("container volume list: %w", err)
+	}
+	vols := make([]backend.Volume, len(listed))
+	for i, l := range listed {
+		c := l.Configuration
+		vols[i] = backend.Volume{Name: c.Name, Labels: c.Labels}
+		var st syscall.Stat_t
+		if err := syscall.Stat(c.Source, &st); err != nil {
+			return nil, fmt.Errorf("volume %s: %w", c.Name, err)
+		}
+		vols[i].Bytes = volumeBytes(st)
+		if b.volumeBytes != nil {
+			vols[i].Bytes = b.volumeBytes(st)
+		}
+	}
+	return vols, nil
+}
+
+func (b *Backend) DeleteVolume(ctx context.Context, name string) error {
+	_, err := run(ctx, "volume", "delete", name)
 	return err
 }
 
