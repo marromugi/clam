@@ -167,6 +167,8 @@ A request goes out when one of these allows it, for its sender alone:
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
 
+A model API's servers can fetch URLs, call MCP servers and run code for whoever asks, so the gateway knows the hosts of model APIs (`guest/gateway/acting.go`) and checks every request to one, whichever rule or grant lets it through: to `api.anthropic.com` only a POST to `/v1/messages` or `/v1/messages/count_tokens` that passes the `messagesApi` check, to `generativelanguage.googleapis.com` only one that passes the `geminiApi` check, and to any other model API it knows, such as `api.openai.com`, Bedrock or Vertex AI, nothing. A host not on that list is let through as its rule says, so a rule for a model API missing from it lets that API act for the sender.
+
 The first rule that matches a request decides how it is sent. A rule can name a credential, which the gateway adds and the sender never sees:
 
 - Each credential is for one host, over https. Requests under a grant carry none.
