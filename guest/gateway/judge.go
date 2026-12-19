@@ -38,14 +38,15 @@ type Judge struct {
 // and the rest.
 const maxRequestLine = MaxBody*4/3 + 1<<20
 
-// Serve answers each connection on l until l is closed.
-func (j *Judge) Serve(l net.Listener) error {
+// Serve answers each connection on l, which only sender's front can reach,
+// as sender's, until l is closed.
+func (j *Judge) Serve(sender string, l net.Listener) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
 			return err
 		}
-		go j.handle(conn)
+		go j.handle(sender, conn)
 	}
 }
 
@@ -70,7 +71,7 @@ func (j *Judge) newTransport() {
 	}
 }
 
-func (j *Judge) handle(conn net.Conn) {
+func (j *Judge) handle(sender string, conn net.Conn) {
 	defer conn.Close()
 	line, err := bufio.NewReaderSize(io.LimitReader(conn, maxRequestLine), 64<<10).ReadBytes('\n')
 	var req Request
@@ -84,6 +85,7 @@ func (j *Judge) handle(conn net.Conn) {
 		respond(conn, http.StatusBadRequest, fmt.Sprintf("clam: bad request from front: %v", err))
 		return
 	}
+	req.Sender = sender
 	resp := j.Decide(context.Background(), req)
 	defer resp.Body.Close()
 	resp.Write(conn)

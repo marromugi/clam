@@ -353,9 +353,9 @@ func FuzzFront(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	front, err := NewFront(certPEM, keyPEM, func(context.Context) (net.Conn, error) {
+	front, err := NewFront("agent", certPEM, keyPEM, func(context.Context) (net.Conn, error) {
 		near, far := socketpair()
-		go j.handle(far)
+		go j.handle("agent", far)
 		return near, nil
 	})
 	if err != nil {
@@ -380,7 +380,7 @@ func FuzzFront(f *testing.F) {
 			}
 		}
 		c := sentBy{r: bytes.NewReader(raw)}
-		front.serveHTTP(c, bufio.NewReader(c), "agent", connect)
+		front.serveHTTP(c, bufio.NewReader(c), connect)
 		arrivals := j.take()
 		check(t, sent, arrivals)
 		// Front refuses what it cannot carry whole: all it read arrives.
@@ -396,7 +396,8 @@ func FuzzFront(f *testing.F) {
 	})
 }
 
-// FuzzJudge sends Judge what a front taken over by a sender could.
+// FuzzJudge sends Judge what a front taken over by the agent could, naming
+// any sender.
 func FuzzJudge(f *testing.F) {
 	add := func(method, scheme, host string, port int, path, query, name, value, body string) {
 		f.Add("agent", method, scheme, host, port, path, query, name, value, []byte(body))
@@ -426,6 +427,7 @@ func FuzzJudge(f *testing.F) {
 		if err := json.Unmarshal(line, &req); err != nil {
 			t.Fatal(err)
 		}
+		req.Sender = "agent"
 		near, far := socketpair()
 		go func() {
 			near.Write(append(line, '\n'))
@@ -435,7 +437,7 @@ func FuzzJudge(f *testing.F) {
 			io.Copy(io.Discard, near)
 			close(answered)
 		}()
-		j.handle(far)
+		j.handle("agent", far)
 		<-answered
 		near.Close()
 		arrivals := j.take()

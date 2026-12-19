@@ -1,7 +1,7 @@
 // Package gateway is the four processes of a sandbox's gateway VM.
 //
-// Channel takes the host's streams and hands each to Front or, with what the
-// user allowed, to Judge.
+// Channel takes the host's streams and hands each to its sender's Front or,
+// with what the user allowed, to Judge.
 // Front reads what senders send, terminates their TLS, and turns each HTTP
 // request into a Request, refusing any it cannot read one way only. Judge
 // reads only Requests, decides each by the rules and grants, and sends the one it
@@ -31,7 +31,9 @@ var defaultPorts = map[string]int{"https": 443, "http": 80}
 // Request is a request as Front read it: the only thing Judge decides on, and
 // the only thing it sends.
 type Request struct {
-	Sender string `json:"sender"`
+	// Sender is whose front the Request came through, set by Judge: a front
+	// has no say in it.
+	Sender string `json:"-"`
 	Method string `json:"method"`
 	// Scheme is "https" or "http".
 	Scheme string `json:"scheme"`

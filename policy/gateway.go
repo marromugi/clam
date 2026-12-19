@@ -8,16 +8,20 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"clam/protocol"
 )
 
 // Gateway is what gateway-init sets up in a sandbox's gateway VM.
 type Gateway struct {
-	// Channel, Front, Judge and Connector are who the four gateway processes
-	// run as; all four differ.
+	// Channel, Judge and Connector, and each sender's front, are who the
+	// gateway's processes run as; no two share a uid.
 	Channel   Identity `json:"channel"`
-	Front     Identity `json:"front"`
 	Judge     Identity `json:"judge"`
 	Connector Identity `json:"connector"`
+	// Fronts has one front per sender, keyed by the sender's name: the judge
+	// knows a request's sender by the front it came through.
+	Fronts map[string]Identity `json:"fronts"`
 	// Rules are tried in order: the first that matches a request decides how
 	// it is sent.
 	Rules       []Rule       `json:"rules"`
@@ -107,7 +111,16 @@ type Rule struct {
 
 // Validate reports the first field that would leave the gateway unsafe.
 func (g Gateway) Validate() error {
-	ids := map[string]Identity{"channel": g.Channel, "front": g.Front, "judge": g.Judge, "connector": g.Connector}
+	if len(g.Fronts) == 0 {
+		return errors.New("no fronts")
+	}
+	ids := map[string]Identity{"channel": g.Channel, "judge": g.Judge, "connector": g.Connector}
+	for sender, id := range g.Fronts {
+		if err := protocol.CheckSender(sender); err != nil {
+			return fmt.Errorf("front: %w", err)
+		}
+		ids["front "+sender] = id
+	}
 	uids := map[int]string{}
 	for name, id := range ids {
 		if id.UID <= 0 || id.GID <= 0 {
@@ -132,6 +145,8 @@ func (g Gateway) Validate() error {
 		switch {
 		case r.Sender == "":
 			return fmt.Errorf("rule %d: no sender", i)
+		case g.Fronts[r.Sender] == Identity{}:
+			return fmt.Errorf("rule %d: sender %q has no front", i, r.Sender)
 		case r.Scheme != "https" && r.Scheme != "http":
 			return fmt.Errorf("rule %d: scheme %q", i, r.Scheme)
 		case r.Host == "" || r.Host != strings.ToLower(r.Host):

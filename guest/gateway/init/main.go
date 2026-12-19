@@ -1,17 +1,18 @@
 //go:build linux
 
 // Command gateway-init is PID 1 of a sandbox's gateway VM. It starts the
-// gateway's four processes, each through confine.Launch as its own uid with
-// no privileges:
+// gateway's processes, each through confine.Launch as its own uid with no
+// privileges:
 //
 //   - the connector, the only one that opens outward connections;
 //   - the judge, which holds the rules, grants and credentials, in a network namespace of
-//     its own with only lo, as are the two below. The front alone can send it
-//     requests, the channel alone grants and secrets;
-//   - the front, which reads the senders' streams and holds the CA key, which
-//     gateway-init removes from disk once open;
+//     its own with only lo, as are the ones below. Each sender's front alone
+//     can send it requests, on a socket of that sender's, the channel alone
+//     grants and secrets;
+//   - a front per sender, which reads that sender's streams and holds the CA
+//     key, which gateway-init removes from disk once open;
 //   - the channel, which takes the streams the host opens on
-//     protocol.ChannelPath and hands each to the front or the judge.
+//     protocol.ChannelPath and hands each to its sender's front or the judge.
 //
 // No process in the VM may make a user namespace.
 //
@@ -19,7 +20,7 @@
 //
 // ca.pem and ca-key.pem sit beside gateway.json. Its processes' output goes
 // to LogDir/gateway.log, its own notes to LogDir/init.log, and LogDir/ready
-// appears once all four run confined.
+// appears once all of them run confined.
 package main
 
 import (
@@ -29,9 +30,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -44,21 +47,28 @@ import (
 
 const (
 	LogDir        = "/var/log/clam"
-	judgeSocket   = "/run/clam/judge.sock"
 	connectSocket = "/run/clam/connector.sock"
-	frontSocket   = "/run/clam/front.sock"
 	controlSocket = "/run/clam/control.sock"
 )
+
+// judgeSocket is where sender's front sends the judge Requests, frontSocket
+// where the channel hands sender's streams.
+func judgeSocket(sender string) string { return "/run/clam/judge-" + sender + ".sock" }
+func frontSocket(sender string) string { return "/run/clam/front-" + sender + ".sock" }
+
+// senders are the senders g has fronts for, in the order the judge's
+// listeners are passed.
+func senders(g policy.Gateway) []string { return slices.Sorted(maps.Keys(g.Fronts)) }
 
 func main() {
 	confine.RunStageIfAsked()
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
 		case "--channel":
-			runChannel()
+			runChannel(os.Args[2:])
 			return
 		case "--front":
-			runFront()
+			runFront(os.Args[2])
 			return
 		case "--judge":
 			runJudge(os.Args[2])
@@ -119,34 +129,45 @@ func run(policyPath string) error {
 	if err != nil {
 		return fmt.Errorf("connector socket: %w", err)
 	}
-	judgeLn, err := confine.ListenUnix(judgeSocket, g.Front.UID, g.Front.GID)
-	if err != nil {
-		return fmt.Errorf("judge socket: %w", err)
-	}
 	controlLn, err := confine.ListenUnix(controlSocket, g.Channel.UID, g.Channel.GID)
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err)
 	}
-	frontLn, err := confine.ListenUnix(frontSocket, g.Channel.UID, g.Channel.GID)
-	if err != nil {
-		return fmt.Errorf("front socket: %w", err)
-	}
-	channel, err := confine.ListenUnix(protocol.ChannelPath, g.Channel.UID, g.Channel.GID)
-	if err != nil {
-		return fmt.Errorf("channel: %w", err)
-	}
-	for _, p := range []struct {
+	type process struct {
 		name    string
 		id      policy.Identity
 		args    []string
 		files   []*os.File
 		network bool
-	}{
+	}
+	judge := process{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{controlLn}, false}
+	var fronts []process
+	for _, sender := range senders(g) {
+		id := g.Fronts[sender]
+		// Only this sender's front can reach this socket: the judge takes
+		// every Request on it to be this sender's.
+		judgeLn, err := confine.ListenUnix(judgeSocket(sender), id.UID, id.GID)
+		if err != nil {
+			return fmt.Errorf("judge socket of %s: %w", sender, err)
+		}
+		judge.files = append(judge.files, judgeLn)
+		frontLn, err := confine.ListenUnix(frontSocket(sender), g.Channel.UID, g.Channel.GID)
+		if err != nil {
+			return fmt.Errorf("front socket of %s: %w", sender, err)
+		}
+		fronts = append(fronts, process{"front " + sender, id, []string{"--front", sender}, []*os.File{frontLn, cert, key}, false})
+	}
+	channel, err := confine.ListenUnix(protocol.ChannelPath, g.Channel.UID, g.Channel.GID)
+	if err != nil {
+		return fmt.Errorf("channel: %w", err)
+	}
+	processes := slices.Concat([]process{
 		{"connector", g.Connector, []string{"--connector"}, []*os.File{connectLn}, true},
-		{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{judgeLn, controlLn}, false},
-		{"front", g.Front, []string{"--front"}, []*os.File{frontLn, cert, key}, false},
-		{"channel", g.Channel, []string{"--channel"}, []*os.File{channel}, false},
-	} {
+		judge,
+	}, fronts, []process{
+		{"channel", g.Channel, append([]string{"--channel"}, senders(g)...), []*os.File{channel}, false},
+	})
+	for _, p := range processes {
 		var netns *os.File
 		if !p.network {
 			if netns, _, err = confine.NewNetwork(""); err != nil {
@@ -236,10 +257,12 @@ func listener(fd uintptr, name string) net.Listener {
 	return l
 }
 
+// readFD reads the file open on fd from its start: every front gets the same
+// open file, so reads must not move its offset.
 func readFD(fd uintptr, name string) []byte {
 	f := os.NewFile(fd, name)
 	defer f.Close()
-	b, err := io.ReadAll(f)
+	b, err := io.ReadAll(io.NewSectionReader(f, 0, 1<<20))
 	if err != nil {
 		log.Fatalf("%s: %v", name, err)
 	}
@@ -254,32 +277,39 @@ func dialer(path string) func(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-// runChannel serves the VM's channel on fd 3.
-func runChannel() {
-	c := &gateway.Channel{Front: dialer(frontSocket), Control: dialer(controlSocket)}
+// runChannel serves the VM's channel on fd 3, with a front for each of
+// senders.
+func runChannel(senders []string) {
+	c := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dialer(controlSocket)}
+	for _, sender := range senders {
+		c.Fronts[sender] = dialer(frontSocket(sender))
+	}
 	log.Fatalf("channel: %v", c.Serve(listener(3, "channel")))
 }
 
-// runFront serves the front socket on fd 3 with the CA in fds 4 and 5.
-func runFront() {
-	f, err := gateway.NewFront(readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), dialer(judgeSocket))
+// runFront serves sender's front socket on fd 3 with the CA in fds 4 and 5.
+func runFront(sender string) {
+	f, err := gateway.NewFront(sender, readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), dialer(judgeSocket(sender)))
 	if err != nil {
-		log.Fatalf("front: %v", err)
+		log.Fatalf("front %s: %v", sender, err)
 	}
-	log.Fatalf("front: %v", f.Serve(listener(3, "front")))
+	log.Fatalf("front %s: %v", sender, f.Serve(listener(3, "front")))
 }
 
-// runJudge serves the judge socket on fd 3 and the control socket on fd 4
-// with the rules in policyPath.
+// runJudge serves the control socket on fd 3 and, from fd 4 on, each
+// sender's judge socket, in the order senders gives, with the rules in
+// policyPath.
 func runJudge(policyPath string) {
 	g, err := policy.ReadGateway(policyPath)
 	if err != nil {
 		log.Fatalf("judge: %v", err)
 	}
 	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, Dial: gateway.DialVia(connectSocket)}
-	control := listener(4, "control")
-	go func() { log.Fatalf("judge: control: %v", j.ServeControl(control)) }()
-	log.Fatalf("judge: %v", j.Serve(listener(3, "judge")))
+	for i, sender := range senders(g) {
+		l := listener(uintptr(4+i), "judge "+sender)
+		go func() { log.Fatalf("judge: %s: %v", sender, j.Serve(sender, l)) }()
+	}
+	log.Fatalf("judge: control: %v", j.ServeControl(listener(3, "control")))
 }
 
 // runConnector serves the connector socket on fd 3.

@@ -40,8 +40,13 @@ func (h Header) validate() error {
 		}
 		return nil
 	}
-	if !senderName.MatchString(h.Sender) {
-		return fmt.Errorf("sender %q: want %s", h.Sender, senderName)
+	return CheckSender(h.Sender)
+}
+
+// CheckSender refuses a name no sender can have.
+func CheckSender(name string) error {
+	if !senderName.MatchString(name) {
+		return fmt.Errorf("sender %q: want %s", name, senderName)
 	}
 	return nil
 }

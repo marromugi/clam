@@ -134,7 +134,7 @@ func (s Spec) secretShown() error {
 func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 	gateway = policy.Gateway{
 		Channel:     policy.Identity{UID: 800, GID: 800},
-		Front:       policy.Identity{UID: 801, GID: 801},
+		Fronts:      map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
 		Judge:       policy.Identity{UID: 802, GID: 802},
 		Connector:   policy.Identity{UID: 803, GID: 803},
 		Rules:       s.Rules,
