@@ -13,6 +13,11 @@ func TestGatewayValidate(t *testing.T) {
 	if err := good().Validate(); err != nil {
 		t.Fatalf("design gateway refused: %v", err)
 	}
+	mcp := good()
+	mcp.Rules[0].MCP, mcp.Rules[0].Methods, mcp.Rules[0].Tools = true, []string{"POST", "GET", "DELETE"}, []string{"search"}
+	if err := mcp.Validate(); err != nil {
+		t.Errorf("MCP rule refused: %v", err)
+	}
 	for name, breakIt := range map[string]func(*Gateway){
 		"root front":                 func(g *Gateway) { g.Front.UID = 0 },
 		"shared uid":                 func(g *Gateway) { g.Judge.UID = g.Connector.UID },
@@ -50,6 +55,18 @@ func TestGatewayValidate(t *testing.T) {
 		"Gemini API with GET":   func(g *Gateway) { g.Rules[0].GeminiAPI = true },
 		"both APIs": func(g *Gateway) {
 			g.Rules[0].Methods, g.Rules[0].MessagesAPI, g.Rules[0].GeminiAPI = []string{"POST"}, true, true
+		},
+		"MCP with GET only": func(g *Gateway) { g.Rules[0].MCP = true },
+		"MCP with PUT":      func(g *Gateway) { g.Rules[0].MCP, g.Rules[0].Methods = true, []string{"POST", "PUT"} },
+		"MCP and messages API": func(g *Gateway) {
+			g.Rules[0].Methods, g.Rules[0].MCP, g.Rules[0].MessagesAPI = []string{"POST"}, true, true
+		},
+		"MCP with result links": func(g *Gateway) {
+			g.Rules[0].Methods, g.Rules[0].MCP, g.Rules[0].ResultLinks = []string{"POST"}, true, []string{"a"}
+		},
+		"tools without MCP": func(g *Gateway) { g.Rules[0].Tools = []string{"x"} },
+		"MCP with an empty tool": func(g *Gateway) {
+			g.Rules[0].Methods, g.Rules[0].MCP, g.Rules[0].Tools = []string{"POST"}, true, []string{""}
 		},
 		"bad result path": func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
 		"relative prefix": func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },

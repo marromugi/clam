@@ -3,10 +3,12 @@
 package claude
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 
+	"clam/host/mcp"
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
 )
@@ -32,6 +34,9 @@ type Claude struct {
 	// Continue has Claude Code go on with the latest conversation in the
 	// workspace, when a kept sandbox has one.
 	Continue bool
+	// MCP are remote MCP servers Claude Code is told of, as the spec's agent
+	// reaches them.
+	MCP []mcp.Remote
 }
 
 // commitPrompt tells Claude what it cannot see about a run whose work is pushed.
@@ -99,6 +104,13 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 		// The API's servers run the one and are asked about each host by the
 		// other; the gateway refuses both.
 		"--disallowedTools", "WebSearch,WebFetch"}
+	if len(c.MCP) > 0 {
+		config, err := mcpConfig(c.MCP)
+		if err != nil {
+			return err
+		}
+		spec.Command = append(spec.Command, "--mcp-config", config)
+	}
 	if c.Print {
 		spec.Command = append(spec.Command, "--print", "--output-format", "stream-json", "--verbose")
 	}
@@ -119,4 +131,19 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 		spec.Command = append(spec.Command, "--", c.Prompt)
 	}
 	return nil
+}
+
+// mcpConfig is what --mcp-config takes for rs: each server's URL, and no
+// auth, which the gateway adds.
+func mcpConfig(rs []mcp.Remote) (string, error) {
+	type server struct {
+		Type string `json:"type"`
+		URL  string `json:"url"`
+	}
+	servers := map[string]server{}
+	for _, r := range rs {
+		servers[r.Name] = server{Type: "http", URL: r.URL}
+	}
+	b, err := json.Marshal(map[string]any{"mcpServers": servers})
+	return string(b), err
 }

@@ -69,6 +69,9 @@ func (c Credential) validate() error {
 
 var headerName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
+// mcpMethods are the HTTP methods of MCP's Streamable HTTP transport.
+var mcpMethods = []string{"POST", "GET", "DELETE"}
+
 var resultPath = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[\])?(\.[A-Za-z0-9_-]+(\[\])?)*$`)
 
 // Rule lets one sender send one kind of request.
@@ -80,7 +83,8 @@ type Rule struct {
 	Host    string   `json:"host"`
 	Methods []string `json:"methods"`
 	// PathPrefix matches a path equal to it or below it: "/repos" matches
-	// "/repos" and "/repos/x", not "/reposx". "/" matches every path.
+	// "/repos" and "/repos/x", not "/reposx". "/" matches every path. Under
+	// MCP it matches only a path equal to it.
 	PathPrefix string `json:"pathPrefix"`
 	// ResultLinks says where a search API's JSON response holds the links of
 	// its results, such as "web.results[].url"; each becomes a URL the sender
@@ -103,6 +107,14 @@ type Rule struct {
 	// request that has the API's servers search, fetch or run something, or
 	// that names a key of its own, is refused. The rule's only method is POST.
 	GeminiAPI bool `json:"geminiApi,omitempty"`
+	// MCP makes the rule one for an MCP server's Streamable HTTP endpoint,
+	// its path only: a tools/call naming a tool not in Tools is refused, and
+	// so is a body the judge cannot read. The sender never gets the server's
+	// 401, which would start an MCP client's own sign-in. The rule's methods
+	// are POST, and GET and DELETE if wanted.
+	MCP bool `json:"mcp,omitempty"`
+	// Tools are the MCP server's tools the sender may call.
+	Tools []string `json:"tools,omitempty"`
 }
 
 // Validate reports the first field that would leave the gateway unsafe.
@@ -148,6 +160,11 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("rule %d: messagesApi: want POST only, and no gitPush", i)
 		case r.GeminiAPI && (r.GitPush || r.MessagesAPI || !slices.Equal(r.Methods, []string{"POST"})):
 			return fmt.Errorf("rule %d: geminiApi: want POST only, and no gitPush or messagesApi", i)
+		case r.MCP && (r.GitPush || r.MessagesAPI || r.GeminiAPI || len(r.ResultLinks) > 0 ||
+			!slices.Contains(r.Methods, "POST") || slices.ContainsFunc(r.Methods, func(m string) bool { return !slices.Contains(mcpMethods, m) })):
+			return fmt.Errorf("rule %d: mcp: want POST, and GET and DELETE only, and no other kind of rule", i)
+		case !r.MCP && len(r.Tools) > 0 || slices.Contains(r.Tools, ""):
+			return fmt.Errorf("rule %d: tools %q: want names, for mcp only", i, r.Tools)
 		case r.Credential != "" && (r.Scheme != "https" || credentialHost[r.Credential] != r.Host):
 			return fmt.Errorf("rule %d: credential %q is not for https on %s", i, r.Credential, r.Host)
 		}

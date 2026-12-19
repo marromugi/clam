@@ -1,14 +1,17 @@
 package claude
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"clam/host/mcp"
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
 )
@@ -78,5 +81,41 @@ func TestStartScript(t *testing.T) {
 	var spec sandbox.Spec
 	if err := (Claude{Continue: true, Key: anthropic.Key{Value: "sk-a"}}).Apply(&spec); err != nil || spec.Command[5] != "continue" {
 		t.Errorf("Continue: command %q, %v", spec.Command, err)
+	}
+}
+
+// Claude Code is told of a remote MCP server by its URL alone: the token is
+// the gateway's to add.
+func TestApplyMCP(t *testing.T) {
+	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1}
+	docs := mcp.Remote{Name: "docs", URL: "https://mcp.docs.test/mcp", Tools: []string{"search"}, Token: "s3cret"}
+	if err := docs.Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	c := Claude{Prompt: "p", Print: true, Key: anthropic.Key{Value: "sk-a"}, MCP: []mcp.Remote{docs}}
+	if err := c.Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Validate(); err != nil {
+		t.Error(err)
+	}
+	i := slices.Index(spec.Command, "--mcp-config")
+	if i < 0 {
+		t.Fatalf("no --mcp-config: %q", spec.Command)
+	}
+	var config map[string]map[string]map[string]any
+	if err := json.Unmarshal([]byte(spec.Command[i+1]), &config); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]map[string]any{"mcpServers": {"docs": {"type": "http", "url": "https://mcp.docs.test/mcp"}}}
+	if !reflect.DeepEqual(config, want) {
+		t.Errorf("--mcp-config %s", spec.Command[i+1])
+	}
+	if next := spec.Command[i+2]; !strings.HasPrefix(next, "-") {
+		t.Errorf("%q after --mcp-config would be read as another config", next)
+	}
+	var none sandbox.Spec
+	if err := (Claude{Key: anthropic.Key{Value: "sk-a"}}).Apply(&none); err != nil || slices.Contains(none.Command, "--mcp-config") {
+		t.Errorf("no servers: %q, %v", none.Command, err)
 	}
 }

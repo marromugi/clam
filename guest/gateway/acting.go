@@ -52,6 +52,8 @@ func actingCheck(rule policy.Rule, host string) func(Request) error {
 		return checkMessages
 	case rule.GeminiAPI:
 		return checkGemini
+	case rule.MCP:
+		return func(req Request) error { return checkMCP(req, rule.Tools) }
 	}
 	return nil
 }

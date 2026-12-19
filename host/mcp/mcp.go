@@ -1,0 +1,94 @@
+// Package mcp lets a sandbox's agent reach MCP servers.
+package mcp
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"clam/host/credential"
+	"clam/host/sandbox"
+	"clam/policy"
+)
+
+// Remote is an MCP server the agent's harness reaches over Streamable HTTP.
+// Its token stays in the gateway VM.
+type Remote struct {
+	// Name is what the harness calls it.
+	Name string
+	// URL is its endpoint: https, with no port, query or fragment.
+	URL string
+	// Tools are the tools the agent may call.
+	Tools []string
+	// Header, when set, is the header that holds Token; else it goes as
+	// Authorization: Bearer.
+	Header string
+	// Token is what the gateway adds; empty for a server that takes none.
+	Token string
+}
+
+var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// Key is where the token of the server called name is looked for: in env,
+// else kept in the keychain.
+func Key(server, env string) credential.Key {
+	return credential.Key{Env: env, What: "the token of the MCP server " + server, Name: "mcp-" + server}
+}
+
+// ValidName reports a name a harness could not tell apart, or would read as
+// something else.
+func ValidName(s string) error {
+	if !name.MatchString(s) {
+		return fmt.Errorf("MCP server name %q: want letters, digits, _ and -, and no - or _ first", s)
+	}
+	return nil
+}
+
+// endpoint is r's URL taken apart.
+func (r Remote) endpoint() (*url.URL, error) {
+	u, err := url.Parse(r.URL)
+	switch {
+	case err != nil:
+		return nil, err
+	case u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Opaque != "":
+		return nil, fmt.Errorf("url %q: want https://host/path, with no port, user, query, fragment or escapes", r.URL)
+	case u.Hostname() != strings.ToLower(u.Hostname()):
+		return nil, fmt.Errorf("url %q: want the host in lower case", r.URL)
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return u, nil
+}
+
+// Apply lets spec's agent reach r's endpoint, and only that path on its host,
+// with r's token added. A tools/call of a tool not in r.Tools is refused.
+func (r Remote) Apply(spec *sandbox.Spec) error {
+	if err := ValidName(r.Name); err != nil {
+		return err
+	}
+	u, err := r.endpoint()
+	if err != nil {
+		return fmt.Errorf("MCP server %s: %w", r.Name, err)
+	}
+	rule := policy.Rule{
+		Host: u.Hostname(), Methods: []string{"POST", "GET", "DELETE"}, PathPrefix: u.Path,
+		MCP: true, Tools: r.Tools,
+	}
+	if r.Token != "" {
+		c := policy.Credential{Name: "mcp-" + r.Name, Host: rule.Host, Kind: policy.Bearer}
+		if r.Header != "" {
+			c.Kind, c.Header = policy.Header, r.Header
+		}
+		if err := spec.AddCredential(c, r.Token); err != nil {
+			return fmt.Errorf("MCP server %s: %w", r.Name, err)
+		}
+		rule.Credential = c.Name
+	} else if r.Header != "" {
+		return fmt.Errorf("MCP server %s: a header and no token", r.Name)
+	}
+	spec.Allow(rule)
+	return nil
+}

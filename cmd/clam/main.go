@@ -15,6 +15,7 @@
 //	clam key set|delete anthropic
 //	clam key set|delete gemini
 //	clam key set|delete github owner/name
+//	clam key set|delete mcp server
 //
 // clam <command> -h prints how to use one command.
 //
@@ -97,7 +98,8 @@ var commands = []command{
 	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete gemini
-  clam key set|delete github owner/name`},
+  clam key set|delete github owner/name
+  clam key set|delete mcp server`},
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -327,7 +329,7 @@ func start(o options) (code int, err error) {
 		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
 	} else {
-		spec, err = openConfig(o.config, "", o.repo, os.Getenv)
+		spec, _, err = configSpec(o.config, "", o.repo, userKeys())
 		spec.Command = o.command
 		stdout = &plain{w: os.Stdout}
 	}
