@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -129,8 +130,50 @@ func control(b []byte) (n int, keep bool) {
 	if b[i] < '@' || b[i] > '~' {
 		return i, false // broken off: what broke it counts on its own
 	}
-	// t moves and reports on the window, i prints.
-	return i + 1, b[i] != 't' && b[i] != 'i'
+	return i + 1, drawingCSI(string(b[2:i]), b[i])
+}
+
+// drawingCSI reports whether ESC [ params final is one to keep: moving the
+// cursor, erasing, editing, scrolling, colour, the modes in privateModes, the
+// keyboard's modes, and questions whose answers go back to the VM.
+func drawingCSI(params string, final byte) bool {
+	lead := ""
+	if params != "" && strings.IndexByte("<=>?", params[0]) >= 0 {
+		lead, params = params[:1], params[1:]
+	}
+	switch lead {
+	case "":
+		switch final {
+		case 'h', 'l':
+			return params == "4" // insert mode
+		case 'q':
+			return strings.HasSuffix(params, " ") && digits(params[:len(params)-1]) // cursor shape
+		}
+		return digits(params) && strings.IndexByte("@ABCDEFGHIJKLMPSTXZ`abcdefgmnrsu", final) >= 0
+	case "?":
+		switch final {
+		case 'h', 'l':
+			modes := strings.Split(params, ";")
+			return !slices.ContainsFunc(modes, func(m string) bool { return !slices.Contains(privateModes, m) })
+		case 'p':
+			n, ok := strings.CutSuffix(params, "$")
+			return ok && digits(n) // which modes are set
+		}
+		return digits(params) && strings.IndexByte("Wnu", final) >= 0
+	case ">":
+		return digits(params) && strings.IndexByte("cmqu", final) >= 0
+	}
+	return digits(params) && final == 'u' // the keyboard's modes: < pops, = sets
+}
+
+// privateModes are those ESC [ ? n h and l may set: the cursor keys, wrapping
+// at the edge, the cursor's blink and showing, the mouse, focus, the other
+// screen, pasting, drawing in one go, wide characters, the colour scheme and
+// size being reported.
+var privateModes = []string{"1", "7", "12", "25", "1000", "1002", "1003", "1004", "1006", "1007", "1016", "1049", "2004", "2026", "2027", "2031", "2048"}
+
+func digits(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return (r < '0' || r > '9') && r != ';' && r != ':' })
 }
 
 // isStringStart reports whether ESC c begins a sequence with text up to an
