@@ -532,6 +532,55 @@ func TestNoGitFolder(t *testing.T) {
 	}
 }
 
+// A -dir that is a linked worktree or a submodule's folder, whose .git is a
+// file naming a git folder on the host, gives a copy with no .git and no
+// host path (#12).
+func TestWorktreeAndSubmoduleSrc(t *testing.T) {
+	isolate(t)
+	base := t.TempDir()
+	real, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(base, "repo")
+	git(t, base, "init", "-q", "repo")
+	write(t, filepath.Join(repo, "a.go"), "")
+	git(t, repo, "add", ".")
+	commit(t, repo)
+	git(t, repo, "worktree", "add", "-q", filepath.Join(base, "wt"))
+	sup := filepath.Join(base, "sup")
+	git(t, base, "init", "-q", "sup")
+	git(t, sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", repo, "m")
+	for name, src := range map[string]string{
+		"worktree":  filepath.Join(base, "wt"),
+		"submodule": filepath.Join(sup, "m"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := os.Stat(filepath.Join(src, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			dst := copyOf(t, src)
+			var got []string
+			filepath.WalkDir(dst, func(p string, e os.DirEntry, err error) error {
+				if err != nil {
+					t.Fatal(err)
+				}
+				rel, _ := filepath.Rel(dst, p)
+				got = append(got, filepath.ToSlash(rel))
+				return nil
+			})
+			if want := []string{".", "a.go"}; !slices.Equal(got, want) {
+				t.Errorf("copied %q, want %q", got, want)
+			}
+			for _, path := range []string{base, real} {
+				if hits := tokenIn(t, dst, path); len(hits) > 0 {
+					t.Errorf("host path %s in %q", path, hits)
+				}
+			}
+		})
+	}
+}
+
 // A .git git would not use, below the repository's root, does not hide the
 // repository's own patterns.
 func TestEmptyDotGitAbove(t *testing.T) {

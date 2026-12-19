@@ -55,7 +55,6 @@ The model is the design decided; the code does not do all of it yet.
 
 - The MCP sender: nothing starts one yet; MCP servers run as the agent.
 - `RefuseActing` holds for the model APIs `guest/gateway/acting.go` lists; a host missing from it that acts for its sender is let through under a rule.
-- `TerminalFiltered`: `host/terminal/filter.go` passes CSI sequences unless known not to draw: #9.
 
 ## Backend contract
 

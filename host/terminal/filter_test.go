@@ -26,6 +26,24 @@ func TestFilter(t *testing.T) {
 		{"title", "\x1b]0;clam ✳\a\x1b]2;x\x1b\\", same},
 		{"link", "\x1b]8;id=1;https://example.com/a;b\x1b\\link\x1b]8;;\x1b\\", same},
 		{"colour question", "\x1b]11;?\x1b\\", same},
+		// Each one Claude Code 2.1.352 and agy 1.5.31 drew, recorded.
+		{"drawn by the agents", "\x1b[0m\x1b[101m\x1b[104m\x1b[1;1H\x1b[1A\x1b[1B\x1b[1C\x1b[1D\x1b[1G" +
+			"\x1b[1m\x1b[22m\x1b[2J\x1b[2K\x1b[2m\x1b[31;44m\x1b[32;102m\x1b[32m" +
+			"\x1b[33;42m\x1b[33m\x1b[34;1;4m\x1b[34;49m\x1b[34;4m\x1b[34m\x1b[35m" +
+			"\x1b[36m\x1b[38;2;104;66;53m\x1b[38;2;110;110;110m" +
+			"\x1b[38;2;136;136;136m\x1b[38;2;168;168;168m\x1b[38;2;177;185;249m" +
+			"\x1b[38;2;215;119;87m\x1b[38;2;255;193;7m\x1b[38;2;255;255;255m" +
+			"\x1b[38;2;78;186;101m\x1b[38;2;85;85;85m\x1b[38;2;89;92;118m\x1b[39m" +
+			"\x1b[42m\x1b[48;2;0;0;0m\x1b[48;2;18;18;18m\x1b[48;2;50;50;50m\x1b[49m" +
+			"\x1b[6n\x1b[7m\x1b[90;22m\x1b[90;27m\x1b[90m\x1b[91;101m\x1b[91m" +
+			"\x1b[92;102m\x1b[92;104m\x1b[92m\x1b[94;104m\x1b[94;1m\x1b[94;49m" +
+			"\x1b[94m\x1b[<1u\x1b[>0q\x1b[>4;2m\x1b[>4m\x1b[>5u\x1b[?1000h" +
+			"\x1b[?1000l\x1b[?1002h\x1b[?1002l\x1b[?1003h\x1b[?1003l\x1b[?1004h" +
+			"\x1b[?1004l\x1b[?1006h\x1b[?1006l\x1b[?1016l\x1b[?1049h\x1b[?1049l" +
+			"\x1b[?2004h\x1b[?2004l\x1b[?2026$p\x1b[?2027$p\x1b[?2031h\x1b[?2031l" +
+			"\x1b[?25h\x1b[?25l\x1b[?5W\x1b[?7h\x1b[?u\x1b[G\x1b[H\x1b[J\x1b[K" +
+			"\x1b[c\x1b[m\x1b[r", same},
+		{"drawing, not yet seen", "\x1b[?2026h\x1b[?2026l\x1b[?1007h\x1b[?2048h\x1b[>1u\x1b[=1;1u\x1b[2 q\x1b[4h\x1b[4l\x1b[2S\x1b[2T\x1b[3L\x1b[3M\x1b[2@\x1b[2P\x1b[2X\x1b[3b\x1b[5d\x1b[?1;25h\x1b[38:2::1:2:3m", same},
 
 		{"clipboard", "a\x1b]52;c;ZXZpbA==\ab", "ab"},
 		{"clipboard, other end", "a\x1b]52;c;ZXZpbA==\x1b\\b", "ab"},
@@ -40,6 +58,14 @@ func TestFilter(t *testing.T) {
 		{"application string", "a\x1b_Gf=100;eA==\x1b\\b", "ab"},
 		{"window", "a\x1b[8;10;10t\x1b[21tb", "ab"},
 		{"print", "a\x1b[5ib", "ab"},
+		{"print, private", "a\x1b[?5ib", "ab"},
+		{"columns", "a\x1b[?3hb\x1b[?3l", "ab"},
+		{"columns among drawing modes", "a\x1b[?25;3hb", "ab"},
+		{"screen reversed", "a\x1b[?5hb", "ab"},
+		{"mode not known", "a\x1b[?9999hb\x1b[20h", "ab"},
+		{"final not known", "a\x1b[1xb\x1b[!p\x1b[?1s\x1b[?1r", "ab"},
+		{"intermediate not known", "a\x1b[1\"qb\x1b[2*x", "ab"},
+		{"private with other finals", "a\x1b[?2Jb\x1b[>1t", "ab"},
 		{"reset of all", "a\x1bcb", "ab"},
 		{"one-character form", "a\u009d52;c;eA==\ab", "a52;c;eA==\ab"},
 		{"character cut by one left out", "a\xc2\x16\x9d52;c;eA==\a", "a52;c;eA==\a"},
@@ -56,7 +82,7 @@ func TestFilter(t *testing.T) {
 	}
 }
 
-var reaches = regexp.MustCompile(`\x1b(\](5|9|1337|7|4;|104)|[PX^_c]|\[[ -?]*[ti])|\x{9d}|\x{90}|\x{9b}`)
+var reaches = regexp.MustCompile(`\x1b(\](5|9|1337|7|4;|104)|[PX^_c]|\[[ -?]*[ti]|\[\?([0-9;]*;)?[35](;[0-9;]*)?[hl])|\x{9d}|\x{90}|\x{9b}`)
 
 func FuzzFilter(f *testing.F) {
 	f.Add("a\x1b]52;c;eA==\ab", 1)
