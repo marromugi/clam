@@ -125,7 +125,12 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
   "mcpServers": {
-    "docs": {"type": "http", "url": "https://mcp.docs.example.com/mcp", "tools": ["search_docs"], "token": {"fromEnv": "DOCS_MCP_TOKEN"}}
+    "docs": {"type": "http", "url": "https://mcp.docs.example.com/mcp", "tools": ["search_docs"], "token": {"fromEnv": "DOCS_MCP_TOKEN"}},
+    "tracker": {
+      "type": "stdio", "command": "tracker-mcp", "args": ["--stdio"], "env": {"TRACKER_URL": "https://tracker.example.com"},
+      "rules": [{"host": "tracker.example.com", "methods": ["GET", "POST"], "pathPrefix": "/api"}],
+      "credentials": [{"name": "tracker", "host": "tracker.example.com", "kind": "bearer", "fromEnv": "TRACKER_TOKEN"}]
+    }
   }
 }
 ```
@@ -133,6 +138,8 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 `repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
 
 `mcpServers` are remote MCP servers, reached over Streamable HTTP (`"type": "http"`), named as the agent sees them. Each gets a rule for its URL's path alone, not the rest of its host, which lets the agent call the `tools` listed and no other. `clam claude` and `clam antigravity` tell the agent's harness of each server's URL, and nothing of its token: that stays in the gateway VM, which adds it as `Authorization: Bearer`, or in the header `token.header` names. The token comes from the variable `token.fromEnv` names, else from the macOS keychain (`clam key set mcp docs`), else it is asked for. A server that takes no token has no `token`. The URL is https, with no port, query or fragment.
+
+An MCP server of `"type": "stdio"` runs in the agent VM, as a sender of its own: `command`, a program in the image, with `args` and `env`, and `rules` and `credentials` of its own, as the agent has. Its rules are not the agent's, and its credentials go only with its own requests. It runs as its own user, in its own cgroup (`pidsMax` and `memoryMiB`, 256 and 1024 unless set), PID and network namespace, with a root of its own that shows none of the agent's workspace or home: it sees what the agent hands it in tool calls, and its `HOME` is `/tmp` unless `env` sets one. The agent's harness is told of it as a stdio server whose command, `/clam/agent-init --mcp <name>`, reaches it through a socket only the agent may open; a new server process starts for each connection. Its name is lower case letters, digits and `-`. MCP servers in the repository's own `.mcp.json` still run as the agent.
 
 ## Layout
 
@@ -145,9 +152,9 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `policy` | what the host has each VM enforce: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials |
 | `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; and from the host to a running gateway, the grants and secrets it sends |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, a root of their own, PID and network namespaces, dropping privileges, a syscall filter, a socket only one uid may open |
-| `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace and `/home`. Trims both, kept volumes, before the agent starts and after it ends; on SIGTERM ends the agent first |
+| `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace and `/home`. Trims both, kept volumes, before the agent starts and after it ends; on SIGTERM ends the agent first. Starts each stdio MCP server, confined the same way as a uid of its own, for each connection the agent opens to its socket |
 | `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, leaving any the host set |
-| `guest/agent/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent reaches it at `127.0.0.1:3128` in its own network namespace |
+| `guest/agent/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent, and each stdio MCP server, reaches it at `127.0.0.1:3128` in its own network namespace |
 | `guest/gateway` | the gateway's processes. The channel hands each stream from the host to its sender's front, or, with a grant or a secret, to the judge; a front, one per sender, terminates its sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge takes the sender from which front's socket a request came on, never from what the front says, decides it by that sender's rules and grants, and sends a request rebuilt from what the front read, with the rule's credential; the connector opens TCP to public addresses only |
 | `guest/gateway/init` | PID 1 of the gateway VM: starts the channel, a front per sender, the judge and the connector, each as its own uid with no privileges; only the connector has a network |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, volumes kept apart from VMs, stop |

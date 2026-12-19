@@ -46,7 +46,8 @@ type config struct {
 }
 
 // mcpServer is an MCP server of clam.json. Its Type says which kind:
-// "http" is a remote server, reached over Streamable HTTP.
+// "http" is a remote server, reached over Streamable HTTP; "stdio" runs in
+// the agent VM as a sender of its own, as stdioServer says.
 type mcpServer struct {
 	Type  string   `json:"type"`
 	URL   string   `json:"url"`
@@ -59,6 +60,7 @@ type mcpServer struct {
 		// Header holds it, when set; else Authorization: Bearer does.
 		Header string `json:"header"`
 	} `json:"token"`
+	stdioServer
 }
 
 // remote is an MCP server of clam.json that is reached over the network, its
@@ -75,8 +77,13 @@ func (c config) remotes() ([]remote, error) {
 		if err := mcp.ValidName(name); err != nil {
 			return nil, err
 		}
-		if s.Type != "http" {
-			return nil, fmt.Errorf("MCP server %s: type %q: want \"http\"", name, s.Type)
+		switch {
+		case s.Type == "stdio":
+			continue
+		case s.Type != "http":
+			return nil, fmt.Errorf("MCP server %s: type %q: want \"http\" or \"stdio\"", name, s.Type)
+		case s.stdioServer.set():
+			return nil, fmt.Errorf("MCP server %s: command, args, env, rules, credentials and limits are a stdio server's", name)
 		}
 		r := remote{Remote: mcp.Remote{Name: name, URL: s.URL, Tools: s.Tools}}
 		if s.Token != nil {
@@ -155,28 +162,49 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 		}
 	}
 	spec.Allow(c.Rules...)
-	for _, cr := range c.Credentials {
-		value := getenv(cr.FromEnv)
-		if cr.FromEnv == "" || value == "" {
-			return sandbox.Spec{}, nil, fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
-		}
-		if err := spec.AddCredential(cr.Credential, value); err != nil {
-			return sandbox.Spec{}, nil, fmt.Errorf("credential %q: $%s: %w", cr.Name, cr.FromEnv, err)
-		}
+	if err := addCredentials(&spec, c.Credentials, getenv); err != nil {
+		return sandbox.Spec{}, nil, err
 	}
-	if _, ok := c.Env["PATH"]; !ok {
-		spec.Env = append(spec.Env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	if spec.Env, err = envOf(c.Env, sandbox.Home); err != nil {
+		return sandbox.Spec{}, nil, err
 	}
-	if _, ok := c.Env["HOME"]; !ok {
-		spec.Env = append(spec.Env, "HOME="+sandbox.Home)
-	}
-	for name, value := range c.Env {
-		if name == "" || strings.ContainsAny(name, "=\x00") || strings.Contains(value, "\x00") {
-			return sandbox.Spec{}, nil, fmt.Errorf("env %q: not a variable", name)
-		}
-		spec.Env = append(spec.Env, name+"="+value)
+	if err := c.addStdio(&spec, getenv); err != nil {
+		return sandbox.Spec{}, nil, err
 	}
 	return spec, remotes, nil
+}
+
+// addCredentials adds crs to spec, each value from getenv.
+func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string) string) error {
+	for _, cr := range crs {
+		value := getenv(cr.FromEnv)
+		if cr.FromEnv == "" || value == "" {
+			return fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
+		}
+		if err := spec.AddCredential(cr.Credential, value); err != nil {
+			return fmt.Errorf("credential %q: $%s: %w", cr.Name, cr.FromEnv, err)
+		}
+	}
+	return nil
+}
+
+// envOf is env as a process's environment, with a PATH, and home as HOME,
+// where env sets neither.
+func envOf(env map[string]string, home string) ([]string, error) {
+	var out []string
+	if _, ok := env["PATH"]; !ok {
+		out = append(out, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	if _, ok := env["HOME"]; !ok {
+		out = append(out, "HOME="+home)
+	}
+	for name, value := range env {
+		if name == "" || strings.ContainsAny(name, "=\x00") || strings.Contains(value, "\x00") {
+			return nil, fmt.Errorf("env %q: not a variable", name)
+		}
+		out = append(out, name+"="+value)
+	}
+	return out, nil
 }
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be

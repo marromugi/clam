@@ -53,10 +53,11 @@ func TestStartScript(t *testing.T) {
 		{Name: "docs", URL: "https://mcp.docs.test/mcp", Token: "s3cret"},
 		{Name: "open", URL: "https://open.test/"},
 	}}
+	var servers []sandbox.Server
 	run := func(a Agy) (string, error) {
 		t.Helper()
 		os.Remove(calls)
-		var spec sandbox.Spec
+		spec := sandbox.Spec{Servers: servers}
 		if err := a.Apply(&spec); err != nil {
 			t.Fatal(err)
 		}
@@ -78,6 +79,18 @@ func TestStartScript(t *testing.T) {
 	if got, err := run(Agy{Key: google.Key{Value: "k"}}); err != nil || strings.Contains(got, "mcp add") {
 		t.Errorf("no servers: %v: %s", err, got)
 	}
+	servers = []sandbox.Server{{Name: "db"}, {Name: "files"}}
+	got, err = run(Agy{Prompt: "p", Print: true, Key: google.Key{Value: "k"}})
+	want = "mcp add --type stdio db -- /clam/agent-init --mcp db\nmcp add --type stdio files -- /clam/agent-init --mcp files\n" +
+		"--settings " + settings + " --dangerously-skip-permissions --print p\n"
+	if err != nil || got != want {
+		t.Errorf("servers in the VM: %v: agy ran\n%s\nwant\n%s", err, got, want)
+	}
+	servers = []sandbox.Server{{Name: "bad"}}
+	if got, err := run(Agy{Prompt: "p", Print: true, Key: google.Key{Value: "k"}}); err == nil || strings.Contains(got, "--print") {
+		t.Errorf("agy started after a server in the VM it could not add: %s", got)
+	}
+	servers = nil
 	a.MCP[0].Name = "bad"
 	if got, err := run(a); err == nil || strings.Contains(got, "--print") {
 		t.Errorf("agy started after a server it could not add: %s", got)

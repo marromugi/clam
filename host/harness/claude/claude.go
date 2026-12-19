@@ -11,6 +11,7 @@ import (
 	"clam/host/mcp"
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
+	"clam/policy"
 )
 
 // Image is the image images/claude makes.
@@ -104,8 +105,8 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 		// The API's servers run the one and are asked about each host by the
 		// other; the gateway refuses both.
 		"--disallowedTools", "WebSearch,WebFetch"}
-	if len(c.MCP) > 0 {
-		config, err := mcpConfig(c.MCP)
+	if len(c.MCP)+len(spec.Servers) > 0 {
+		config, err := mcpConfig(c.MCP, spec.Servers)
 		if err != nil {
 			return err
 		}
@@ -133,16 +134,23 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 	return nil
 }
 
-// mcpConfig is what --mcp-config takes for rs: each server's URL, and no
-// auth, which the gateway adds.
-func mcpConfig(rs []mcp.Remote) (string, error) {
+// mcpConfig is what --mcp-config takes for rs and the VM's servers ss: each
+// remote server's URL, and no auth, which the gateway adds; for each of ss,
+// the command that reaches it.
+func mcpConfig(rs []mcp.Remote, ss []sandbox.Server) (string, error) {
 	type server struct {
-		Type string `json:"type"`
-		URL  string `json:"url"`
+		Type    string   `json:"type"`
+		URL     string   `json:"url,omitempty"`
+		Command string   `json:"command,omitempty"`
+		Args    []string `json:"args,omitempty"`
 	}
 	servers := map[string]server{}
 	for _, r := range rs {
 		servers[r.Name] = server{Type: "http", URL: r.URL}
+	}
+	for _, s := range ss {
+		cmd := policy.MCPCommand(s.Name)
+		servers[s.Name] = server{Type: "stdio", Command: cmd[0], Args: cmd[1:]}
 	}
 	b, err := json.Marshal(map[string]any{"mcpServers": servers})
 	return string(b), err

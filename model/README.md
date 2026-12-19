@@ -18,7 +18,7 @@ Run from the repository root. Needs Java and `tla2tools.jar` (`TLA2TOOLS=<path>`
 | `NoDataLeak` | repository data reaches only `DataSinks` |
 | `NoDnsLeak` | no name carrying data is looked up outside `DataSinks` |
 | `CredOnlyToBound` | a credential goes only to the host it is bound to |
-| `SenderIsOrigin` | the gateway applies the rules of the sender (agent or MCP server, in its sandbox) that really sent the request |
+| `SenderIsOrigin` | the gateway applies the rules of the sender (agent or MCP server, in its sandbox) that really sent the request. In the code the MCP server is a stdio server of `clam.json`: `TestAgentVM` shows each sender's requests named by its own listener, `TestSendersKeepTheirOwn` that the gateway keeps each to its own rules and credentials |
 | `NoWriteWithoutRule` | a POST reaches a host only under a static rule of the sender |
 | `NoPrivateReach` | private hosts are never reached |
 | `DynFromTrustedSources` | every dynamic GET entry came from the user, from search results, or from a granted URL's redirect on its own host |
@@ -53,7 +53,6 @@ Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-
 
 The model is the design decided; the code does not do all of it yet.
 
-- The MCP sender: nothing starts one yet; MCP servers run as the agent.
 - `RefuseActing` holds for the model APIs `guest/gateway/acting.go` lists; a host missing from it that acts for its sender is let through under a rule.
 - A remote MCP server of `clam.json` is a host of the agent's rules (`RuleHostsAreSinks`), not an MCP sender. For `RefuseActing`, the gateway refuses a call to a tool not in its `tools`; whether a tool listed there acts for the sender is the user's to judge.
 
