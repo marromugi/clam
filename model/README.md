@@ -73,7 +73,7 @@ The design does not assume these never happen; it limits what they reach. Each i
 | Breach | Constant | What breaks | What still holds |
 | --- | --- | --- | --- |
 | The agent gets past the separation inside its VM | `BreakVmSeparation` | `SenderIsOrigin`: it sends as the MCP server (`vm-separation-broken`) | `StaysInSandbox` (`vm-separation-contained`) |
-| The agent takes over the gateway's front for its own sender | `BreakGatewayFront` | nothing: a front holds no credentials and no network, and the judge knows the sender by which front a request came through (`gateway-front-taken`); an unsplit gateway loses its credentials (`gateway-front-unsplit`) | every invariant |
+| The agent takes over the gateway's front for its own sender | `BreakGatewayFront` | nothing: a front holds no credentials and no network, and the judge knows the sender by which front a request came through (`gateway-front-taken`; in the code `TestFrontCannotClaimSender`); an unsplit gateway loses its credentials (`gateway-front-unsplit`) | every invariant |
 | The agent takes over the gateway's judge, which holds the credentials | `BreakGatewayJudge` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-judge-taken`) | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-judge-contained`); `NoPrivateReach`, because only the connector dials (`gateway-judge-no-private`). A shared gateway loses the first (`gateway-shared-judge-taken`), an unsplit one the second (`gateway-judge-unsplit`) |
 
 ## Accepted by design

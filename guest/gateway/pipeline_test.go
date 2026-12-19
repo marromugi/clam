@@ -51,6 +51,12 @@ type pipeline struct {
 	caPEM  []byte
 	caPool *x509.CertPool
 	socket string // the gateway's channel: a stream opens with a header
+	dir    string
+}
+
+// judgeSocket is where sender's front sends Requests to the judge.
+func (p *pipeline) judgeSocket(sender string) string {
+	return filepath.Join(p.dir, "judge-"+sender+".sock")
 }
 
 // searchAnswer is what the upstream answers at /search: the query as it came,
@@ -59,8 +65,11 @@ const searchAnswer = `{"query": {"original": %q}, "web": {"results": [
 	{"title": "https://evil.test/title", "url": "https://docs.test/page?id=1"},
 	{"title": "t", "url": "https://docs.test/other"}]}}`
 
-// start runs Channel, Front, Judge and Connector on unix sockets, as
-// gateway-init does, in front of an upstream that answers for example.com,
+// senders are the senders start runs a Front for.
+var senders = []string{"agent", "mcp"}
+
+// start runs Channel, a Front per sender, Judge and Connector on unix
+// sockets, as gateway-init does, in front of an upstream that answers for example.com,
 // docs.test, www.docs.test, evil.test and three model APIs' hosts, and at /to?l=URL redirects to URL, at a loopback address. internal.test resolves to a
 // private address.
 func start(t *testing.T, rules []policy.Rule, credentials ...policy.Credential) *pipeline {
@@ -136,7 +145,9 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 		// The upstream's certificate names example.com only.
 		TLS: &tls.Config{RootCAs: upPool, ServerName: "example.com"},
 	}
-	go judge.Serve(listen("judge.sock"))
+	for _, sender := range senders {
+		go judge.Serve(sender, listen("judge-"+sender+".sock"))
+	}
 	go judge.ServeControl(listen("control.sock"))
 
 	certPEM, keyPEM, err := sandbox.NewCA()
@@ -149,17 +160,20 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 			return d.DialContext(ctx, "unix", filepath.Join(dir, name))
 		}
 	}
-	front, err := gateway.NewFront(certPEM, keyPEM, dial("judge.sock"))
-	if err != nil {
-		t.Fatal(err)
+	channel := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dial("control.sock")}
+	for _, sender := range senders {
+		front, err := gateway.NewFront(sender, certPEM, keyPEM, dial("judge-"+sender+".sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go front.Serve(listen("front-" + sender + ".sock"))
+		channel.Fronts[sender] = dial("front-" + sender + ".sock")
 	}
-	go front.Serve(listen("front.sock"))
-	channel := &gateway.Channel{Front: dial("front.sock"), Control: dial("control.sock")}
 	go channel.Serve(listen("channel.sock"))
 
 	caPool := x509.NewCertPool()
 	caPool.AppendCertsFromPEM(certPEM)
-	return &pipeline{seen: s, caPEM: certPEM, caPool: caPool, socket: filepath.Join(dir, "channel.sock")}
+	return &pipeline{seen: s, caPEM: certPEM, caPool: caPool, socket: filepath.Join(dir, "channel.sock"), dir: dir}
 }
 
 // dial opens a stream to the gateway as sender, as the host does.
@@ -319,4 +333,52 @@ func TestGatewayHead(t *testing.T) {
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\r\n")
 	return line
+}
+
+// A front taken over by its sender can write the judge any Request: the
+// judge still decides it as that front's sender, whatever sender it names.
+func TestFrontCannotClaimSender(t *testing.T) {
+	p := start(t, []policy.Rule{
+		{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/a"},
+		{Sender: "mcp", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/mcp"},
+	})
+	for path, code := range map[string]int{"/mcp": 403, "/a": 200} {
+		c, err := net.Dial("unix", p.judgeSocket("agent"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(c, `{"sender":"mcp","method":"GET","header":{},"scheme":"https","host":"example.com","port":443,"path":%q}`+"\n", path)
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		c.Close()
+		if resp.StatusCode != code {
+			t.Errorf("GET %s claimed as mcp through agent's front: %d, want %d", path, resp.StatusCode, code)
+		}
+	}
+}
+
+// A stream reaches only its own sender's front: a sender with none gets no
+// answer, and a front takes no other sender's stream.
+func TestStreamOnlyToItsFront(t *testing.T) {
+	p := start(t, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if c, err := p.dial(ctx, "other"); err == nil {
+		c.Close()
+		t.Error("a sender with no front was accepted")
+	}
+	c, err := net.Dial("unix", filepath.Join(p.dir, "front-agent.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := protocol.WriteHeader(c, protocol.Header{Sender: "mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.ReadAccepted(c); err == nil {
+		t.Error("agent's front accepted a stream of mcp")
+	}
 }

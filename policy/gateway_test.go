@@ -5,7 +5,8 @@ import "testing"
 func TestGatewayValidate(t *testing.T) {
 	good := func() Gateway {
 		return Gateway{
-			Channel: Identity{800, 800}, Front: Identity{801, 801}, Judge: Identity{802, 802}, Connector: Identity{803, 803},
+			Channel: Identity{800, 800}, Judge: Identity{802, 802}, Connector: Identity{803, 803},
+			Fronts:      map[string]Identity{"agent": {801, 801}, "mcp": {804, 804}},
 			Rules:       []Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/", Credential: "token"}},
 			Credentials: []Credential{{Name: "token", Host: "example.com", Kind: Bearer}},
 		}
@@ -14,7 +15,11 @@ func TestGatewayValidate(t *testing.T) {
 		t.Fatalf("design gateway refused: %v", err)
 	}
 	for name, breakIt := range map[string]func(*Gateway){
-		"root front":                 func(g *Gateway) { g.Front.UID = 0 },
+		"root front":                 func(g *Gateway) { g.Fronts["agent"] = Identity{0, 801} },
+		"no fronts":                  func(g *Gateway) { g.Fronts = nil },
+		"fronts share a uid":         func(g *Gateway) { g.Fronts["mcp"] = g.Fronts["agent"] },
+		"front with a path for name": func(g *Gateway) { g.Fronts["../x"] = Identity{805, 805} },
+		"sender with no front":       func(g *Gateway) { g.Rules[0].Sender = "other" },
 		"shared uid":                 func(g *Gateway) { g.Judge.UID = g.Connector.UID },
 		"no sender":                  func(g *Gateway) { g.Rules[0].Sender = "" },
 		"other scheme":               func(g *Gateway) { g.Rules[0].Scheme = "ftp" },
