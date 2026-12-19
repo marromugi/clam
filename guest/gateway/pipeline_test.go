@@ -61,7 +61,7 @@ const searchAnswer = `{"query": {"original": %q}, "web": {"results": [
 
 // start runs Channel, Front, Judge and Connector on unix sockets, as
 // gateway-init does, in front of an upstream that answers for example.com,
-// docs.test, www.docs.test and evil.test, and at /to?l=URL redirects to URL, at a loopback address. internal.test resolves to a
+// docs.test, www.docs.test, evil.test and three model APIs' hosts, and at /to?l=URL redirects to URL, at a loopback address. internal.test resolves to a
 // private address.
 func start(t *testing.T, rules []policy.Rule, credentials ...policy.Credential) *pipeline {
 	t.Helper()
@@ -112,7 +112,7 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 	conn := &gateway.Connector{
 		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
 			switch host {
-			case "example.com", "docs.test", "www.docs.test", "evil.test":
+			case "example.com", "docs.test", "www.docs.test", "evil.test", "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com":
 				return []netip.Addr{loopback}, nil
 			case "internal.test":
 				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
