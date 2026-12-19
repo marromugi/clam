@@ -123,11 +123,16 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   "credentials": [
     {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"}
   ],
-  "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]}
+  "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
+  "mcpServers": {
+    "docs": {"type": "http", "url": "https://mcp.docs.example.com/mcp", "tools": ["search_docs"], "token": {"fromEnv": "DOCS_MCP_TOKEN"}}
+  }
 }
 ```
 
 `repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+
+`mcpServers` are remote MCP servers, reached over Streamable HTTP (`"type": "http"`), named as the agent sees them. Each gets a rule for its URL's path alone, not the rest of its host, which lets the agent call the `tools` listed and no other. `clam claude` and `clam antigravity` tell the agent's harness of each server's URL, and nothing of its token: that stays in the gateway VM, which adds it as `Authorization: Bearer`, or in the header `token.header` names. The token comes from the variable `token.fromEnv` names, else from the macOS keychain (`clam key set mcp docs`), else it is asked for. A server that takes no token has no `token`. The URL is https, with no port, query or fragment.
 
 ## Layout
 
@@ -163,7 +168,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 
 A request goes out when one of these allows it, for its sender alone:
 
-- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for git pushes (`gitPush`) refuses a push the judge cannot read, push options and signed pushes included, but not which refs it changes: that is left to the credential's permissions and the repository's branch protection. One for the Claude API (`messagesApi`) or the Gemini API (`geminiApi`) lets through only requests that stay between the sender and the model: none that has the API's servers search, fetch, call or run something, and for Gemini none with a key of its own in the query.
+- **A rule** in the gateway's spec: a scheme, host, methods and a path prefix. One for an MCP server's endpoint (`mcp`) matches that path alone, reads each JSON-RPC message the sender posts, and refuses a `tools/call` of a tool not in its `tools`, a method MCP does not define, and a body it cannot read. One for git pushes (`gitPush`) refuses a push the judge cannot read, push options and signed pushes included, but not which refs it changes: that is left to the credential's permissions and the repository's branch protection. One for the Claude API (`messagesApi`) or the Gemini API (`geminiApi`) lets through only requests that stay between the sender and the model: none that has the API's servers search, fetch, call or run something, and for Gemini none with a key of its own in the query.
 - **A granted URL**: a link in the user's prompt, which the host sends the gateway, or a link in a search API's results, which the gateway reads from the response where the rule's `resultLinks` says. Only GET and HEAD of that exact URL, query included, and with none of the sender's headers. Where it redirects is granted too if that is https on the same host, a leading `www.` aside; another host, a subdomain included, is not.
 - **A granted domain**, which the user allowed: GET and HEAD over https of any path and query on that host, not its subdomains.
 
@@ -175,6 +180,7 @@ The first rule that matches a request decides how it is sent. A rule can name a 
 - Its value is never in the spec or on a disk: the host sends it while the gateway runs, and can replace it. Until it comes, the rule's requests are refused.
 - The sender does not get the response's `Set-Cookie`.
 - The host must not be one that sends request headers back in its responses: the gateway does not look for the value in them.
+- Under an `mcp` rule, the sender never gets a 401 or a `WWW-Authenticate`: an MCP client would take either as a reason to sign in on its own, looking for `/.well-known/oauth-*` on the host and registering itself. The gateway answers instead with an error that says the server refused the credential and that it is set on the host: a tool's error for `tools/call`, a JSON-RPC error for another request, and a 502 for anything else.
 
 ## Tests
 

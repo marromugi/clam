@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"clam/host/credential"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
+	"clam/host/mcp"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
 	"clam/host/provider/google"
@@ -39,6 +41,75 @@ type config struct {
 		URLs  []string `json:"urls"`
 		Hosts []string `json:"hosts"`
 	} `json:"allow"`
+	// MCPServers are the MCP servers the agent's harness is told of, by name.
+	MCPServers map[string]mcpServer `json:"mcpServers"`
+}
+
+// mcpServer is an MCP server of clam.json. Its Type says which kind:
+// "http" is a remote server, reached over Streamable HTTP.
+type mcpServer struct {
+	Type  string   `json:"type"`
+	URL   string   `json:"url"`
+	Tools []string `json:"tools"`
+	// Token, when set, is what the gateway adds to the server's requests.
+	Token *struct {
+		// FromEnv is the variable that holds it; else it is kept in the
+		// keychain, by `clam key set mcp <name>`, or asked for.
+		FromEnv string `json:"fromEnv"`
+		// Header holds it, when set; else Authorization: Bearer does.
+		Header string `json:"header"`
+	} `json:"token"`
+}
+
+// remote is an MCP server of clam.json that is reached over the network, its
+// token still to be found where key says.
+type remote struct {
+	mcp.Remote
+	key *credential.Key
+}
+
+// remotes are c's remote MCP servers, by name.
+func (c config) remotes() ([]remote, error) {
+	var out []remote
+	for name, s := range c.MCPServers {
+		if err := mcp.ValidName(name); err != nil {
+			return nil, err
+		}
+		if s.Type != "http" {
+			return nil, fmt.Errorf("MCP server %s: type %q: want \"http\"", name, s.Type)
+		}
+		r := remote{Remote: mcp.Remote{Name: name, URL: s.URL, Tools: s.Tools}}
+		if s.Token != nil {
+			if s.Token.FromEnv == "" {
+				return nil, fmt.Errorf("MCP server %s: token: no fromEnv", name)
+			}
+			k := mcp.Key(name, s.Token.FromEnv)
+			r.key, r.Header = &k, s.Token.Header
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b remote) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// useMCP lets spec's agent reach rs, with their tokens from ks, and returns
+// them as the harness is told of them.
+func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, error) {
+	var out []mcp.Remote
+	for _, r := range rs {
+		if r.key != nil {
+			token, err := ks.Get(*r.key, true)
+			if err != nil {
+				return nil, fmt.Errorf("MCP server %s: %w", r.Name, err)
+			}
+			r.Token = token
+		}
+		if err := r.Apply(spec); err != nil {
+			return nil, err
+		}
+		out = append(out, r.Remote)
+	}
+	return out, nil
 }
 
 type envCredential struct {
@@ -47,22 +118,27 @@ type envCredential struct {
 	FromEnv string `json:"fromEnv"`
 }
 
-// readConfig reads r into a spec that lacks what the command line gives.
-// getenv looks up credentials' values. repo, when set, gets its credential.
-// image is the one used when r names none.
-func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, error) {
+// readConfig reads r into a spec that lacks what the command line gives, and
+// the remote MCP servers r names, which it lacks too. getenv looks up
+// credentials' values. repo, when set, gets its credential. image is the one
+// used when r names none.
+func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
 	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
 	d := json.NewDecoder(r)
 	// A misspelt field would otherwise leave a rule or limit out unsaid.
 	d.DisallowUnknownFields()
 	if err := d.Decode(&c); err != nil {
-		return sandbox.Spec{}, err
+		return sandbox.Spec{}, nil, err
 	}
 	if d.Decode(new(any)) != io.EOF {
-		return sandbox.Spec{}, errors.New("more than one JSON value")
+		return sandbox.Spec{}, nil, errors.New("more than one JSON value")
 	}
 	if c.Image == "" {
-		return sandbox.Spec{}, errors.New("no image")
+		return sandbox.Spec{}, nil, errors.New("no image")
+	}
+	remotes, err := c.remotes()
+	if err != nil {
+		return sandbox.Spec{}, nil, err
 	}
 	spec := sandbox.Spec{
 		Image:     c.Image,
@@ -75,17 +151,17 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 	}
 	for i, r := range c.Rules {
 		if r.Sender != "" {
-			return sandbox.Spec{}, fmt.Errorf("rule %d: sender %q: leave it out, it is always the agent", i, r.Sender)
+			return sandbox.Spec{}, nil, fmt.Errorf("rule %d: sender %q: leave it out, it is always the agent", i, r.Sender)
 		}
 	}
 	spec.Allow(c.Rules...)
 	for _, cr := range c.Credentials {
 		value := getenv(cr.FromEnv)
 		if cr.FromEnv == "" || value == "" {
-			return sandbox.Spec{}, fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
+			return sandbox.Spec{}, nil, fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
 		}
 		if err := spec.AddCredential(cr.Credential, value); err != nil {
-			return sandbox.Spec{}, fmt.Errorf("credential %q: $%s: %w", cr.Name, cr.FromEnv, err)
+			return sandbox.Spec{}, nil, fmt.Errorf("credential %q: $%s: %w", cr.Name, cr.FromEnv, err)
 		}
 	}
 	if _, ok := c.Env["PATH"]; !ok {
@@ -96,18 +172,19 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 	}
 	for name, value := range c.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") || strings.Contains(value, "\x00") {
-			return sandbox.Spec{}, fmt.Errorf("env %q: not a variable", name)
+			return sandbox.Spec{}, nil, fmt.Errorf("env %q: not a variable", name)
 		}
 		spec.Env = append(spec.Env, name+"="+value)
 	}
-	return spec, nil
+	return spec, remotes, nil
 }
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
 // empty, with what Claude Code needs. Its key is c's, else one of ks.
 func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
 	c.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec) (err error) {
+	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
+		c.MCP = remotes
 		if c.Key.Value == "" {
 			if c.Key.Value, err = ks.Get(anthropic.APIKey, true); err != nil {
 				return err
@@ -121,7 +198,8 @@ func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.K
 // empty, with what agy needs. Its key is one of ks.
 func agySpec(path string, repo *github.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
 	a.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec) (err error) {
+	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
+		a.MCP = remotes
 		if a.Key.Value, err = ks.Get(google.APIKey, true); err != nil {
 			return err
 		}
@@ -130,20 +208,15 @@ func agySpec(path string, repo *github.Repo, a antigravity.Agy, ks credential.Ke
 }
 
 // agentSpec is the config at path, which may be empty, with image as the
-// default, an agent's command as apply makes it, and the repository's token
-// from ks when the config names none.
-func agentSpec(path, image string, repo *github.Repo, ks credential.Keys, apply func(*sandbox.Spec) error) (sandbox.Spec, error) {
-	var spec sandbox.Spec
-	var err error
-	if path == "" {
-		spec, err = readConfig(strings.NewReader("{}"), image, repo, ks.Getenv)
-	} else {
-		spec, err = openConfig(path, image, repo, ks.Getenv)
-	}
+// default, its remote MCP servers' tokens from ks, an agent's command as apply
+// makes it, told of those servers, and the repository's token from ks when
+// the config names none.
+func agentSpec(path, image string, repo *github.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote) error) (sandbox.Spec, error) {
+	spec, remotes, err := configSpec(path, image, repo, ks)
 	if err != nil {
 		return spec, err
 	}
-	if err := apply(&spec); err != nil {
+	if err := apply(&spec, remotes); err != nil {
 		return spec, err
 	}
 	if repo == nil || repo.Credential != "" {
@@ -156,15 +229,36 @@ func agentSpec(path, image string, repo *github.Repo, ks credential.Keys, apply 
 	return spec, repo.UseToken(&spec, token)
 }
 
-func openConfig(path, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, error) {
+// configSpec is the config at path, which may be empty, with image as the
+// default, and its remote MCP servers' tokens from ks.
+func configSpec(path, image string, repo *github.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
+	var spec sandbox.Spec
+	var rs []remote
+	var err error
+	if path == "" {
+		spec, rs, err = readConfig(strings.NewReader("{}"), image, repo, ks.Getenv)
+	} else {
+		spec, rs, err = openConfig(path, image, repo, ks.Getenv)
+	}
+	if err != nil {
+		return spec, nil, err
+	}
+	remotes, err := useMCP(&spec, rs, ks)
+	if err != nil && path != "" {
+		err = fmt.Errorf("%s: %w", path, err)
+	}
+	return spec, remotes, err
+}
+
+func openConfig(path, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return sandbox.Spec{}, err
+		return sandbox.Spec{}, nil, err
 	}
 	defer f.Close()
-	spec, err := readConfig(f, image, repo, getenv)
+	spec, rs, err := readConfig(f, image, repo, getenv)
 	if err != nil {
-		return sandbox.Spec{}, fmt.Errorf("%s: %w", path, err)
+		return sandbox.Spec{}, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return spec, nil
+	return spec, rs, nil
 }

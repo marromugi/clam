@@ -15,7 +15,7 @@ func Match(rules []policy.Rule, req Request) (policy.Rule, bool) {
 			r.Host == req.Host &&
 			req.Port == defaultPorts[req.Scheme] &&
 			slices.Contains(r.Methods, req.Method) &&
-			underPrefix(req.Path, r.PathPrefix) {
+			(underPrefix(req.Path, r.PathPrefix) && !r.MCP || req.Path == r.PathPrefix) {
 			return r, true
 		}
 	}

@@ -157,15 +157,9 @@ func list(o map[string]any, name string) ([]map[string]any, error) {
 // maxDepth bounds how deep a body's values nest.
 const maxDepth = 500
 
-// readObject reads b, one JSON object. It refuses a name given twice in one
-// object, as parsers differ in which of the two counts.
+// readObject reads b, one JSON object, as readJSON does.
 func readObject(b []byte) (map[string]any, error) {
-	if !utf8.Valid(b) || !json.Valid(b) {
-		return nil, errors.New("not JSON")
-	}
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	v, err := readValue(d, 0)
+	v, err := readJSON(b)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +168,17 @@ func readObject(b []byte) (map[string]any, error) {
 		return nil, errors.New("not a JSON object")
 	}
 	return o, nil
+}
+
+// readJSON reads b, one JSON value. It refuses a name given twice in one
+// object, as parsers differ in which of the two counts.
+func readJSON(b []byte) (any, error) {
+	if !utf8.Valid(b) || !json.Valid(b) {
+		return nil, errors.New("not JSON")
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	return readValue(d, 0)
 }
 
 func readValue(d *json.Decoder, depth int) (any, error) {

@@ -54,6 +54,7 @@ var sentHeaders = []string{
 	"Accept", "Accept-Encoding", "Accept-Language", "Anthropic-Beta", "Anthropic-Version", "Cache-Control", "Content-Encoding", "Content-Type",
 	"Git-Protocol",
 	"If-Match", "If-Modified-Since", "If-None-Match", "If-Unmodified-Since",
+	"Last-Event-Id", "Mcp-Protocol-Version", "Mcp-Session-Id",
 	"Range", "User-Agent",
 }
 

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
 )
@@ -24,7 +27,7 @@ import (
 func getenv(name string) string { return map[string]string{"TOKEN": "s3cret", "BAD": "a b"}[name] }
 
 func TestReadConfig(t *testing.T) {
-	spec, err := readConfig(strings.NewReader(`{
+	spec, _, err := readConfig(strings.NewReader(`{
 		"image": "alpine:3.22",
 		"env": {"HOME": "/workspace", "A": "b=c"},
 		"rules": [{"host": "api.test", "methods": ["GET"], "pathPrefix": "/v1", "credential": "api"}],
@@ -58,7 +61,7 @@ func TestReadConfig(t *testing.T) {
 
 func TestReadConfigRepo(t *testing.T) {
 	repo := github.Repo{Name: "me/x"}
-	_, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), "", &repo, getenv)
+	_, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), "", &repo, getenv)
 	if err != nil || repo.Credential != "gh" {
 		t.Errorf("%+v, %v", repo, err)
 	}
@@ -96,7 +99,7 @@ func TestParseClaude(t *testing.T) {
 	if err == nil {
 		t.Error("a prompt that looks like an option accepted")
 	}
-	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || *o.claude != (claude.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
+	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || !reflect.DeepEqual(*o.claude, claude.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
 	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"fix it"}} {
@@ -111,7 +114,7 @@ func TestParseClaude(t *testing.T) {
 
 func TestParseAntigravity(t *testing.T) {
 	o, err := parse("antigravity", []string{"-repo", "me/x", "-push", "-model", "m", "-p", "fix it"})
-	if err != nil || o.claude != nil || *o.agy != (antigravity.Agy{Prompt: "fix it", Print: true, Model: "m"}) || o.config != "" {
+	if err != nil || o.claude != nil || !reflect.DeepEqual(*o.agy, antigravity.Agy{Prompt: "fix it", Print: true, Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
 	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "it"}, {"-dir", ".", "-key-helper", "x"}} {
@@ -183,6 +186,10 @@ func TestParseKey(t *testing.T) {
 		"set github me/x y":    "",
 		"set other":            "",
 		"delete github me/x\n": "",
+		"set mcp linear":       "mcp-linear",
+		"set mcp":              "",
+		"set mcp -x":           "",
+		"set mcp a b":          "",
 	} {
 		_, k, err := parseKey(strings.Split(args, " "))
 		if (err == nil) != (want != "") || err == nil && k.Name != want {
@@ -311,8 +318,13 @@ func TestReadConfigRefuses(t *testing.T) {
 		"variable not set":       cred + `, "fromEnv": "NONE"}]}`,
 		"value no header holds":  cred + `, "fromEnv": "BAD"}]}`,
 		"env name":               `{"image": "i", "env": {"A=B": "c"}}`,
+		"MCP server of no type":  `{"image": "i", "mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
+		"MCP server over stdio":  `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x"}}}`,
+		"MCP server name":        `{"image": "i", "mcpServers": {"-s": {"type": "http", "url": "https://m.test/mcp"}}}`,
+		"MCP token from nowhere": `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {}}}}`,
+		"MCP misspelt field":     `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "tool": ["a"]}}}`,
 	} {
-		if _, err := readConfig(strings.NewReader(c), "", nil, getenv); err == nil {
+		if _, _, err := readConfig(strings.NewReader(c), "", nil, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "a b") {
 			t.Errorf("%s: the error holds the value: %v", name, err)
@@ -415,14 +427,14 @@ func TestRecord(t *testing.T) {
 		{verb: "claude", made: []string{"-repo", "me/x", "-ref", "v1", "-push", "-model", "m", "-key-helper", "kh", "-config", "c.json", "fix it"},
 			resume: []string{"and the docs"},
 			want: func(o options) bool {
-				return *o.claude == claude.Claude{Prompt: "and the docs", Model: "m", Continue: true} && o.helper == "kh" &&
+				return reflect.DeepEqual(*o.claude, claude.Claude{Prompt: "and the docs", Model: "m", Continue: true}) && o.helper == "kh" &&
 					o.repo.Name == "me/x" && o.repo.Ref == "v1" && pushBranch.MatchString(o.repo.Branch) &&
 					filepath.IsAbs(o.config) && filepath.Base(o.config) == "c.json" && o.dir == "" && o.kept == "clam-0123abcd"
 			}},
 		{verb: "claude", made: []string{"-dir", ".", "fix it"}, p: true, err: "-p wants a prompt"},
 		{verb: "claude", made: []string{"-dir", ".", "fix it"}, p: true, resume: []string{"go on"},
 			want: func(o options) bool { return o.claude.Print && o.claude.Prompt == "go on" && o.repo == nil }},
-		{verb: "antigravity", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return *o.agy == antigravity.Agy{Model: "g"} }},
+		{verb: "antigravity", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return reflect.DeepEqual(*o.agy, antigravity.Agy{Model: "g"}) }},
 		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"},
 			want: func(o options) bool {
 				return slices.Equal(o.command, []string{"make", "test"}) && filepath.Base(o.config) == "clam.json"
@@ -542,5 +554,64 @@ func TestAskKey(t *testing.T) {
 	}
 	if say != before {
 		t.Error("say left writing to a test's output")
+	}
+}
+
+// clam.json's remote MCP servers each get a rule for their endpoint and a
+// credential whose token stays out of the agent VM, and the harness is told of
+// their URLs.
+func TestMCPServers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clam.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers": {
+		"docs": {"type": "http", "url": "https://mcp.docs.test/mcp", "tools": ["search"], "token": {"fromEnv": "DOCS_TOKEN"}},
+		"keyed": {"type": "http", "url": "https://keyed.test/v1/mcp", "token": {"fromEnv": "KEYED_TOKEN", "header": "X-Api-Key"}},
+		"open": {"type": "http", "url": "https://open.test/mcp"}
+	}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DOCS_TOKEN": "docs-token"}
+	kept := map[string]string{"mcp-keyed": "keyed-token"}
+	ks := keysFrom(env, kept, noAsk)
+	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, spec := range map[string]sandbox.Spec{"claude": claudeOne, "agy": agyOne} {
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		vm := strings.Join(slices.Concat(spec.Command, spec.Env), "\n")
+		for _, token := range []string{"docs-token", "keyed-token"} {
+			if strings.Contains(vm, token) {
+				t.Errorf("%s: the agent VM has %s", name, token)
+			}
+			if !slices.ContainsFunc(spec.Secrets, func(s protocol.Secret) bool { return s.Value == token }) {
+				t.Errorf("%s: the gateway lacks %s", name, token)
+			}
+		}
+		for _, u := range []string{"https://mcp.docs.test/mcp", "https://keyed.test/v1/mcp", "https://open.test/mcp"} {
+			if !strings.Contains(vm, u) {
+				t.Errorf("%s: the harness is not told of %s", name, u)
+			}
+		}
+		mcpRules := map[string]policy.Rule{}
+		for _, r := range spec.Rules {
+			if r.MCP {
+				mcpRules[r.Host] = r
+			}
+		}
+		docs := mcpRules["mcp.docs.test"]
+		if len(mcpRules) != 3 || docs.PathPrefix != "/mcp" || !slices.Equal(docs.Tools, []string{"search"}) ||
+			docs.Credential == "" || mcpRules["open.test"].Credential != "" {
+			t.Errorf("%s: MCP rules %+v", name, mcpRules)
+		}
+	}
+	delete(env, "DOCS_TOKEN")
+	if _, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks); err == nil || !strings.Contains(err.Error(), "DOCS_TOKEN") {
+		t.Errorf("no token: %v", err)
 	}
 }

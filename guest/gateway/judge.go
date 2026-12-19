@@ -145,6 +145,9 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		// A session the credential opened is as good as the credential.
 		resp.Header.Del("Set-Cookie")
 	}
+	if rule.MCP {
+		resp = mcpResponse(req, resp)
+	}
 	if len(rule.ResultLinks) > 0 && resp.StatusCode == http.StatusOK {
 		j.grantResults(req.Sender, resp, rule.ResultLinks)
 	}
