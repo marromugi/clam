@@ -19,6 +19,11 @@ func TestGatewayValidate(t *testing.T) {
 	if err := mcp.Validate(); err != nil {
 		t.Errorf("MCP rule refused: %v", err)
 	}
+	twoSenders := good()
+	twoSenders.Rules = append(twoSenders.Rules, Rule{Sender: "mcp", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/"})
+	if err := twoSenders.Validate(); err != nil {
+		t.Errorf("a second sender's rule to the same host, without the credential, refused: %v", err)
+	}
 	for name, breakIt := range map[string]func(*Gateway){
 		"root front":                 func(g *Gateway) { g.Fronts["agent"] = Identity{0, 801} },
 		"no fronts":                  func(g *Gateway) { g.Fronts = nil },
@@ -75,6 +80,11 @@ func TestGatewayValidate(t *testing.T) {
 		},
 		"bad result path": func(g *Gateway) { g.Rules[0].ResultLinks = []string{"web..url"} },
 		"relative prefix": func(g *Gateway) { g.Rules[0].PathPrefix = "repos" },
+		"credential of two senders": func(g *Gateway) {
+			other := g.Rules[0]
+			other.Sender = "mcp"
+			g.Rules = append(g.Rules, other)
+		},
 	} {
 		g := good()
 		breakIt(&g)

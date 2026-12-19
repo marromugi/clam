@@ -31,7 +31,10 @@ type check struct {
 }
 
 const (
-	uid, gid  = 1000, 1000
+	uid, gid = 1000, 1000
+	mcpUID   = 2000
+	// probes holds the MCP server's probe: the server sees no folder of clam's.
+	probes    = "/probe"
 	pidsMax   = 64
 	workspace = "/workspace"
 )
@@ -49,7 +52,12 @@ var agent = policy.Agent{Process: policy.Process{
 	Shared:    []string{workspace},
 	PidsMax:   pidsMax,
 	MemoryMiB: 256,
-}, Relay: policy.Identity{UID: 900, GID: 900}}
+}, Relay: policy.Identity{UID: 900, GID: 900}, MCP: []policy.Server{{
+	Name:    "probe",
+	Command: []string{probes + "/agentprobe", "mcp", "probe", strconv.Itoa(mcpUID), workspace},
+	Env:     []string{"PATH=/usr/bin:/bin"},
+	UID:     mcpUID, GID: mcpUID, PidsMax: 16, MemoryMiB: 128,
+}}}
 
 // Test runs agent-init on b, with image as the VM's root, as subtests of t:
 // "confined" expects every check to pass; "without" leaves out one mechanism
@@ -78,13 +86,14 @@ var without = []struct {
 	mechanism string
 	fails     []string
 }{
-	{"root", []string{"write /usr/local/bin/agent-tool", "write /etc/agent-file", "write /opt/agent/tool", "write /agent-file", "replace /etc/passwd"}},
-	{"pids", []string{"sees only its own processes"}},
-	{"network", []string{"proxy at " + policy.ProxyAddr + " reaches the host as agent"}},
-	{"cgroup", []string{"in cgroup /agent"}},
-	{"capabilities", []string{"relay runs confined", "CapBnd empty"}},
+	{"root", []string{"write /usr/local/bin/agent-tool", "write /etc/agent-file", "write /opt/agent/tool", "write /agent-file", "replace /etc/passwd",
+		"mcp sees " + workspace + " empty", "mcp sees /clam empty", "mcp sees " + policy.MCPDir + " empty"}},
+	{"pids", []string{"sees only its own processes", "mcp sees only its own processes"}},
+	{"network", []string{"proxy at " + policy.ProxyAddr + " reaches the host as agent", "mcp proxy at " + policy.ProxyAddr + " reaches the host as mcp-probe"}},
+	{"cgroup", []string{"in cgroup /agent", "mcp in cgroup 0::/mcp-probe"}},
+	{"capabilities", []string{"relay runs confined", "CapBnd empty", "mcp CapBnd empty"}},
 	{"user_namespaces", []string{"user namespaces limited to 0"}},
-	{"seccomp", []string{"relay runs confined", "syscall filter on", "vsock socket denied", "keyctl denied", "io_uring denied"}},
+	{"seccomp", []string{"relay runs confined", "syscall filter on", "vsock socket denied", "keyctl denied", "io_uring denied", "mcp syscall filter on"}},
 }
 
 func testWithout(t *testing.T, b backend.Backend, image, mechanism string, want []string) {
@@ -114,6 +123,10 @@ func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 	if err := linuxbuild.Build(ctx, "clam/guest/agent/vmtest/agentprobe", filepath.Join(clam, "agentprobe")); err != nil {
 		t.Fatal(err)
 	}
+	probeDir := filepath.Join(dir, "probe")
+	if err := linuxbuild.Build(ctx, "clam/guest/agent/vmtest/agentprobe", filepath.Join(probeDir, "agentprobe")); err != nil {
+		t.Fatal(err)
+	}
 	spec, _ := json.Marshal(agent)
 	if err := os.WriteFile(filepath.Join(clam, "agent.json"), spec, 0o644); err != nil {
 		t.Fatal(err)
@@ -138,12 +151,15 @@ func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 	if err := vm.CopyIn(ctx, clam, "/clam"); err != nil {
 		t.Fatal(err)
 	}
+	if err := vm.CopyIn(ctx, probeDir, probes); err != nil {
+		t.Fatal(err)
+	}
 	if err := vm.CopyIn(ctx, ready, "/clam-ready"); err != nil {
 		t.Fatal(err)
 	}
 	serveCtx, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
-	go sandbox.ServeChannel(serveCtx, vm, 2, []string{"agent"}, func(s sandbox.Stream) {
+	go sandbox.ServeChannel(serveCtx, vm, 2, []string{"agent", policy.MCPSender("probe")}, func(s sandbox.Stream) {
 		defer s.Conn.Close()
 		line, _ := bufio.NewReader(s.Conn).ReadString('\n')
 		fmt.Fprintf(s.Conn, "%s:%s", s.Sender, line)

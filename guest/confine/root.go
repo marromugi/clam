@@ -22,28 +22,42 @@ const LayerRoot = "/clam-layers"
 // under an overlay, so the process can write anywhere and no other process
 // sees it. /dev and /sys are the VM's own; /run is empty.
 type Root struct {
+	// Name tells this root's layers from other roots' in the VM.
+	Name string
 	// ReadOnly are top-level folders shown as they are, not writable.
 	ReadOnly []string
 	// Shared are top-level folders the process writes for the rest of the VM
 	// to see.
 	Shared []string
+	// Hidden are top-level folders shown empty.
+	Hidden []string
 }
 
-func layer(parts ...string) string {
-	return filepath.Join(append([]string{LayerRoot}, parts...)...)
+func (r Root) layer(parts ...string) string {
+	return filepath.Join(append([]string{LayerRoot, r.Name}, parts...)...)
 }
+
+// RemoveLayers takes away what the process wrote in r, once no process has
+// r as its root.
+func RemoveLayers(r Root) error { return os.RemoveAll(r.layer()) }
 
 // notOverlaid are the top-level folders a Root mounts in another way or
 // leaves empty.
 var notOverlaid = []string{"/dev", "/proc", "/run", "/sys", LayerRoot}
 
 // prepareRoot makes the layers of r for a process that runs as uid and gid.
-// One Root per VM: the layers have no name of their own.
+// No other root in the VM may have r's name.
 func prepareRoot(r Root, uid, gid int) error {
-	if err := os.Mkdir(LayerRoot, 0o700); err != nil {
+	if r.Name == "" || r.Name == "." || r.Name == ".." || strings.ContainsAny(r.Name, `/,:\`) {
+		return fmt.Errorf("root name %q: want a file name an overlay's options can hold", r.Name)
+	}
+	if err := os.MkdirAll(LayerRoot, 0o700); err != nil {
 		return err
 	}
-	top := layer("root")
+	if err := os.Mkdir(r.layer(), 0o700); err != nil {
+		return err
+	}
+	top := r.layer("root")
 	if err := os.Mkdir(top, 0o755); err != nil {
 		return err
 	}
@@ -83,10 +97,10 @@ func prepareRoot(r Root, uid, gid int) error {
 			if err := os.Mkdir(filepath.Join(top, path), 0o755); err != nil {
 				return err
 			}
-			if slices.Contains(r.ReadOnly, path) || slices.Contains(r.Shared, path) {
+			if slices.Contains(r.ReadOnly, path) || slices.Contains(r.Shared, path) || slices.Contains(r.Hidden, path) {
 				continue
 			}
-			if err := prepareLayer(path, uid, gid); err != nil {
+			if err := r.prepareLayer(path, uid, gid); err != nil {
 				return fmt.Errorf("layer for %s: %w", path, err)
 			}
 		}
@@ -98,8 +112,8 @@ func prepareRoot(r Root, uid, gid int) error {
 // folder of dir gets a twin in the upper layer owned by uid and gid: the
 // merged view takes a folder's owner from the upper layer. A folder closed to
 // others gets none and stays closed to the process.
-func prepareLayer(dir string, uid, gid int) error {
-	upper, work := layer("upper", dir), layer("work", dir)
+func (r Root) prepareLayer(dir string, uid, gid int) error {
+	upper, work := r.layer("upper", dir), r.layer("work", dir)
 	if err := os.MkdirAll(upper, 0o755); err != nil {
 		return err
 	}
@@ -116,7 +130,7 @@ func prepareLayer(dir string, uid, gid int) error {
 		}
 		// /tmp and its like keep their sticky bit.
 		mode := info.Mode() & (fs.ModePerm | fs.ModeSticky)
-		twin := layer("upper", path)
+		twin := r.layer("upper", path)
 		if mode&0o005 != 0o005 {
 			if path != dir {
 				return fs.SkipDir
@@ -148,7 +162,7 @@ func chownTree(dir string, uid, gid int) error {
 // enterRoot mounts r, as prepareRoot made it, and makes it the root of the
 // caller, which must be in a mount namespace of its own.
 func enterRoot(r Root) error {
-	top := layer("root")
+	top := r.layer("root")
 	if err := unix.Mount(top, top, "", unix.MS_BIND, ""); err != nil {
 		return fmt.Errorf("bind root: %w", err)
 	}
@@ -157,12 +171,12 @@ func enterRoot(r Root) error {
 			return fmt.Errorf("bind %s: %w", dir, err)
 		}
 	}
-	dirs, err := os.ReadDir(layer("upper"))
+	dirs, err := os.ReadDir(r.layer("upper"))
 	if err != nil {
 		return err
 	}
 	for _, d := range dirs {
-		opts := fmt.Sprintf("lowerdir=/%s,upperdir=%s,workdir=%s", d.Name(), layer("upper", d.Name()), layer("work", d.Name()))
+		opts := fmt.Sprintf("lowerdir=/%s,upperdir=%s,workdir=%s", d.Name(), r.layer("upper", d.Name()), r.layer("work", d.Name()))
 		if err := unix.Mount("overlay", filepath.Join(top, d.Name()), "overlay", 0, opts); err != nil {
 			return fmt.Errorf("overlay /%s: %w", d.Name(), err)
 		}

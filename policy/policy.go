@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"clam/protocol"
 )
 
 // Agent is what agent-init sets up.
@@ -25,7 +27,40 @@ type Agent struct {
 	CA string `json:"ca,omitempty"`
 	// Terminal gives the agent a terminal, shown on the host, in place of a log.
 	Terminal bool `json:"terminal,omitempty"`
+	// MCP are the MCP servers the agent reaches through their sockets, each a
+	// sender of its own.
+	MCP []Server `json:"mcp,omitempty"`
 }
+
+// Server is an MCP server agent-init starts for each connection the agent
+// opens to MCPSocket(Name), with the connection as its stdin and stdout. It
+// sees none of the agent's folders, and reaches out as MCPSender(Name).
+type Server struct {
+	// Name is what the agent's harness calls it.
+	Name    string   `json:"name"`
+	Command []string `json:"command"`
+	// Env is as Process's.
+	Env []string `json:"env"`
+	// UID and GID it runs as: never 0, and no other process's.
+	UID int `json:"uid"`
+	GID int `json:"gid"`
+	// PidsMax and MemoryMiB limit all of its processes together.
+	PidsMax   int `json:"pidsMax"`
+	MemoryMiB int `json:"memoryMiB"`
+}
+
+// MCPSender is the sender of the MCP server called name.
+func MCPSender(name string) string { return "mcp-" + name }
+
+// MCPDir holds each MCP server's socket, which only the agent may open.
+const MCPDir = "/clam-mcp"
+
+// MCPSocket is where the agent reaches the MCP server called name.
+func MCPSocket(name string) string { return MCPDir + "/" + name + ".sock" }
+
+// MCPCommand is the command the agent's harness runs as the stdio MCP server
+// called name: it carries its stdin and stdout to and from MCPSocket(name).
+func MCPCommand(name string) []string { return []string{"/clam/agent-init", "--mcp", name} }
 
 // Identity is a uid and gid, never 0.
 type Identity struct {
@@ -59,7 +94,7 @@ type Process struct {
 
 // systemFolders are what a Linux root and clam use.
 var systemFolders = []string{
-	"/bin", "/boot", "/clam", "/clam-layers", "/clam-ready", "/dev", "/etc", "/lib", "/lib64",
+	"/bin", "/boot", "/clam", "/clam-layers", "/clam-mcp", "/clam-ready", "/dev", "/etc", "/lib", "/lib64",
 	"/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var",
 }
 
@@ -88,6 +123,27 @@ func (s Agent) Validate() error {
 		if filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
 			return fmt.Errorf("agent: shared folder %q: must be a top-level folder of its own", w)
 		}
+	}
+	uids := map[int]string{s.Relay.UID: "the relay", p.UID: "the agent"}
+	names := map[string]bool{}
+	for i, m := range s.MCP {
+		switch {
+		case protocol.CheckSender(MCPSender(m.Name)) != nil:
+			return fmt.Errorf("mcp %d: name %q: want lower case letters, digits and -, a letter first, at most 28", i, m.Name)
+		case names[m.Name]:
+			return fmt.Errorf("mcp %d: %q named twice", i, m.Name)
+		case len(m.Command) == 0:
+			return fmt.Errorf("mcp %s: no command", m.Name)
+		case m.UID <= 0 || m.GID <= 0:
+			return fmt.Errorf("mcp %s: uid %d, gid %d: must not be root", m.Name, m.UID, m.GID)
+		case m.PidsMax <= 0 || m.MemoryMiB <= 0:
+			return fmt.Errorf("mcp %s: pidsMax %d, memoryMiB %d: both must be set", m.Name, m.PidsMax, m.MemoryMiB)
+		}
+		if other, ok := uids[m.UID]; ok {
+			return fmt.Errorf("mcp %s: uid %d is %s's", m.Name, m.UID, other)
+		}
+		uids[m.UID] = "mcp " + m.Name
+		names[m.Name] = true
 	}
 	if s.CA != "" {
 		if err := checkCA([]byte(s.CA)); err != nil {
