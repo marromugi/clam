@@ -1,12 +1,22 @@
 package protocol
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Control is what the host tells a running gateway: one of its fields is set.
 type Control struct {
 	Grant  *Grant  `json:"grant,omitempty"`
 	Secret *Secret `json:"secret,omitempty"`
+	// Refusals asks for a credential an upstream refused, which the host is
+	// to renew. The gateway answers within RefusalWait.
+	Refusals bool `json:"refusals,omitempty"`
 }
+
+// RefusalWait is the longest the gateway waits before it answers Refusals
+// with no credential.
+const RefusalWait = 5 * time.Second
 
 // ControlReply answers a Control once it is in effect.
 type ControlReply struct {
@@ -15,6 +25,9 @@ type ControlReply struct {
 	// Refused says why for each URL or host of a Grant that was not allowed;
 	// the rest were.
 	Refused map[string]string `json:"refused,omitempty"`
+	// Credential answers Refusals: the name of a credential an upstream
+	// refused since the last answer, or empty when none was.
+	Credential string `json:"credential,omitempty"`
 }
 
 // Grant lets a sender GET more than its rules do. The host sends one for what

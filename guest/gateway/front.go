@@ -117,7 +117,7 @@ func (f *Front) serveHTTP(conn net.Conn, br *bufio.Reader, connect string) {
 			respond(conn, http.StatusBadRequest, "clam: "+err.Error())
 			return
 		}
-		closeAfter, err := f.forward(conn, req)
+		closeAfter, err := f.forward(conn, br, req)
 		if err != nil || closeAfter || r.Close {
 			return
 		}
@@ -154,9 +154,9 @@ func (f *Front) tunnel(conn net.Conn, br *bufio.Reader, r *http.Request) {
 	f.serveHTTP(t, bufio.NewReader(t), connect)
 }
 
-// forward sends req to Judge and writes its answer to w. It reports whether
-// the connection must close after this response.
-func (f *Front) forward(w io.Writer, req Request) (closeAfter bool, err error) {
+// forward sends req to Judge and writes its answer to w, the connection br
+// reads. It reports whether the connection must close after this response.
+func (f *Front) forward(w net.Conn, br *bufio.Reader, req Request) (closeAfter bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	jc, err := f.judge(ctx)
@@ -173,8 +173,12 @@ func (f *Front) forward(w io.Writer, req Request) (closeAfter bool, err error) {
 		respond(w, http.StatusBadGateway, "clam: judge: "+err.Error())
 		return true, err
 	}
+	// Until the answer comes, the sender leaving closes jc: the judge then
+	// sends nothing it still holds.
+	stop := onLeave(w, br, func() { jc.Close() })
 	// The method tells whether a body follows: none does after HEAD.
 	resp, err := http.ReadResponse(bufio.NewReader(jc), &http.Request{Method: req.Method})
+	stop()
 	if err != nil {
 		respond(w, http.StatusBadGateway, "clam: judge: "+err.Error())
 		return true, err
@@ -189,6 +193,25 @@ func (f *Front) forward(w io.Writer, req Request) (closeAfter bool, err error) {
 		return true, err
 	}
 	return untilClose, nil
+}
+
+// onLeave calls left if conn, which br reads, ends before stop is called. A
+// request the sender sends early stays in br.
+func onLeave(conn net.Conn, br *bufio.Reader, left func()) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := br.Peek(1)
+		var ne net.Error
+		if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
+			left()
+		}
+	}()
+	return func() {
+		conn.SetReadDeadline(time.Now())
+		<-done
+		conn.SetReadDeadline(time.Time{})
+	}
 }
 
 // leaf returns a certificate for host signed by the CA, made once per host.

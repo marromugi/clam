@@ -1,0 +1,192 @@
+package gateway_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"clam/host/sandbox"
+	"clam/policy"
+)
+
+// startRenewed runs the pipeline in front of server with its endpoint's
+// credential, mcp-docs, renewed by the host and held for hold seconds,
+// its value expired.
+func startRenewed(t *testing.T, server *mcpServer, hold int) *pipeline {
+	t.Helper()
+	p := startBefore(t, server, []policy.Rule{{
+		Sender: "agent", Scheme: "https", Host: "docs.test", Methods: []string{"POST", "GET"}, PathPrefix: "/mcp",
+		MCP: true, Tools: []string{"search"}, Credential: "mcp-docs",
+	}}, policy.Credential{Name: "mcp-docs", Host: "docs.test", Kind: policy.Bearer, HoldSeconds: hold})
+	p.give(t, "mcp-docs", "expired")
+	return p
+}
+
+// refused waits for the gateway to tell the host of a refused credential.
+func (p *pipeline) refused(t *testing.T) string {
+	t.Helper()
+	for range 4 {
+		name, err := sandbox.Refused(t.Context(), vm{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != "" {
+			return name
+		}
+	}
+	t.Fatal("no credential refused")
+	return ""
+}
+
+// A request the server refuses for its credential is held until the host
+// gives a new one, then sent again: the agent gets the real result.
+func TestMCPHeldUntilRenewed(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 30)
+	answered := make(chan mcpAnswer, 1)
+	go func() { answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", mcpCall("search")) }()
+
+	if name := p.refused(t); name != "mcp-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	select {
+	case a := <-answered:
+		t.Fatalf("answered before a new credential: %d %q", a.code, a.body)
+	default:
+	}
+	p.give(t, "mcp-docs", "s3cret")
+	a := <-answered
+	if a.code != 200 || !strings.Contains(a.body, `"text": "found"`) || a.header.Get("WWW-Authenticate") != "" {
+		t.Errorf("%d %q %q", a.code, a.header, a.body)
+	}
+	want := []string{`POST /mcp auth="Bearer expired" session="sess-1"`, `POST /mcp auth="Bearer s3cret" session="sess-1"`}
+	if got := server.list(); !equal(got, want) {
+		t.Errorf("server saw %q, want %q", got, want)
+	}
+	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+		t.Errorf("refused again: %q %v", name, err)
+	}
+}
+
+// A held request whose sender leaves is never sent again, even once the new
+// credential comes.
+func TestMCPHeldSenderLeaves(t *testing.T) {
+	logged := watchLog(t, "its sender left while it was held")
+	server := &mcpServer{}
+	p := startRenewed(t, server, 30)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, "POST", "https://docs.test/mcp", strings.NewReader(mcpCall("search")))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := p.client("agent").Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	p.refused(t)
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("answered")
+	}
+	select {
+	case <-logged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the judge did not drop the request")
+	}
+	p.give(t, "mcp-docs", "s3cret")
+	// What a resend would take: give it the time.
+	time.Sleep(200 * time.Millisecond)
+	if got := server.list(); len(got) != 1 {
+		t.Errorf("server saw %q, want the refused request alone", got)
+	}
+}
+
+// A hold that runs out answers with an error the model reads: a tool's error
+// for tools/call, JSON-RPC's for anything else. No 401 reaches the agent.
+func TestMCPHoldRunsOut(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 1)
+	c := p.client("agent")
+	const why = "not renewed within 1 seconds"
+
+	var result struct {
+		ID     int `json:"id"`
+		Result struct {
+			Content []struct{ Text string }
+			IsError bool `json:"isError"`
+		}
+	}
+	a := mcpPost(t, c, "https://docs.test/mcp", mcpCall("search"))
+	if err := json.Unmarshal([]byte(a.body), &result); err != nil || a.code != 200 || result.ID != 7 || !result.Result.IsError ||
+		len(result.Result.Content) != 1 || !strings.Contains(result.Result.Content[0].Text, why) {
+		t.Errorf("tools/call: %d %q, want a tool's error", a.code, a.body)
+	}
+	var rpc struct {
+		ID    string `json:"id"`
+		Error struct{ Message string }
+	}
+	a = mcpPost(t, c, "https://docs.test/mcp", `{"jsonrpc": "2.0", "id": "i", "method": "initialize", "params": {}}`)
+	if err := json.Unmarshal([]byte(a.body), &rpc); err != nil || a.code != 200 || rpc.ID != "i" || !strings.Contains(rpc.Error.Message, why) {
+		t.Errorf("initialize: %d %q, want a JSON-RPC error", a.code, a.body)
+	}
+	if a := mcpDo(t, c, "GET", "https://docs.test/mcp", ""); a.code != 502 || !strings.Contains(a.body, why) {
+		t.Errorf("GET: %d %q, want 502", a.code, a.body)
+	}
+	if got := len(server.list()); got != 3 {
+		t.Errorf("server got %d requests, want 3: none sent again", got)
+	}
+}
+
+// A credential the host does not renew is not held: the error comes at once,
+// and the host is not told.
+func TestMCPFixedTokenNotHeld(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 0)
+	a := mcpPost(t, p.client("agent"), "https://docs.test/mcp", mcpCall("search"))
+	if !strings.Contains(a.body, "the user sets it again there") {
+		t.Errorf("%d %q", a.code, a.body)
+	}
+	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+		t.Errorf("refused: %q %v", name, err)
+	}
+}
+
+func equal(a, b []string) bool {
+	return strings.Join(a, "\n") == strings.Join(b, "\n")
+}
+
+// watchLog returns a channel closed once the log has a line holding s.
+func watchLog(t *testing.T, s string) <-chan struct{} {
+	t.Helper()
+	w := &logWatch{s: s, seen: make(chan struct{})}
+	log.SetOutput(w)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return w.seen
+}
+
+type logWatch struct {
+	mu   sync.Mutex
+	s    string
+	buf  bytes.Buffer
+	seen chan struct{}
+	once sync.Once
+}
+
+func (w *logWatch) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if strings.Contains(w.buf.String(), w.s) {
+		w.once.Do(func() { close(w.seen) })
+	}
+	return os.Stderr.Write(p)
+}
