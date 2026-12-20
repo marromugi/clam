@@ -8,10 +8,10 @@ import (
 )
 
 func TestApply(t *testing.T) {
-	for fromHelper, want := range map[bool]policy.Kind{false: policy.Header, true: policy.HeaderAndBearer} {
+	for from, want := range map[Source]policy.Kind{Console: policy.Header, Helper: policy.HeaderAndBearer, Plan: policy.Bearer} {
 		spec := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1}
 		spec.Allow(policy.Rule{Host: host, Methods: []string{"POST"}, PathPrefix: "/"})
-		if err := (Key{Value: "sk-a", FromHelper: fromHelper}).Apply(&spec); err != nil {
+		if err := (Key{Value: "sk-a", From: from}).Apply(&spec); err != nil {
 			t.Fatal(err)
 		}
 		if err := spec.Validate(); err != nil {
@@ -22,7 +22,7 @@ func TestApply(t *testing.T) {
 			t.Errorf("first rule %+v", r)
 		}
 		if k := spec.Credentials[0].Kind; k != want {
-			t.Errorf("from a helper %v: sent as %s, want %s", fromHelper, k, want)
+			t.Errorf("from %d: sent as %s, want %s", from, k, want)
 		}
 	}
 	if (Key{Value: "a b"}).Apply(&sandbox.Spec{}) == nil {

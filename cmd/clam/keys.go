@@ -96,6 +96,8 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 	case len(args) < 2 || args[0] != "set" && args[0] != "delete":
 	case args[1] == "anthropic" && len(args) == 2:
 		return args[0], anthropic.APIKey, nil
+	case args[1] == anthropic.PlanToken.Name && len(args) == 2:
+		return args[0], anthropic.PlanToken, nil
 	case args[1] == "gemini" && len(args) == 2:
 		return args[0], google.APIKey, nil
 	case args[1] == "github" && len(args) == 3:
@@ -103,7 +105,7 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 	case args[1] == "mcp" && len(args) == 3:
 		return args[0], mcp.Key(args[2], ""), mcp.ValidName(args[2])
 	}
-	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `gemini`, `github owner/name` or `mcp server`")
+	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `claude-subscription`, `gemini`, `github owner/name` or `mcp server`")
 }
 
 func runKey(args []string) error {

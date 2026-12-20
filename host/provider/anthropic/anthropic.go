@@ -14,13 +14,29 @@ import (
 // APIKey is where an API key of the Claude Console is looked for.
 var APIKey = credential.Key{Env: "ANTHROPIC_API_KEY", What: "an API key of the Claude Console", Name: "anthropic"}
 
+// PlanToken is where a token of a Claude plan, as `claude setup-token` prints
+// it, is looked for.
+var PlanToken = credential.Key{Env: "CLAUDE_CODE_OAUTH_TOKEN", What: "a token `claude setup-token` printed", Name: "claude-subscription"}
+
 // Key is what the gateway adds to the agent's requests to the Claude API.
 type Key struct {
 	Value string
-	// FromHelper tells that Value is what an apiKeyHelper printed, which may
-	// be a token: it is sent as Claude Code sends one.
-	FromHelper bool
+	From  Source
 }
+
+// Source is what a Key's Value is, which says how it is sent.
+type Source int
+
+const (
+	// Console is an API key of the Claude Console, sent as x-api-key.
+	Console Source = iota
+	// Helper is what an apiKeyHelper printed, which may be a token: it is sent
+	// both ways, as Claude Code sends one.
+	Helper
+	// Plan is a token of a Claude plan, sent as Authorization: Bearer. What the
+	// agent asks of the model counts toward the plan's usage limits.
+	Plan
+)
 
 const (
 	host = "api.anthropic.com"
@@ -32,8 +48,11 @@ const (
 // API's servers fetch, call or run something is refused.
 func (k Key) Apply(spec *sandbox.Spec) error {
 	cred := policy.Credential{Name: credentialName, Host: host, Kind: policy.Header, Header: "x-api-key"}
-	if k.FromHelper {
+	switch k.From {
+	case Helper:
 		cred.Kind = policy.HeaderAndBearer
+	case Plan:
+		cred.Kind, cred.Header = policy.Bearer, ""
 	}
 	if err := spec.AddCredential(cred, k.Value); err != nil {
 		return err
