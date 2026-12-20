@@ -58,7 +58,7 @@ func TestAuditKeepsDecisions(t *testing.T) {
 	if code, _ := get(t, c, "GET", "https://example.com/a/b?q=12", ""); code != 200 {
 		t.Fatalf("allowed: %d", code)
 	}
-	if code, _ := get(t, c, "GET", "https://example.com/secret", ""); code != 403 {
+	if code, body := get(t, c, "GET", "https://example.com/secret?d=data", ""); code != 403 || !strings.Contains(body, "?d=data") {
 		t.Fatalf("refused: %d", code)
 	}
 	entries := waitResults(t, p.kept, 1)
@@ -73,7 +73,7 @@ func TestAuditKeepsDecisions(t *testing.T) {
 	if !allowed.Sent || allowed.Rule == nil || allowed.Host != "example.com" || allowed.Path != "/a/b" || allowed.QueryBytes != 4 {
 		t.Errorf("allowed: %+v", allowed)
 	}
-	if refused.Sent || refused.Rule != nil || !strings.Contains(refused.Reason, "no rule") {
+	if refused.Sent || refused.Rule != nil || !strings.Contains(refused.Reason, "no rule") || strings.Contains(refused.Reason, "?") {
 		t.Errorf("refused: %+v", refused)
 	}
 	var seq uint64
@@ -206,8 +206,19 @@ func TestAuditStreamBreaks(t *testing.T) {
 		t.Fatal(err)
 	}
 	near.Close()
-	if _, err := a.Record(context.Background(), audit.Entry{Start: &audit.Start{}}); err == nil {
-		t.Fatal("kept on a closed stream")
+	// Until Serve has taken the stream there is none to fail on.
+	for i := 0; ; i++ {
+		_, err := a.Record(context.Background(), audit.Entry{Start: &audit.Start{}})
+		if err == nil {
+			t.Fatal("kept on a closed stream")
+		}
+		if !errors.Is(err, audit.ErrNoRecorder) {
+			break
+		}
+		if i == 100 {
+			t.Fatal("the stream was never taken")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if _, err := a.Record(context.Background(), audit.Entry{Start: &audit.Start{}}); !errors.Is(err, audit.ErrNoRecorder) {
 		t.Errorf("after a break: %v, want ErrNoRecorder", err)

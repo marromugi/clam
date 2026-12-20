@@ -483,14 +483,16 @@ func (s *Sandbox) Stop() error {
 		s.stopStreams()
 	}
 	var errs []error
-	for _, vm := range []backend.VM{s.Agent, s.Gateway} {
-		if vm != nil {
-			errs = append(errs, stop(vm))
-		}
+	if s.Agent != nil {
+		errs = append(errs, stop(s.Agent))
 	}
-	// After the gateway: an entry it is writing is kept, or refused, first.
+	// With the agent gone the gateway has nothing more to keep; any entry
+	// after this is refused, and what it records not done.
 	if s.stopAudit != nil {
 		s.stopAudit()
+	}
+	if s.Gateway != nil {
+		errs = append(errs, stop(s.Gateway))
 	}
 	if s.audit != nil {
 		end := audit.End{}

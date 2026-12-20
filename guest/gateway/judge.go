@@ -109,13 +109,17 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		Sender: req.Sender, Method: req.Method, Scheme: req.Scheme, Host: req.Host, Port: req.Port, Path: req.Path,
 		QueryBytes: len(req.RawQuery), BodyBytes: len(req.Body),
 	}
-	// refuse keeps d as not sent; the answer is the same whether or not it
-	// was kept, as nothing went out.
-	refuse := func(code int, reason string) *http.Response {
+	// refuse keeps d as not sent, with reason, which must not quote the
+	// query or the body; the sender is told shown, or reason. The answer is
+	// the same whether or not d was kept, as nothing went out.
+	refuse := func(code int, reason string, shown ...string) *http.Response {
 		log.Printf("judge: %s %s %s: %s", req.Sender, req.Method, req.URL(), reason)
 		d.Reason = reason
 		if _, err := j.record(ctx, audit.Entry{Decision: &d}); err != nil {
 			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+		}
+		if len(shown) > 0 {
+			reason = shown[0]
 		}
 		return gatewayResponse(code, "clam: "+reason)
 	}
@@ -127,7 +131,9 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	} else {
 		var ok bool
 		if req, byURL, ok = j.granted.allow(req); !ok {
-			return refuse(http.StatusForbidden, "no rule allows "+req.Method+" "+req.URL().String())
+			bare := *req.URL()
+			bare.RawQuery = ""
+			return refuse(http.StatusForbidden, "no rule allows "+req.Method+" "+bare.String(), "no rule allows "+req.Method+" "+req.URL().String())
 		}
 		d.By = audit.ByHost
 		if byURL {
