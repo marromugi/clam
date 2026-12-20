@@ -25,6 +25,7 @@ Run from the repository root. Needs Java and `tla2tools.jar` (`TLA2TOOLS=<path>`
 | `HostRunsNothingFromVm` | the host runs no command a VM chose, such as the one that prints a key |
 | `StaysInSandbox` | an agent never holds or uses another sandbox's credential, nor is judged by another sandbox's rules |
 | `TerminalStaysInWindow` | nothing a VM writes to the host's terminal reaches past the window: clipboard, printing, files, the window's place and settings |
+| `AuditedBeforeSent` | nothing leaves through the gateway, and no grant takes effect, that the host's recorder did not keep first, even while the recorder cannot keep anything |
 
 ## Design choices
 
@@ -46,8 +47,9 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | Dynamically allowed hosts are opened, not passed through | `DynPassthrough = FALSE` | `dyn-passthrough` | `NoDataLeak` |
 | A name is resolved only once the request is allowed | `ResolveAfterCheck = TRUE` | `resolve-before-check` | `NoDnsLeak` |
 | Copying into the VM skips what the host's `.gitignore` names | `CopyInHonorsIgnore = TRUE` | `copy-in-env` | `NoSecretInVm` |
+| The gateway has the host's recorder keep a request or a grant before it goes out or takes effect, and refuses it otherwise (`docs/audit-log.md`) | `AuditFirst = TRUE` | `audit-after-send` | `AuditedBeforeSent` |
 
-Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-result link (`witness-search-link`), data to a domain the user allowed (`witness-user-domain`) and to an MCP server's host (`witness-mcp-data`), a granted URL's redirect (`witness-redirect`), a model API call with data and its key (`witness-model`), the user's key command run (`witness-key-command`), and drawing on the host's terminal (`witness-terminal`).
+Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-result link (`witness-search-link`), data to a domain the user allowed (`witness-user-domain`) and to an MCP server's host (`witness-mcp-data`), a granted URL's redirect (`witness-redirect`), a model API call with data and its key (`witness-model`), the user's key command run (`witness-key-command`), drawing on the host's terminal (`witness-terminal`), and the recorder stopping (`witness-recorder`).
 
 ## Not built yet
 
@@ -63,7 +65,7 @@ The model takes these as given. `host/backend/contract` tests them against a bac
 
 | Guarantee | Constant | Case |
 | --- | --- | --- |
-| The agent VM has no network interface; its only way out is its channel to the host | `VmHasNic = FALSE` | `vm-has-nic` |
+| The agent VM has no network interface; its only way out is its channel to the host | `VmHasNic = FALSE` | `vm-has-nic`, `vm-has-nic-unkept` |
 | The agent VM sees no host files, only the copy it was given | `VmSeesHostFiles = FALSE` | `vm-sees-host-files` |
 | A VM is reached only through its own channel | `SocketsIsolated = TRUE` | `sockets-shared` |
 
@@ -73,9 +75,9 @@ The design does not assume these never happen; it limits what they reach. Each i
 
 | Breach | Constant | What breaks | What still holds |
 | --- | --- | --- | --- |
-| The agent gets past the separation inside its VM | `BreakVmSeparation` | `SenderIsOrigin`: it sends as the MCP server (`vm-separation-broken`) | `StaysInSandbox` (`vm-separation-contained`) |
+| The agent gets past the separation inside its VM | `BreakVmSeparation` | `SenderIsOrigin`: it sends as the MCP server (`vm-separation-broken`) | `StaysInSandbox` (`vm-separation-contained`); `AuditedBeforeSent` (`vm-separation-audited`) |
 | The agent takes over the gateway's front for its own sender | `BreakGatewayFront` | nothing: a front holds no credentials and no network, and the judge knows the sender by which front a request came through (`gateway-front-taken`; in the code `TestFrontCannotClaimSender`); an unsplit gateway loses its credentials (`gateway-front-unsplit`) | every invariant |
-| The agent takes over the gateway's judge, which holds the credentials | `BreakGatewayJudge` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-judge-taken`) | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-judge-contained`); `NoPrivateReach`, because only the connector dials (`gateway-judge-no-private`). A shared gateway loses the first (`gateway-shared-judge-taken`), an unsplit one the second (`gateway-judge-unsplit`) |
+| The agent takes over the gateway's judge, which holds the credentials | `BreakGatewayJudge` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-judge-taken`); `AuditedBeforeSent`: what it sends need not be kept (`gateway-judge-unkept`). What was kept before stays kept | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-judge-contained`); `NoPrivateReach`, because only the connector dials (`gateway-judge-no-private`). A shared gateway loses the first (`gateway-shared-judge-taken`), an unsplit one the second (`gateway-judge-unsplit`) |
 
 ## Accepted by design
 
