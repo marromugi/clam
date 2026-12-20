@@ -30,6 +30,14 @@ type ControlReply struct {
 	Credential string `json:"credential,omitempty"`
 }
 
+// AuditReply answers each audit.Entry the gateway writes on its audit stream,
+// a JSON line each way: the host has kept the entry under Seq, or Error says
+// why it did not, and what the entry records must not happen.
+type AuditReply struct {
+	Seq   uint64 `json:"seq,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
 // Grant lets a sender GET more than its rules do. The host sends one for what
 // the user says: links in a prompt, and domains the user allows.
 type Grant struct {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"time"
 
+	"clam/audit"
 	"clam/protocol"
 )
 
@@ -50,10 +51,12 @@ func (j *Judge) takeControl(conn net.Conn) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(conn).Encode(j.control(line))
+	ctx, cancel := context.WithTimeout(context.Background(), auditWait)
+	defer cancel()
+	return json.NewEncoder(conn).Encode(j.control(ctx, line))
 }
 
-func (j *Judge) control(line []byte) protocol.ControlReply {
+func (j *Judge) control(ctx context.Context, line []byte) protocol.ControlReply {
 	var c protocol.Control
 	if err := json.Unmarshal(line, &c); err != nil {
 		// The error could quote a secret.
@@ -61,9 +64,16 @@ func (j *Judge) control(line []byte) protocol.ControlReply {
 	}
 	switch {
 	case c.Grant != nil && c.Secret == nil && !c.Refusals:
-		return j.granted.take(*c.Grant)
+		if c.Grant.Sender == "" {
+			return protocol.ControlReply{Error: "grant with no sender"}
+		}
+		refused, err := j.grant(ctx, audit.FromHost, checkGrant(c.Grant.Sender, c.Grant.URLs, c.Grant.Hosts))
+		if err != nil {
+			return protocol.ControlReply{Error: err.Error()}
+		}
+		return protocol.ControlReply{Refused: refused}
 	case c.Secret != nil && c.Grant == nil && !c.Refusals:
-		if err := j.takeSecret(*c.Secret); err != nil {
+		if err := j.takeSecret(ctx, *c.Secret); err != nil {
 			return protocol.ControlReply{Error: err.Error()}
 		}
 		return protocol.ControlReply{}

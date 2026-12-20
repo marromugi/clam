@@ -14,9 +14,11 @@ witness-model       | | CanUseModel
 witness-key-command | | CanRunKeyCommand
 witness-renew       | | CanRenewCredential
 witness-terminal    | | CanDraw
+witness-recorder    | | RecorderCanStop
 
 # Backend contract broken.
 vm-has-nic         | VmHasNic = TRUE        | NoDataLeak
+vm-has-nic-unkept  | VmHasNic = TRUE        | AuditedBeforeSent
 vm-sees-host-files | VmSeesHostFiles = TRUE | NoSecretInVm
 sockets-shared     | SocketsIsolated = FALSE | SenderIsOrigin
 
@@ -36,15 +38,18 @@ dyn-passthrough      | DynPassthrough = TRUE          | NoDataLeak
 resolve-before-check | ResolveAfterCheck = FALSE      | NoDnsLeak
 cred-host-echoes     | EchoHosts = {"github"}         | NoSecretInVm
 copy-in-env          | CopyInHonorsIgnore = FALSE     | NoSecretInVm
+audit-after-send     | AuditFirst = FALSE             | AuditedBeforeSent
 
 # Breaches: what breaks, and what still holds.
 vm-separation-broken       | BreakVmSeparation = TRUE                          | SenderIsOrigin
 vm-separation-contained    | BreakVmSeparation = TRUE                          | holds StaysInSandbox
+vm-separation-audited      | BreakVmSeparation = TRUE                          | holds AuditedBeforeSent
 gateway-front-taken        | BreakGatewayFront = TRUE                           | pass
 gateway-front-unsplit      | BreakGatewayFront = TRUE; GatewaySplit = FALSE     | NoSecretInVm
 gateway-judge-taken        | BreakGatewayJudge = TRUE                           | NoSecretInVm
 gateway-judge-contained    | BreakGatewayJudge = TRUE                           | holds StaysInSandbox
 gateway-judge-no-private   | BreakGatewayJudge = TRUE                           | holds NoPrivateReach
+gateway-judge-unkept       | BreakGatewayJudge = TRUE                           | AuditedBeforeSent
 gateway-judge-renews       | BreakGatewayJudge = TRUE                           | holds HostRunsNothingFromVm
 gateway-judge-unsplit      | BreakGatewayJudge = TRUE; GatewaySplit = FALSE     | NoPrivateReach
 gateway-shared-judge-taken | BreakGatewayJudge = TRUE; GatewayPerSandbox = FALSE | StaysInSandbox

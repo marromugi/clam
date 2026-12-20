@@ -246,3 +246,37 @@ func TestMCPHeldSenderLeavesAfterEarlyByte(t *testing.T) {
 		t.Errorf("server saw %q, want the refused request alone", got)
 	}
 }
+
+// Each send of a held request is kept before it goes, the second naming the
+// first, and the refusal that held it is kept as the first's result.
+func TestMCPHeldKeptEachSend(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 30)
+	answered := make(chan mcpAnswer, 1)
+	go func() { answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", mcpCall("search")) }()
+	p.refused(t)
+	p.give(t, "mcp-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	type send struct{ seq, again uint64 }
+	var sends []send
+	status := map[uint64]int{}
+	for _, e := range waitResults(t, p.kept, 2) {
+		if e.Decision != nil && e.Decision.Sent {
+			sends = append(sends, send{e.Seq, e.Decision.Again})
+		}
+		if e.Result != nil {
+			status[e.Result.Decision] = e.Result.Status
+		}
+	}
+	if len(sends) != 2 || sends[0].again != 0 || sends[1].again != sends[0].seq {
+		t.Fatalf("sends %+v, want two, the second naming the first", sends)
+	}
+	if status[sends[0].seq] != http.StatusUnauthorized || status[sends[1].seq] != http.StatusOK {
+		t.Errorf("results %v, want 401 for the first send and 200 for the second", status)
+	}
+	if n := len(server.list()); n != len(sends) {
+		t.Errorf("the server saw %d requests, %d kept", n, len(sends))
+	}
+}

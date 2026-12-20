@@ -12,7 +12,7 @@ bin/clam run -repo owner/name -push -- ./agent.sh
 bin/clam run -dir ./project -- ./agent.sh
 ```
 
-`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity`, `resume`, `list`, `delete` and `key`.
+`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity`, `resume`, `list`, `delete`, `log` and `key`.
 
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
@@ -30,7 +30,10 @@ Nothing comes back to this Mac. A sandbox's `/workspace` and `/home` (the agent'
 bin/clam list                        # name, when made, what it takes of the disk, and where from
 bin/clam resume clam-1a2b3c4d        # start it again where it left off
 bin/clam delete clam-1a2b3c4d        # take it and what is in it away
+bin/clam log clam-1a2b3c4d           # what it let out and was refused
 ```
+
+Each sandbox has an audit record on this Mac, `~/Library/Application Support/clam/audit/<name>.jsonl`: each run's start and end, the rules, grants and credentials the gateway was given (a credential by its name alone), and each request it decided, with where it went, the rule or grant that let it, the lengths of its query and body but not what is in them, and how it ended. The gateway sends nothing it could not have kept there first. `clam log -json` prints the entries as they are kept; `clam delete` takes the record away with the sandbox. Any program run on this Mac can read and change the file.
 
 `clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time.
 
@@ -154,22 +157,24 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `images/` | one Dockerfile for each image clam names: `claude` and `antigravity` for their harnesses, `git` for `-repo` |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
 | `policy` | what the host has each VM enforce: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials |
-| `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; and from the host to a running gateway, the grants and secrets it sends |
+| `audit` | what a sandbox's audit record holds, and the Recorder that keeps an entry before what it records is done |
+| `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; from the host to a running gateway, the grants and secrets it sends; and on the audit stream, the gateway's entries and the host's answers |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, a root of their own, PID and network namespaces, dropping privileges, a syscall filter, a socket only one uid may open |
 | `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace and `/home`. Trims both, kept volumes, before the agent starts and after it ends; on SIGTERM ends the agent first. Starts each stdio MCP server, confined the same way as a uid of its own, for each connection the agent opens to its socket |
 | `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, leaving any the host set |
 | `guest/agent/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent, and each stdio MCP server, reaches it at `127.0.0.1:3128` in its own network namespace |
-| `guest/gateway` | the gateway's processes. The channel hands each stream from the host to its sender's front, or, with a grant, a secret or the host's question for refused credentials, to the judge; a front, one per sender, terminates its sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge takes the sender from which front's socket a request came on, never from what the front says, decides it by that sender's rules and grants, and sends a request rebuilt from what the front read, with the rule's credential, holding it while the host renews a refused one; the connector opens TCP to public addresses only |
+| `guest/gateway` | the gateway's processes. The channel hands each stream from the host to its sender's front, or, with a grant, a secret or the host's question for refused credentials, to the judge; a front, one per sender, terminates its sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge takes the sender from which front's socket a request came on, never from what the front says, decides it by that sender's rules and grants, has the host keep the decision in the sandbox's audit record, and sends a request rebuilt from what the front read, with the rule's credential, holding it while the host renews a refused one; the connector opens TCP to public addresses only |
 | `guest/gateway/init` | PID 1 of the gateway VM: starts the channel, a front per sender, the judge and the connector, each as its own uid with no privileges; only the connector has a network |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, volumes kept apart from VMs, stop |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
-| `host/sandbox` | keeps sandboxes in volumes, and lists and deletes them; starts a sandbox's two VMs on them and waits for the agent; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets, and asks it which credential a server refused; makes each sandbox's CA. It knows nothing of the services the agent reaches or the program it runs |
+| `host/sandbox` | keeps sandboxes in volumes, and lists and deletes them; starts a sandbox's two VMs on them and waits for the agent; keeps what the gateway's audit stream carries in the sandbox's record; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets, and asks it which credential a server refused; makes each sandbox's CA. It knows nothing of the services the agent reaches or the program it runs |
 | `host/provider/github` | a clone of a GitHub repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token |
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
 | `host/provider/google` | the Gemini API's generateContent, the same way |
 | `host/harness/claude` | Claude Code as the agent: its command, environment and first state, and the key Claude Code's `apiKeyHelper` prints |
 | `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
+| `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |
 | `host/mcp` | the agent's MCP servers reached over the network: their rules and tokens, and the renewal of OAuth tokens while the sandbox runs |
 | `host/mcp/oauth` | OAuth with a remote MCP server's authorization server, on the host: discovery, registration, the browser and PKCE, refresh, and the tokens kept in the keychain, one process refreshing at a time |
 | `host/credential` | where a secret is looked for: the environment, the keychain, then the user |

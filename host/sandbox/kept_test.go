@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	hostaudit "clam/host/audit"
 	"clam/host/backend"
 )
 
@@ -87,8 +88,20 @@ func TestKept(t *testing.T) {
 		t.Error("deleted a sandbox in use")
 	}
 	held.Close()
+	record, err := hostaudit.Path(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := hostaudit.Open(record); err != nil {
+		t.Fatal(err)
+	} else {
+		r.Close()
+	}
 	if err := Delete(ctx, b, first); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(record); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("audit record of %s after Delete: %v", first, err)
 	}
 	dir, _ := lockDir()
 	if _, err := os.Stat(filepath.Join(dir, first+".lock")); !errors.Is(err, fs.ErrNotExist) {

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"clam/audit"
 	"clam/guest/gateway"
 	"clam/host/backend"
 	"clam/host/mcp"
@@ -60,7 +61,8 @@ func startRenewing(t *testing.T, srv *oauthtest.Server, k *oauth.Keeper, first o
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, addr.String())
 		},
-		TLS: &tls.Config{RootCAs: pool},
+		TLS:   &tls.Config{RootCAs: pool},
+		Audit: &audit.Memory{},
 	}
 	dir, err := os.MkdirTemp("/tmp", "renew")
 	if err != nil {

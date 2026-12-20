@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"clam/audit"
+	hostaudit "clam/host/audit"
 	"clam/host/backend"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
@@ -83,6 +85,7 @@ func Test(t *testing.T, b backend.Backend, image string) {
 	if files := holding(t, filepath.Join(dir, "gw-disk"), token); len(files) > 0 {
 		t.Errorf("the token is on the gateway VM's disk: %q", files)
 	}
+	checkAudit(t, filepath.Join(dir, "audit.jsonl"))
 	if checks < 19 {
 		t.Errorf("only %d checks ran", checks)
 	}
@@ -558,6 +561,41 @@ func run(t *testing.T, b backend.Backend, dir string, spec sandbox.Spec, args ..
 	return s.Gateway, len(checks)
 }
 
+// checkAudit fails unless the record at path, of Test's run, holds the
+// run's start, the user's grant, the token's arrival, a request sent to
+// example.com with it and its result, and nothing of the token's value.
+func checkAudit(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(token)) {
+		t.Error("the token's value is in the audit record")
+	}
+	var start, grant, secret, sent, result bool
+	for e, err := range hostaudit.Read(path) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case e.Start != nil:
+			start = true
+		case e.Grant != nil:
+			grant = grant || e.Grant.From == audit.FromHost
+		case e.Secret != nil:
+			secret = secret || e.Secret.Credential == "token"
+		case e.Decision != nil:
+			sent = sent || e.Decision.Sent && e.Decision.Host == "example.com" && e.Decision.Credential == "token"
+		case e.Result != nil:
+			result = result || e.Result.Status == 200
+		}
+	}
+	if !start || !grant || !secret || !sent || !result {
+		t.Errorf("audit record: start %v, grant %v, secret %v, sent %v, result %v:\n%s", start, grant, secret, sent, result, b)
+	}
+}
+
 // holding returns the files below dir that hold want.
 func holding(t *testing.T, dir, want string) []string {
 	t.Helper()
@@ -614,6 +652,7 @@ func prepare(t *testing.T, ctx context.Context, b backend.Backend, dir string, s
 		}
 	})
 	spec.Name = name
+	spec.AuditPath = filepath.Join(dir, "audit.jsonl")
 	bin := filepath.Join(dir, "bin")
 	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")
 	build(t, ctx, "clam/guest/agent/init", spec.AgentInit)

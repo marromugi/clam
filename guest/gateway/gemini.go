@@ -29,7 +29,9 @@ func checkGemini(req Request) error {
 		return fmt.Errorf("gemini: path %.100q: want a model's generateContent or streamGenerateContent", req.Path)
 	}
 	if !slices.Contains(geminiQueries, req.RawQuery) {
-		return fmt.Errorf("gemini: query %.100q not allowed", req.RawQuery)
+		// The query is not quoted: the reason is kept in the audit record,
+		// which keeps no query.
+		return fmt.Errorf("gemini: a query other than one of %q", geminiQueries)
 	}
 	body, err := jsonBody(req)
 	if err != nil {

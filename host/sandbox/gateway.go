@@ -30,9 +30,14 @@ func ToGateway(ctx context.Context, gw backend.VM) func(Stream) {
 // listener there answers the header: until then nothing of the stream has
 // been sent, so nothing is lost.
 func openStream(ctx context.Context, vm backend.VM, h protocol.Header) (net.Conn, error) {
+	return dialStream(ctx, vm.Dial, h)
+}
+
+// dialStream is openStream on the channel dial opens.
+func dialStream(ctx context.Context, dial func(context.Context) (net.Conn, error), h protocol.Header) (net.Conn, error) {
 	wait := backoff{}
 	for {
-		c, err := vm.Dial(ctx)
+		c, err := dial(ctx)
 		if err == nil {
 			c.SetDeadline(time.Now().Add(10 * time.Second))
 			err = protocol.WriteHeader(c, h)

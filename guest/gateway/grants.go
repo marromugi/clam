@@ -2,12 +2,12 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
-
-	"clam/protocol"
 )
 
 // grants is what senders may GET beyond the rules.
@@ -45,35 +45,92 @@ func canonical(raw string) (string, error) {
 	return Request{Scheme: u.Scheme, Host: host, Port: p, Path: path, RawQuery: u.RawQuery}.URL().String(), nil
 }
 
-func (g *grants) addURL(sender, raw string) error {
-	to, err := canonical(raw)
-	if err != nil {
-		return err
+// grant is what a sender is to be let GET, checked and canonical, and what of
+// it was refused, with why.
+type grant struct {
+	sender      string
+	urls, hosts []string
+	refused     map[string]string
+}
+
+// checkGrant reads urls and hosts as a grant for sender.
+func checkGrant(sender string, urls, hosts []string) grant {
+	g := grant{sender: sender, refused: map[string]string{}}
+	for _, raw := range urls {
+		to, err := canonical(raw)
+		if err == nil && len(to) > maxGrantURL {
+			err = refuse("longer than %d bytes", maxGrantURL)
+		}
+		if err != nil {
+			g.refused[raw] = err.Error()
+			continue
+		}
+		g.urls = append(g.urls, to)
 	}
+	for _, raw := range hosts {
+		host, port, err := splitHostPort(raw, 443)
+		if err == nil && port != 443 {
+			err = refuse("port %d", port)
+		}
+		if err != nil {
+			g.refused[raw] = err.Error()
+			continue
+		}
+		g.hosts = append(g.hosts, host)
+	}
+	return g
+}
+
+// maxGrantURL bounds one URL a grant allows.
+const maxGrantURL = 8 << 10
+
+// parts splits a into grants of at most n bytes each of URLs, hosts and what
+// was refused, each refused link and its reason cut as a Decision's path and
+// reason are.
+func (a grant) parts(n int) []grant {
+	var parts []grant
+	cur, size := grant{sender: a.sender}, 0
+	next := func(l int) {
+		if size+l > n && size > 0 {
+			parts = append(parts, cur)
+			cur, size = grant{sender: a.sender}, 0
+		}
+		size += l
+	}
+	for _, raw := range slices.Sorted(maps.Keys(a.refused)) {
+		k, v := cut(raw, maxKeptPath), cut(a.refused[raw], maxKeptReason)
+		next(len(k) + len(v))
+		if cur.refused == nil {
+			cur.refused = map[string]string{}
+		}
+		cur.refused[k] = v
+	}
+	for _, u := range a.urls {
+		next(len(u))
+		cur.urls = append(cur.urls, u)
+	}
+	for _, h := range a.hosts {
+		next(len(h))
+		cur.hosts = append(cur.hosts, h)
+	}
+	return append(parts, cur)
+}
+
+// empty: nothing of the grant is allowed, nor refused.
+func (a grant) empty() bool { return len(a.urls)+len(a.hosts)+len(a.refused) == 0 }
+
+func (g *grants) add(a grant) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.urls == nil {
-		g.urls = map[target]bool{}
+		g.urls, g.hosts = map[target]bool{}, map[target]bool{}
 	}
-	g.urls[target{sender, to}] = true
-	return nil
-}
-
-func (g *grants) addHost(sender, raw string) error {
-	host, port, err := splitHostPort(raw, 443)
-	if err != nil {
-		return err
+	for _, u := range a.urls {
+		g.urls[target{a.sender, u}] = true
 	}
-	if port != 443 {
-		return refuse("port %d", port)
+	for _, h := range a.hosts {
+		g.hosts[target{a.sender, h}] = true
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.hosts == nil {
-		g.hosts = map[target]bool{}
-	}
-	g.hosts[target{sender, host}] = true
-	return nil
 }
 
 // allow returns the request to send for req if a grant covers it, and whether
@@ -96,44 +153,25 @@ func (g *grants) allow(req Request) (out Request, byURL, ok bool) {
 	return req, false, false
 }
 
-// addRedirect grants req's sender where resp, the answer to a granted URL,
-// redirects, if that is https on the same host, a leading "www." aside. Other
-// hosts, subdomains included, may be someone else's.
-func (g *grants) addRedirect(req Request, resp *http.Response) error {
+// redirect is where resp, the answer to a granted URL, redirects, if that is
+// https on the same host, a leading "www." aside, for req's sender to be
+// granted. Other hosts, subdomains included, may be someone else's.
+func redirect(req Request, resp *http.Response) (string, bool, error) {
 	switch resp.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
 		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 	default:
-		return nil
+		return "", false, nil
 	}
 	to, err := req.URL().Parse(resp.Header.Get("Location"))
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	site := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
 	if to.Scheme != "https" || site(to.Hostname()) != site(req.Host) {
-		return nil
+		return "", false, nil
 	}
-	return g.addURL(req.Sender, to.String())
-}
-
-// take adds add and reports what of it was refused.
-func (g *grants) take(add protocol.Grant) protocol.ControlReply {
-	if add.Sender == "" {
-		return protocol.ControlReply{Error: "grant with no sender"}
-	}
-	refused := map[string]string{}
-	for _, u := range add.URLs {
-		if err := g.addURL(add.Sender, u); err != nil {
-			refused[u] = err.Error()
-		}
-	}
-	for _, h := range add.Hosts {
-		if err := g.addHost(add.Sender, h); err != nil {
-			refused[h] = err.Error()
-		}
-	}
-	return protocol.ControlReply{Refused: refused}
+	return to.String(), true, nil
 }
 
 // linksAt returns the strings at path in the JSON document doc. path names a

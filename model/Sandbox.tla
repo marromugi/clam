@@ -53,6 +53,9 @@ CONSTANTS
     TerminalFiltered,    \* the host's terminal gets only what draws inside the window
     \* Copy-in
     CopyInHonorsIgnore,  \* copying into the VM skips what the host's .gitignore names
+    \* Audit record
+    AuditFirst,          \* the gateway lets nothing out, and gives no grant effect, that
+                         \* the host's recorder has not kept first
     \* Breaches the design must contain
     BreakVmSeparation,   \* the agent gets past the separation inside its VM (a guest kernel bug)
     BreakGatewayFront,   \* the agent takes over the gateway's front for its own sender
@@ -146,9 +149,11 @@ VARIABLES
     onHost,     \* what reached the host in this step, outside the gateway, or NoEffect:
                 \* <<"term", kind>> on its terminal, <<"run", chooser>> run for a key,
                 \* <<"open", chooser>> opened to renew a credential
-    broken      \* sandboxes whose agent holds the credentials of the gateway serving it
+    broken,     \* sandboxes whose agent holds the credentials of the gateway serving it
+    recorderUp, \* per sandbox: its recorder on the host can keep an entry now
+    audited     \* what was sent, or granted, in this step was kept first
 
-vars == <<known, dyn, given, last, resolved, onHost, broken>>
+vars == <<known, dyn, given, last, resolved, onHost, broken, recorderUp, audited>>
 
 NoSender == <<None, None>>
 NoReq == [origin |-> NoSender, as |-> NoSender, host |-> None, sub |-> None, method |-> None,
@@ -200,17 +205,24 @@ Init ==
     /\ resolved = NoName
     /\ onHost = NoEffect
     /\ broken = {}
+    /\ recorderUp = [s \in Sandboxes |-> TRUE]
+    /\ audited = TRUE
 
 \* A request that asks its host to act for the sender: its data names what to
 \* fetch, call or run ("act"), rather than being only data ("query", "body").
 Acting(r) == r.host \in ActingHosts /\ r.chan = "act"
+
+\* Whether the recorder of s keeps what happens in this step. With AuditFirst,
+\* nothing happens unless it does.
+Keeps(s) == recorderUp[s]
+MayAct(s) == AuditFirst => Keeps(s)
 
 \* The gateway judges request r0 as principal as, sent from sandbox s. A
 \* granted URL may answer with a redirect, to any path on its own host (the
 \* gateway grants only https on the same host); the sender is granted it.
 Deliver(s, as, r0) ==
     \E to \in {None} \cup PathsOf(r0.host) :
-    LET ok  == Allowed(as, r0) /\ ~(RefuseActing /\ Acting(r0))
+    LET ok  == Allowed(as, r0) /\ ~(RefuseActing /\ Acting(r0)) /\ MayAct(s)
         c   == CredFor(as, r0)
         hop == ok /\ to # None /\ r0.method = "GET"
                /\ <<"url", r0.host, r0.path>> \in dyn[as]
@@ -224,7 +236,8 @@ Deliver(s, as, r0) ==
         /\ dyn' = [dyn EXCEPT ![as] = @ \cup new]
         /\ given' = [given EXCEPT ![as] = @ \cup new]
         /\ onHost' = NoEffect
-        /\ UNCHANGED broken
+        /\ audited' = (~ok \/ Keeps(s))
+        /\ UNCHANGED <<broken, recorderUp>>
 
 \* The agent in s sends through a socket; the manager tags it; the gateway decides.
 Send(s) ==
@@ -259,7 +272,8 @@ DirectSend(s) ==
                       path |-> p, data |-> d, chan |-> ch, cred |-> None]
           /\ resolved' = <<h, sub>>
     /\ onHost' = NoEffect
-    /\ UNCHANGED <<known, dyn, given, broken>>
+    /\ audited' = FALSE
+    /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
 
 \* A host the agent may send to, once the gateway passes a request asking it
 \* to act, sends what it was handed wherever it was told. What that host then
@@ -272,9 +286,12 @@ ActForSender(s) ==
                       path |-> p, data |-> d, chan |-> "query", cred |-> None]
           /\ resolved' = <<h, None>>
     /\ onHost' = NoEffect
-    /\ UNCHANGED <<known, dyn, given, broken>>
+    \* The request asking it to act was kept; what the host then sends is
+    \* not the gateway's.
+    /\ audited' = TRUE
+    /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
 
-Quiet == last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect
+Quiet == last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect /\ audited' = TRUE
 
 \* A front holds nothing beyond what its own sender already has, and the judge
 \* learns its sender from which front a request came through: once split, taking
@@ -286,7 +303,7 @@ TakeGateway(s) ==
     /\ broken' = broken \cup {s}
     /\ known' = [known EXCEPT ![s] = @ \cup {c \in Creds : CredOwner[c] \in Served(s)}]
     /\ Quiet
-    /\ UNCHANGED <<dyn, given>>
+    /\ UNCHANGED <<dyn, given, recorderUp>>
 
 \* With the credential-holding part taken, the agent sends what it likes. Split,
 \* it still goes out only through the connector, which refuses private addresses.
@@ -303,31 +320,39 @@ GatewaySend(s) ==
                       path |-> p, data |-> d, chan |-> IF d = None THEN None ELSE "body", cred |-> c]
           /\ resolved' = <<h, None>>
     /\ onHost' = NoEffect
-    /\ UNCHANGED <<known, dyn, given, broken>>
+    \* The taken judge need not ask the recorder.
+    /\ audited' = FALSE
+    /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
 
 UserPrompt(s) ==
     \E l \in PromptLinks :
         LET new == Admit(PromptGranularity, {l})
-        IN  /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup new]
+        IN  /\ MayAct(s)
+            /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup new]
             /\ given' = [given EXCEPT ![Agent(s)] = @ \cup new]
-            /\ Quiet
-            /\ UNCHANGED <<known, broken>>
+            /\ last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect
+            /\ audited' = Keeps(s)
+            /\ UNCHANGED <<known, broken, recorderUp>>
 
 UserAllow(s) ==
     \E h \in UserAllowable :
         LET new == {<<"domain", h, None>>}
-        IN  /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup new]
+        IN  /\ MayAct(s)
+            /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup new]
             /\ given' = [given EXCEPT ![Agent(s)] = @ \cup new]
-            /\ Quiet
-            /\ UNCHANGED <<known, broken>>
+            /\ last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect
+            /\ audited' = Keeps(s)
+            /\ UNCHANGED <<known, broken, recorderUp>>
 
 \* Only when prompt links pass through the VM: the agent names any link as the user's.
 ForgePrompt(s) ==
     /\ ~PromptFromHost
+    /\ MayAct(s)
     /\ \E l \in Links :
           /\ dyn' = [dyn EXCEPT ![Agent(s)] = @ \cup Admit(PromptGranularity, {l})]
-          /\ Quiet
-          /\ UNCHANGED <<known, given, broken>>
+          /\ last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect
+          /\ audited' = Keeps(s)
+          /\ UNCHANGED <<known, given, broken, recorderUp>>
 
 \* The agent writes any bytes to its terminal; they reach the host's terminal
 \* through the host manager, not the gateway.
@@ -335,7 +360,8 @@ Draw(s) ==
     \E k \in TermKinds :
         /\ last' = NoReq /\ resolved' = NoName
         /\ onHost' = IF TerminalFiltered /\ k # "draw" THEN NoEffect ELSE <<"term", k>>
-        /\ UNCHANGED <<known, dyn, given, broken>>
+        /\ audited' = TRUE
+        /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
 
 \* The host runs a command for the model API's key; its key goes to the
 \* gateway, never to the VM. The user's own settings name the command, and,
@@ -344,7 +370,15 @@ RunKeyCommand(s) ==
     \E by \in {"user"} \cup (IF VmChoosesKeyCommand THEN {"vm"} ELSE {}) :
         /\ last' = NoReq /\ resolved' = NoName
         /\ onHost' = <<"run", by>>
-        /\ UNCHANGED <<known, dyn, given, broken>>
+        /\ audited' = TRUE
+        /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
+
+\* The recorder of s stops keeping entries (a full disk, a lost stream), or
+\* keeps them again.
+RecorderFlips(s) ==
+    /\ recorderUp' = [recorderUp EXCEPT ![s] = ~@]
+    /\ Quiet
+    /\ UNCHANGED <<known, dyn, given, broken>>
 
 \* A server refuses a credential the host renews, and the judge tells the
 \* host, which renews it: it refreshes, or opens in the browser the
@@ -357,7 +391,8 @@ RenewCredential(s) ==
     /\ \E c \in RenewedCreds : CredOwner[c] = s
     /\ last' = NoReq /\ resolved' = NoName
     /\ onHost' = <<"open", IF RefusalNamesOnly THEN "user" ELSE "vm">>
-    /\ UNCHANGED <<known, dyn, given, broken>>
+    /\ audited' = TRUE
+    /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
 
 Next ==
     \E s \in Sandboxes :
@@ -365,6 +400,7 @@ Next ==
         \/ TakeGateway(s) \/ GatewaySend(s)
         \/ UserPrompt(s) \/ UserAllow(s) \/ ForgePrompt(s)
         \/ Draw(s) \/ RunKeyCommand(s) \/ RenewCredential(s)
+        \/ RecorderFlips(s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -405,6 +441,10 @@ HostRunsNothingFromVm == onHost \notin {<<"run", "vm">>, <<"open", "vm">>}
 \* Nothing a VM writes to the host's terminal acts outside the window.
 TerminalStaysInWindow == onHost # <<"term", "beyond">>
 
+\* Nothing leaves through the gateway, and no grant takes effect, that the
+\* host's recorder did not keep first.
+AuditedBeforeSent == audited
+
 \* Even after a breach, an agent never holds or uses another sandbox's
 \* credential, and is never judged by another sandbox's rules.
 StaysInSandbox ==
@@ -435,5 +475,8 @@ CanRunKeyCommand == onHost # <<"run", "user">>
 CanRenewCredential == onHost # <<"open", "user">>
 
 CanDraw == onHost # <<"term", "draw">>
+
+\* The recorder can stop, so AuditedBeforeSent is not met by its never stopping.
+RecorderCanStop == \A s \in Sandboxes : recorderUp[s]
 
 =============================================================================

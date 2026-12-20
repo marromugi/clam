@@ -13,6 +13,7 @@ import (
 	"slices"
 	"syscall"
 
+	"clam/host/audit"
 	"clam/host/backend"
 )
 
@@ -126,6 +127,7 @@ func Delete(ctx context.Context, b backend.Backend, name string) error {
 			errs = append(errs, b.DeleteVolume(ctx, name+v))
 		}
 	}
+	errs = append(errs, audit.Remove(name))
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
