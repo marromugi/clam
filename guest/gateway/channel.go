@@ -10,7 +10,8 @@ import (
 )
 
 // Channel takes every stream the host opens and hands it on whole, header
-// included: a Control to Judge, a sender's stream to that sender's Front. A
+// included: a Control to Judge, the audit stream to Judge's AuditStream, a
+// sender's stream to that sender's Front. A
 // Front reads what its sender sends and may be taken over by it, so no Control
 // and no other sender's stream passes through it. Channel reads only
 // headers, which the host writes.
@@ -19,6 +20,8 @@ type Channel struct {
 	Fronts map[string]func(ctx context.Context) (net.Conn, error)
 	// Control opens connections to Judge.ServeControl.
 	Control func(ctx context.Context) (net.Conn, error)
+	// Audit opens connections to the judge's AuditStream.Serve.
+	Audit func(ctx context.Context) (net.Conn, error)
 }
 
 // Serve hands on each stream on l until l is closed.
@@ -40,8 +43,11 @@ func (c *Channel) handle(conn net.Conn) {
 		return
 	}
 	dial, ok := c.Fronts[h.Sender]
-	if h.Control {
+	switch {
+	case h.Control:
 		dial, ok = c.Control, true
+	case h.Audit:
+		dial, ok = c.Audit, c.Audit != nil
 	}
 	if !ok {
 		log.Printf("channel: no front for sender %q", h.Sender)

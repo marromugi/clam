@@ -3,8 +3,11 @@ package gateway
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"clam/audit"
 )
 
 func TestCheckPush(t *testing.T) {
@@ -40,12 +43,17 @@ func TestCheckPush(t *testing.T) {
 		{"no flush", line(update(prefix+"x") + "\x00"), false},
 		{"empty", "", false},
 	} {
-		if err := checkPush(Request{Body: []byte(c.body)}); (err == nil) != c.ok {
+		if _, err := checkPush(Request{Body: []byte(c.body)}); (err == nil) != c.ok {
 			t.Errorf("%s: %v, want ok = %v", c.name, err, c.ok)
 		}
 	}
+	updates, err := checkPush(Request{Body: []byte(line("shallow "+a) + line(update(prefix+"x")+"\x00 atomic") + line(update(prefix+"y")+"\n") + "0000PACK")})
+	want := []audit.RefUpdate{{Ref: prefix + "x", Old: a, New: b}, {Ref: prefix + "y", Old: a, New: b}}
+	if err != nil || !slices.Equal(updates, want) {
+		t.Errorf("updates %+v, %v; want %+v", updates, err, want)
+	}
 	zipped := Request{Header: http.Header{"Content-Encoding": {"gzip"}}, Body: []byte("0000")}
-	if checkPush(zipped) == nil {
+	if _, err := checkPush(zipped); err == nil {
 		t.Error("compressed push accepted unread")
 	}
 }

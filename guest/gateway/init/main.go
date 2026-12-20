@@ -8,7 +8,8 @@
 //   - the judge, which holds the rules, grants and credentials, in a network namespace of
 //     its own with only lo, as are the ones below. Each sender's front alone
 //     can send it requests, on a socket of that sender's, the channel alone
-//     grants and secrets;
+//     grants and secrets and the host's audit stream, on which the judge has
+//     the host keep what it lets out before it lets it out;
 //   - a front per sender, which reads that sender's streams and holds the CA
 //     key, which gateway-init removes from disk once open;
 //   - the channel, which takes the streams the host opens on
@@ -49,6 +50,7 @@ const (
 	LogDir        = "/var/log/clam"
 	connectSocket = "/run/clam/connector.sock"
 	controlSocket = "/run/clam/control.sock"
+	auditSocket   = "/run/clam/audit.sock"
 )
 
 // judgeSocket is where sender's front sends the judge Requests, frontSocket
@@ -133,6 +135,10 @@ func run(policyPath string) error {
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err)
 	}
+	auditLn, err := confine.ListenUnix(auditSocket, g.Channel.UID, g.Channel.GID)
+	if err != nil {
+		return fmt.Errorf("audit socket: %w", err)
+	}
 	type process struct {
 		name    string
 		id      policy.Identity
@@ -140,7 +146,7 @@ func run(policyPath string) error {
 		files   []*os.File
 		network bool
 	}
-	judge := process{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{controlLn}, false}
+	judge := process{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{controlLn, auditLn}, false}
 	var fronts []process
 	for _, sender := range senders(g) {
 		id := g.Fronts[sender]
@@ -280,7 +286,7 @@ func dialer(path string) func(ctx context.Context) (net.Conn, error) {
 // runChannel serves the VM's channel on fd 3, with a front for each of
 // senders.
 func runChannel(senders []string) {
-	c := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dialer(controlSocket)}
+	c := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dialer(controlSocket), Audit: dialer(auditSocket)}
 	for _, sender := range senders {
 		c.Fronts[sender] = dialer(frontSocket(sender))
 	}
@@ -296,17 +302,19 @@ func runFront(sender string) {
 	log.Fatalf("front %s: %v", sender, f.Serve(listener(3, "front")))
 }
 
-// runJudge serves the control socket on fd 3 and, from fd 4 on, each
-// sender's judge socket, in the order senders gives, with the rules in
-// policyPath.
+// runJudge serves the control socket on fd 3, the audit socket on fd 4 and,
+// from fd 5 on, each sender's judge socket, in the order senders gives, with
+// the rules in policyPath.
 func runJudge(policyPath string) {
 	g, err := policy.ReadGateway(policyPath)
 	if err != nil {
 		log.Fatalf("judge: %v", err)
 	}
-	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, Dial: gateway.DialVia(connectSocket)}
+	stream := &gateway.AuditStream{}
+	go func() { log.Fatalf("judge: audit: %v", stream.Serve(listener(4, "audit"))) }()
+	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, Dial: gateway.DialVia(connectSocket), Audit: stream}
 	for i, sender := range senders(g) {
-		l := listener(uintptr(4+i), "judge "+sender)
+		l := listener(uintptr(5+i), "judge "+sender)
 		go func() { log.Fatalf("judge: %s: %v", sender, j.Serve(sender, l)) }()
 	}
 	log.Fatalf("judge: control: %v", j.ServeControl(listener(3, "control")))

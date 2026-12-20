@@ -5,8 +5,8 @@
 // opens a stream, the relay takes one, writes a Header naming the sender, and
 // from then on the connection carries that stream's bytes both ways. The host
 // reads nothing from the VM but this header before handing the stream on. A
-// gateway VM's streams are the host's to open: for a sender, or with a
-// Control.
+// gateway VM's streams are the host's to open: for a sender, with a Control,
+// or the one the gateway writes its audit entries on.
 package protocol
 
 import (
@@ -26,17 +26,21 @@ const MaxHeader = 256
 
 var senderName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// Header opens a stream: a sender's, or one that carries a Control
-// from the host to the gateway.
+// Header opens a stream: a sender's, one that carries a Control from the
+// host to the gateway, or the gateway's audit stream.
 type Header struct {
 	Sender  string `json:"sender,omitempty"`
 	Control bool   `json:"control,omitempty"`
+	Audit   bool   `json:"audit,omitempty"`
 }
 
 func (h Header) validate() error {
-	if h.Control {
+	switch {
+	case h.Control && h.Audit:
+		return errors.New("a stream both control and audit")
+	case h.Control || h.Audit:
 		if h.Sender != "" {
-			return fmt.Errorf("a control stream with sender %q", h.Sender)
+			return fmt.Errorf("a control or audit stream with sender %q", h.Sender)
 		}
 		return nil
 	}

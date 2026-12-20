@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"clam/audit"
 	"clam/policy"
 )
 
@@ -27,11 +28,17 @@ type Judge struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// TLS is the client TLS config for upstreams; nil is the system's.
 	TLS *tls.Config
+	// Audit keeps what the judge lets out, before it does. Without it nothing
+	// is let out.
+	Audit audit.Recorder
 
 	granted   grants
 	secrets   secrets
 	once      sync.Once
 	transport *http.Transport
+
+	rulesMu   sync.Mutex
+	rulesKept bool
 }
 
 // maxRequestLine bounds one Request as Front writes it: the body, in base64,
@@ -93,41 +100,65 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 
 // Decide sends req if a rule or a grant allows it and returns the upstream's
 // response, or a response of the gateway's own: 403 when nothing allows it,
-// 502 when it cannot be sent. Links a rule's ResultLinks names in the response,
-// and where a granted URL redirects on its own site, are granted by the time
-// Decide returns.
+// 502 when it cannot be sent, 503 when it cannot be kept in the audit record.
+// Links a rule's ResultLinks names in the response, and where a granted URL
+// redirects on its own site, are granted by the time Decide returns. The
+// request's Result is kept once its response's body is closed.
 func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
+	d := audit.Decision{
+		Sender: req.Sender, Method: req.Method, Scheme: req.Scheme, Host: req.Host, Port: req.Port, Path: req.Path,
+		QueryBytes: len(req.RawQuery), BodyBytes: len(req.Body),
+	}
+	// refuse keeps d as not sent; the answer is the same whether or not it
+	// was kept, as nothing went out.
+	refuse := func(code int, reason string) *http.Response {
+		log.Printf("judge: %s %s %s: %s", req.Sender, req.Method, req.URL(), reason)
+		d.Reason = reason
+		if _, err := j.record(ctx, audit.Entry{Decision: &d}); err != nil {
+			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+		}
+		return gatewayResponse(code, "clam: "+reason)
+	}
+	var rule policy.Rule
 	byURL := false
 	// Under a grant rule stays empty: no credential, no links to read.
-	rule, ok := Match(j.Rules, req)
-	if !ok {
+	if i := match(j.Rules, req); i >= 0 {
+		rule, d.Rule = j.Rules[i], &i
+	} else {
+		var ok bool
 		if req, byURL, ok = j.granted.allow(req); !ok {
-			log.Printf("judge: %s %s %s: no rule", req.Sender, req.Method, req.URL())
-			return gatewayResponse(http.StatusForbidden, "clam: no rule allows "+req.Method+" "+req.URL().String())
+			return refuse(http.StatusForbidden, "no rule allows "+req.Method+" "+req.URL().String())
+		}
+		d.By = audit.ByHost
+		if byURL {
+			d.By = audit.ByURL
 		}
 	}
 	if rule.GitPush {
-		if err := checkPush(req); err != nil {
-			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
-			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
+		updates, err := checkPush(req)
+		if err != nil {
+			return refuse(http.StatusForbidden, err.Error())
 		}
+		d.Push = updates
 	}
 	if check := actingCheck(rule, req.Host); check != nil {
 		if err := check(req); err != nil {
-			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
-			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
+			return refuse(http.StatusForbidden, err.Error())
 		}
+	}
+	if rule.MCP {
+		d.MCP = mcpCalls(req)
 	}
 	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
 	if err != nil {
-		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
+		return refuse(http.StatusBadGateway, err.Error())
 	}
 	out.Header = req.Header.Clone()
 	if rule.Credential != "" {
 		if err := j.authorize(out, req, rule.Credential); err != nil {
-			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
-			return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
+			return refuse(http.StatusBadGateway, err.Error())
 		}
+		d.Credential = rule.Credential
 	}
 	if len(rule.ResultLinks) > 0 {
 		out.Header.Set("Accept-Encoding", "identity")
@@ -136,11 +167,21 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	if len(req.Body) == 0 {
 		out.Body = http.NoBody
 	}
+
+	d.Sent = true
+	seq, err := j.record(ctx, audit.Entry{Decision: &d})
+	if err != nil {
+		log.Printf("judge: %s %s %s: not sent: %v", req.Sender, req.Method, req.URL(), err)
+		return gatewayResponse(http.StatusServiceUnavailable, "clam: not sent, as the audit record could not keep it: "+err.Error())
+	}
+	started := time.Now()
 	resp, err := j.roundTrip(out)
 	if err != nil {
 		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+		j.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: err.Error()})
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
+	status := resp.StatusCode
 	if rule.Credential != "" {
 		// A session the credential opened is as good as the credential.
 		resp.Header.Del("Set-Cookie")
@@ -149,14 +190,97 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		resp = mcpResponse(req, resp)
 	}
 	if len(rule.ResultLinks) > 0 && resp.StatusCode == http.StatusOK {
-		j.grantResults(req.Sender, resp, rule.ResultLinks)
+		j.grantResults(ctx, req.Sender, resp, rule.ResultLinks)
 	}
 	if byURL {
-		if err := j.granted.addRedirect(req, resp); err != nil {
+		if to, ok, err := redirect(req, resp); err != nil {
 			log.Printf("judge: %s: redirect from %s: %v", req.Sender, req.URL(), err)
+		} else if ok {
+			if _, err := j.grant(ctx, audit.FromRedirect, checkGrant(req.Sender, []string{to}, nil)); err != nil {
+				log.Printf("judge: %s: redirect from %s: %v", req.Sender, req.URL(), err)
+			}
 		}
 	}
+	resp.Body = &resultBody{ReadCloser: resp.Body, done: func(n int64, readErr error) {
+		r := audit.Result{Decision: seq, Status: status, ReceivedBytes: n, Millis: time.Since(started).Milliseconds()}
+		if readErr != nil {
+			r.Error = readErr.Error()
+		}
+		j.recordResult(r)
+	}}
 	return resp
+}
+
+// record keeps e, after the rules the judge holds if they are not kept yet.
+func (j *Judge) record(ctx context.Context, e audit.Entry) (uint64, error) {
+	if j.Audit == nil {
+		return 0, audit.ErrNoRecorder
+	}
+	j.rulesMu.Lock()
+	if !j.rulesKept {
+		rules := audit.Rules{Rules: j.Rules, Credentials: []string{}}
+		for _, c := range j.Credentials {
+			rules.Credentials = append(rules.Credentials, c.Name)
+		}
+		if _, err := j.Audit.Record(ctx, audit.Entry{Rules: &rules}); err != nil {
+			j.rulesMu.Unlock()
+			return 0, err
+		}
+		j.rulesKept = true
+	}
+	j.rulesMu.Unlock()
+	return j.Audit.Record(ctx, e)
+}
+
+// recordResult keeps r. What it records has happened: a failure is logged.
+func (j *Judge) recordResult(r audit.Result) {
+	ctx, cancel := context.WithTimeout(context.Background(), auditWait)
+	defer cancel()
+	if _, err := j.record(ctx, audit.Entry{Result: &r}); err != nil {
+		log.Printf("judge: result of %d: %v", r.Decision, err)
+	}
+}
+
+// grant keeps a, then allows it, and returns what of it was refused. When a
+// cannot be kept nothing of it is allowed.
+func (j *Judge) grant(ctx context.Context, from audit.From, a grant) (refused map[string]string, err error) {
+	if a.empty() {
+		return a.refused, nil
+	}
+	e := audit.Grant{Sender: a.sender, From: from, URLs: a.urls, Hosts: a.hosts}
+	if len(a.refused) > 0 {
+		e.Refused = a.refused
+	}
+	if _, err := j.record(ctx, audit.Entry{Grant: &e}); err != nil {
+		return nil, err
+	}
+	j.granted.add(a)
+	return a.refused, nil
+}
+
+// resultBody calls done once, on Close, with what was read and the first
+// error other than EOF.
+type resultBody struct {
+	io.ReadCloser
+	n    int64
+	err  error
+	once sync.Once
+	done func(n int64, err error)
+}
+
+func (b *resultBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+func (b *resultBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { b.done(b.n, b.err) })
+	return err
 }
 
 // maxResults bounds a response the gateway reads for links.
@@ -164,26 +288,30 @@ const maxResults = 8 << 20
 
 // grantResults grants sender the links at paths in resp, a JSON document, and
 // leaves resp's body to be read as it came.
-func (j *Judge) grantResults(sender string, resp *http.Response, paths []string) {
+func (j *Judge) grantResults(ctx context.Context, sender string, resp *http.Response, paths []string) {
 	doc, err := io.ReadAll(io.LimitReader(resp.Body, maxResults))
 	resp.Body = struct {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(doc), resp.Body), resp.Body}
+	var links []string
 	for _, path := range paths {
 		if err != nil {
 			break
 		}
-		var links []string
-		links, err = linksAt(doc, path)
-		for _, l := range links {
-			if err := j.granted.addURL(sender, l); err != nil {
-				log.Printf("judge: %s: result %q: %v", sender, l, err)
-			}
-		}
+		var at []string
+		at, err = linksAt(doc, path)
+		links = append(links, at...)
 	}
 	if err != nil {
 		log.Printf("judge: %s: results: %v", sender, err)
+	}
+	refused, err := j.grant(ctx, audit.FromResults, checkGrant(sender, links, nil))
+	if err != nil {
+		log.Printf("judge: %s: results: %v", sender, err)
+	}
+	for l, why := range refused {
+		log.Printf("judge: %s: result %q: %s", sender, l, why)
 	}
 }
 

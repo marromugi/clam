@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"clam/audit"
 	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
@@ -78,6 +79,8 @@ type fuzzJudge struct {
 	conns    sync.WaitGroup
 	mu       sync.Mutex
 	arrivals []*arrival // in the order Judge dialled
+	kept     *audit.Memory
+	seen     int // entries of kept looked at
 }
 
 func newFuzzJudge(tb testing.TB) *fuzzJudge {
@@ -86,8 +89,9 @@ func newFuzzJudge(tb testing.TB) *fuzzJudge {
 	// Only for its certificate.
 	s := httptest.NewTLSServer(nil)
 	tb.Cleanup(s.Close)
-	j := &fuzzJudge{}
+	j := &fuzzJudge{kept: &audit.Memory{}}
 	j.Judge = &Judge{
+		Audit:       j.kept,
 		Rules:       fuzzRules,
 		Credentials: []policy.Credential{{Name: "token", Host: "example.com", Kind: policy.Bearer}},
 		TLS:         &tls.Config{InsecureSkipVerify: true},
@@ -102,14 +106,38 @@ func newFuzzJudge(tb testing.TB) *fuzzJudge {
 			return near, nil
 		},
 	}
-	if err := j.takeSecret(protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
+	if err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
 		tb.Fatal(err)
 	}
-	reply := j.granted.take(protocol.Grant{Sender: "agent", URLs: []string{"https://docs.test/page?id=1"}, Hosts: []string{"www.docs.test"}})
-	if reply.Error != "" || len(reply.Refused) > 0 {
-		tb.Fatalf("%+v", reply)
+	refused, err := j.grant(context.Background(), audit.FromHost, checkGrant("agent", []string{"https://docs.test/page?id=1"}, []string{"www.docs.test"}))
+	if err != nil || len(refused) > 0 {
+		tb.Fatalf("%v %+v", err, refused)
 	}
+	j.seen = len(j.kept.Entries())
 	return j
+}
+
+// keptFirst fails unless each of arrivals, in order, has a Decision to send it
+// kept since the last call.
+func (j *fuzzJudge) keptFirst(t *testing.T, arrivals []*arrival) {
+	t.Helper()
+	entries := j.kept.Entries()[j.seen:]
+	j.seen += len(entries)
+	var sent []*audit.Decision
+	for _, e := range entries {
+		if e.Decision != nil && e.Decision.Sent {
+			sent = append(sent, e.Decision)
+		}
+	}
+	for _, a := range arrivals {
+		i := slices.IndexFunc(sent, func(d *audit.Decision) bool {
+			return net.JoinHostPort(d.Host, strconv.Itoa(d.Port)) == a.addr
+		})
+		if i < 0 {
+			t.Fatalf("%s got %q with no decision kept to send it: %+v", a.addr, a.raw, entries)
+		}
+		sent = sent[i+1:]
+	}
 }
 
 func (j *fuzzJudge) upstream(conn net.Conn, a *arrival, certs []tls.Certificate) {
@@ -383,6 +411,7 @@ func FuzzFront(f *testing.F) {
 		front.serveHTTP(c, bufio.NewReader(c), connect)
 		arrivals := j.take()
 		check(t, sent, arrivals)
+		j.keptFirst(t, arrivals)
 		// Front refuses what it cannot carry whole: all it read arrives.
 		allowed := 0
 		for _, r := range sent {
@@ -442,6 +471,7 @@ func FuzzJudge(f *testing.F) {
 		near.Close()
 		arrivals := j.take()
 		check(t, []Request{req}, arrivals)
+		j.keptFirst(t, arrivals)
 		if _, _, ok := fuzzAllowed(req); ok && req.check() == nil && len(arrivals) != 1 {
 			t.Fatalf("%+v did not arrive", req)
 		}

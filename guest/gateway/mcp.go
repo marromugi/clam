@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"slices"
+
+	"clam/audit"
 )
 
 // mcpMethods are the methods an MCP client sends a server, as the spec has
@@ -49,6 +51,29 @@ func checkMCP(req Request, tools []string) error {
 		}
 	}
 	return nil
+}
+
+// mcpCalls are the methods, and tools called, of the messages req posts, for
+// the audit record; none when it posts none, or none checkMCP reads.
+func mcpCalls(req Request) []audit.MCPCall {
+	if req.Method != http.MethodPost {
+		return nil
+	}
+	messages, _, err := mcpMessages(req)
+	if err != nil {
+		return nil
+	}
+	var calls []audit.MCPCall
+	for _, m := range messages {
+		method, _ := m["method"].(string)
+		call := audit.MCPCall{Method: method}
+		if method == "tools/call" {
+			params, _ := m["params"].(map[string]any)
+			call.Tool, _ = params["name"].(string)
+		}
+		calls = append(calls, call)
+	}
+	return calls
 }
 
 // mcpMessages are the JSON-RPC messages in req's body, and whether they came

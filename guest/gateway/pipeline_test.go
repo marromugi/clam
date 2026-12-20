@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"clam/audit"
 	"clam/guest/gateway"
 	"clam/host/sandbox"
 	"clam/policy"
@@ -52,6 +53,8 @@ type pipeline struct {
 	caPool *x509.CertPool
 	socket string // the gateway's channel: a stream opens with a header
 	dir    string
+	// kept is what the host keeps of the gateway's audit stream.
+	kept *audit.Memory
 }
 
 // judgeSocket is where sender's front sends Requests to the judge.
@@ -138,7 +141,10 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 
 	upPool := x509.NewCertPool()
 	upPool.AddCert(up.Certificate())
+	stream := &gateway.AuditStream{}
+	go stream.Serve(listen("audit.sock"))
 	judge := &gateway.Judge{
+		Audit:       stream,
 		Rules:       rules,
 		Credentials: credentials,
 		Dial:        gateway.DialVia(filepath.Join(dir, "connector.sock")),
@@ -160,7 +166,7 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 			return d.DialContext(ctx, "unix", filepath.Join(dir, name))
 		}
 	}
-	channel := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dial("control.sock")}
+	channel := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dial("control.sock"), Audit: dial("audit.sock")}
 	for _, sender := range senders {
 		front, err := gateway.NewFront(sender, certPEM, keyPEM, dial("judge-"+sender+".sock"))
 		if err != nil {
@@ -173,7 +179,13 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 
 	caPool := x509.NewCertPool()
 	caPool.AppendCertsFromPEM(certPEM)
-	return &pipeline{seen: s, caPEM: certPEM, caPool: caPool, socket: filepath.Join(dir, "channel.sock"), dir: dir}
+	kept := &audit.Memory{}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	open := make(chan struct{})
+	go sandbox.KeepAudit(ctx, dial("channel.sock"), kept, open)
+	<-open
+	return &pipeline{seen: s, caPEM: certPEM, caPool: caPool, socket: filepath.Join(dir, "channel.sock"), dir: dir, kept: kept}
 }
 
 // dial opens a stream to the gateway as sender, as the host does.

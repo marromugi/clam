@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
 	"slices"
 	"sync"
 
+	"clam/audit"
 	"clam/policy"
 	"clam/protocol"
 )
@@ -25,11 +27,15 @@ func (j *Judge) credential(name string) (policy.Credential, bool) {
 	return j.Credentials[i], true
 }
 
-func (j *Judge) takeSecret(s protocol.Secret) error {
+// takeSecret keeps that s came in the audit record, then holds it.
+func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) error {
 	if _, ok := j.credential(s.Credential); !ok {
 		return fmt.Errorf("no credential %q", s.Credential)
 	}
 	if err := s.Validate(); err != nil {
+		return err
+	}
+	if _, err := j.record(ctx, audit.Entry{Secret: &audit.Secret{Credential: s.Credential}}); err != nil {
 		return err
 	}
 	j.secrets.mu.Lock()
