@@ -81,6 +81,9 @@ type Spec struct {
 	Secrets     []protocol.Secret
 	// Grant is in effect before the agent starts. Its sender is the agent.
 	Grant protocol.Grant
+	// Renew keep Secrets current on the host: each runs once the sandbox has
+	// started, until its ctx ends, as the caller of Start runs it.
+	Renew []func(ctx context.Context, s *Sandbox)
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).

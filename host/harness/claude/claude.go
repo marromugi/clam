@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"clam/host/mcp"
@@ -105,6 +106,10 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 		// The API's servers run the one and are asked about each host by the
 		// other; the gateway refuses both.
 		"--disallowedTools", "WebSearch,WebFetch"}
+	if slices.ContainsFunc(c.MCP, func(r mcp.Remote) bool { return r.OAuth != nil }) {
+		// A tool call may be held while the user approves in the browser.
+		spec.Env = append(spec.Env, "MCP_TOOL_TIMEOUT="+strconv.FormatInt(mcp.ToolTimeout.Milliseconds(), 10))
+	}
 	if len(c.MCP)+len(spec.Servers) > 0 {
 		config, err := mcpConfig(c.MCP, spec.Servers)
 		if err != nil {

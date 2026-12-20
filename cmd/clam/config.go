@@ -1,18 +1,24 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"clam/host/credential"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/mcp"
+	"clam/host/mcp/oauth"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
 	"clam/host/provider/google"
@@ -60,14 +66,36 @@ type mcpServer struct {
 		// Header holds it, when set; else Authorization: Bearer does.
 		Header string `json:"header"`
 	} `json:"token"`
+	// OAuth, when set, has clam authorize with the server on the host, as
+	// oauthServer says; the gateway adds the access token.
+	OAuth *oauthServer `json:"oauth"`
 	stdioServer
 }
 
+// oauthServer is how clam authorizes with a remote MCP server.
+type oauthServer struct {
+	// ClientID is a client the user registered with the authorization
+	// server, for one that registers none itself.
+	ClientID string `json:"clientId"`
+	// ClientSecret is ClientID's secret, for a server that wants one: in
+	// FromEnv, else kept in the keychain by `clam key set mcp-client <name>`,
+	// or asked for.
+	ClientSecret *struct {
+		FromEnv string `json:"fromEnv"`
+	} `json:"clientSecret"`
+	Scope string `json:"scope"`
+	// CallbackPort is the port on 127.0.0.1 the browser comes back to.
+	CallbackPort int `json:"callbackPort"`
+}
+
 // remote is an MCP server of clam.json that is reached over the network, its
-// token still to be found where key says.
+// token still to be found where key says, or by OAuth.
 type remote struct {
 	mcp.Remote
-	key *credential.Key
+	key   *credential.Key
+	oauth *oauth.Server
+	// secret is where oauth's client secret is found.
+	secret *credential.Key
 }
 
 // remotes are c's remote MCP servers, by name.
@@ -86,6 +114,22 @@ func (c config) remotes() ([]remote, error) {
 			return nil, fmt.Errorf("MCP server %s: command, args, env, rules, credentials and limits are a stdio server's", name)
 		}
 		r := remote{Remote: mcp.Remote{Name: name, URL: s.URL, Tools: s.Tools}}
+		if s.Token != nil && s.OAuth != nil {
+			return nil, fmt.Errorf("MCP server %s: token and oauth: want one", name)
+		}
+		if o := s.OAuth; o != nil {
+			r.oauth = &oauth.Server{Name: name, URL: s.URL, ClientID: o.ClientID, Scope: o.Scope, CallbackPort: o.CallbackPort}
+			if r.oauth.CallbackPort == 0 {
+				r.oauth.CallbackPort = oauth.CallbackPort
+			}
+			if o.ClientSecret != nil {
+				if o.ClientID == "" || o.ClientSecret.FromEnv == "" {
+					return nil, fmt.Errorf("MCP server %s: oauth: a clientSecret wants a clientId and its fromEnv", name)
+				}
+				k := mcp.ClientSecretKey(name, o.ClientSecret.FromEnv)
+				r.secret = &k
+			}
+		}
 		if s.Token != nil {
 			if s.Token.FromEnv == "" {
 				return nil, fmt.Errorf("MCP server %s: token: no fromEnv", name)
@@ -99,10 +143,11 @@ func (c config) remotes() ([]remote, error) {
 	return out, nil
 }
 
-// useMCP lets spec's agent reach rs, with their tokens from ks, and returns
-// them as the harness is told of them.
+// useMCP lets spec's agent reach rs, with their tokens from ks or, for OAuth,
+// as newKeeper keeps them, and returns them as the harness is told of them.
 func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, error) {
 	var out []mcp.Remote
+	renewed := false
 	for _, r := range rs {
 		if r.key != nil {
 			token, err := ks.Get(*r.key, true)
@@ -111,12 +156,67 @@ func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, 
 			}
 			r.Token = token
 		}
+		if r.oauth != nil {
+			k, err := keeper(r, ks)
+			if err != nil {
+				return nil, err
+			}
+			first, err := k.Token(context.Background())
+			if err != nil {
+				return nil, err
+			}
+			r.Token, r.OAuth, renewed = first.Value, &mcp.Renewed{Keeper: k, First: first}, true
+		}
 		if err := r.Apply(spec); err != nil {
 			return nil, err
 		}
 		out = append(out, r.Remote)
 	}
+	if renewed {
+		spec.Renew = append(spec.Renew, func(ctx context.Context, s *sandbox.Sandbox) { mcp.Renew(ctx, s.Gateway, out) })
+	}
 	return out, nil
+}
+
+// keeper is newKeeper for r, which OAuth authorizes, with its client secret
+// from ks.
+func keeper(r remote, ks credential.Keys) (*oauth.Keeper, error) {
+	s := *r.oauth
+	if r.secret != nil {
+		secret, err := ks.Get(*r.secret, true)
+		if err != nil {
+			return nil, fmt.Errorf("MCP server %s: %w", r.Name, err)
+		}
+		s.ClientSecret = secret
+	}
+	return newKeeper(s), nil
+}
+
+// newKeeper keeps s's tokens in the user's keychain, and shows its
+// authorization page in their browser.
+var newKeeper = func(s oauth.Server) *oauth.Keeper {
+	return &oauth.Keeper{
+		Server: s, Store: userKeychain, LockDir: lockDir(), HTTP: &http.Client{Timeout: 30 * time.Second},
+		Open: openBrowser, Say: say.Note,
+		Ahead: oauth.Ahead, Apart: oauth.Apart, LoginWait: oauth.LoginWait,
+	}
+}
+
+// lockDir holds the files clam's processes lock between them.
+func lockDir() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "clam")
+}
+
+// openBrowser opens u, an https URL, in the user's browser.
+func openBrowser(u string) error {
+	if !strings.HasPrefix(u, "https://") {
+		return fmt.Errorf("%.100q: not https", u)
+	}
+	return exec.Command("/usr/bin/open", u).Run()
 }
 
 type envCredential struct {

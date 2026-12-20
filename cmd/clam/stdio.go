@@ -52,8 +52,8 @@ func (c config) addStdio(spec *sandbox.Spec, getenv func(string) string) error {
 
 func (s mcpServer) addTo(spec *sandbox.Spec, name string, getenv func(string) string) error {
 	switch {
-	case s.URL != "" || s.Tools != nil || s.Token != nil:
-		return fmt.Errorf("url, tools and token are an http server's")
+	case s.URL != "" || s.Tools != nil || s.Token != nil || s.OAuth != nil:
+		return fmt.Errorf("url, tools, token and oauth are an http server's")
 	case s.Command == "":
 		return fmt.Errorf("no command")
 	case protocol.CheckSender(policy.MCPSender(name)) != nil:

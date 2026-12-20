@@ -102,8 +102,10 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 		return args[0], github.Token(args[2]), (github.Repo{Name: args[2]}).Validate()
 	case args[1] == "mcp" && len(args) == 3:
 		return args[0], mcp.Key(args[2], ""), mcp.ValidName(args[2])
+	case args[1] == "mcp-client" && len(args) == 3:
+		return args[0], mcp.ClientSecretKey(args[2], ""), mcp.ValidName(args[2])
 	}
-	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `gemini`, `github owner/name` or `mcp server`")
+	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `gemini`, `github owner/name`, `mcp server` or `mcp-client server`")
 }
 
 func runKey(args []string) error {
