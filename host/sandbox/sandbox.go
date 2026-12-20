@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"clam/audit"
 	"clam/host/backend"
 	"clam/host/workspace"
 	"clam/policy"
@@ -77,6 +78,11 @@ type Spec struct {
 	Secrets     []protocol.Secret
 	// Grant is in effect before the agent starts. Its sender is the agent.
 	Grant protocol.Grant
+
+	// Audit keeps each run's start and end, and what the gateway lets out,
+	// before it does. It is the kept sandbox's: host/audit opens it at
+	// audit.Path(Name).
+	Audit audit.Recorder
 }
 
 // Allow puts rules ahead of those s has, as the agent's: a service's rules go
@@ -158,14 +164,22 @@ type Sandbox struct {
 	Agent, Gateway backend.VM
 	dir            string // for what is copied in and out; the caller's user's alone
 	stopStreams    context.CancelFunc
+	stopAudit      context.CancelFunc
 	lock           *os.File
+	audit          audit.Recorder // set once the run's start is kept
 }
+
+// auditOpenWait bounds how long Start waits for the gateway's audit stream.
+const auditOpenWait = time.Minute
 
 // Start starts both VMs and the agent, in the kept sandbox spec.Name. When it
 // fails, or ctx ends before it returns, it leaves nothing running.
 func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err error) {
 	if len(spec.Command) == 0 {
 		return nil, errors.New("no command")
+	}
+	if spec.Audit == nil {
+		return nil, audit.ErrNoRecorder
 	}
 	s := &Sandbox{}
 	defer func() {
@@ -195,6 +209,10 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if err := errors.Join(gateway.Validate(), agent.Validate(), spec.secretShown()); err != nil {
 		return nil, err
 	}
+	if _, err := spec.Audit.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil {
+		return nil, fmt.Errorf("audit record: %w", err)
+	}
+	s.audit = spec.Audit
 	var copied string
 	if spec.Workspace != "" {
 		copied = filepath.Join(s.dir, "workspace")
@@ -212,6 +230,19 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 	if err := s.gatewayReady(ctx); err != nil {
 		return nil, err
+	}
+	// The gateway lets nothing out, grants and secrets included, until it
+	// can keep it.
+	auditing, stopAudit := context.WithCancel(context.WithoutCancel(ctx))
+	s.stopAudit = stopAudit
+	open := make(chan struct{})
+	go KeepAudit(auditing, s.Gateway.Dial, spec.Audit, open)
+	select {
+	case <-open:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(auditOpenWait):
+		return nil, errors.New("gateway VM: no audit stream")
 	}
 	if g := spec.Grant; len(g.URLs)+len(g.Hosts) > 0 {
 		g.Sender = AgentSender
@@ -445,8 +476,8 @@ func (s *Sandbox) Wait(ctx context.Context, out io.Writer) (code int, err error)
 	return code, err
 }
 
-// Stop ends both VMs. What the agent wrote in its workspace and home stays in
-// the kept sandbox.
+// Stop ends both VMs, and keeps the run's end in its audit record. What the
+// agent wrote in its workspace and home stays in the kept sandbox.
 func (s *Sandbox) Stop() error {
 	if s.stopStreams != nil {
 		s.stopStreams()
@@ -456,6 +487,21 @@ func (s *Sandbox) Stop() error {
 		if vm != nil {
 			errs = append(errs, stop(vm))
 		}
+	}
+	// After the gateway: an entry it is writing is kept, or refused, first.
+	if s.stopAudit != nil {
+		s.stopAudit()
+	}
+	if s.audit != nil {
+		end := audit.End{}
+		if err := errors.Join(errs...); err != nil {
+			end.Error = err.Error()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := s.audit.Record(ctx, audit.Entry{End: &end})
+		cancel()
+		errs = append(errs, err)
+		s.audit = nil
 	}
 	if s.dir != "" {
 		errs = append(errs, os.RemoveAll(s.dir))

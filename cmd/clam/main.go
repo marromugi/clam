@@ -64,6 +64,7 @@ import (
 	"syscall"
 	"time"
 
+	hostaudit "clam/host/audit"
 	"clam/host/backend/applecontainer"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
@@ -96,6 +97,7 @@ var commands = []command{
   clam resume name [-- command...]`},
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
+	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete gemini
   clam key set|delete github owner/name
@@ -162,6 +164,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		}
 	case args[0] == "delete":
 		if err = runDelete(args[1:]); err != nil {
+			code = failed
+		}
+	case args[0] == "log":
+		if err = runLog(args[1:], stdout); err != nil {
 			code = failed
 		}
 	case args[0] == "resume":
@@ -391,6 +397,16 @@ func start(o options) (code int, err error) {
 		defer cancel()
 		return sandbox.Delete(ctx, b, spec.Name)
 	}
+	path, err := hostaudit.Path(spec.Name)
+	var rec *hostaudit.Recorder
+	if err == nil {
+		rec, err = hostaudit.Open(path)
+	}
+	if err != nil {
+		return failed, errors.Join(fmt.Errorf("audit record: %w", err), dropNew())
+	}
+	defer rec.Close()
+	spec.Audit = rec
 	say.Begin("Starting the sandbox", "Sandbox ready")
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {

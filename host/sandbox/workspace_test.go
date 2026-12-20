@@ -2,7 +2,7 @@ package sandbox_test
 
 import (
 	"context"
-	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -13,8 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"clam/audit"
 	"clam/host/backend"
 	"clam/host/sandbox"
+	"clam/protocol"
 )
 
 // readyVM records what is copied to /workspace, and has its logs say the VM
@@ -24,7 +26,19 @@ type readyVM struct {
 	workspace *[]string
 }
 
-func (v readyVM) Dial(context.Context) (net.Conn, error) { return nil, errors.New("no channel") }
+// Dial takes an audit stream, and keeps it open with nothing on it.
+func (v readyVM) Dial(context.Context) (net.Conn, error) {
+	near, far := net.Pipe()
+	go func() {
+		defer far.Close()
+		if h, err := protocol.ReadHeader(far); err != nil || !h.Audit {
+			return
+		}
+		protocol.WriteAccepted(far)
+		io.Copy(io.Discard, far)
+	}()
+	return near, nil
+}
 
 func (v readyVM) CopyIn(_ context.Context, src, dst string) error {
 	if dst != "/clam-workspace" {
@@ -91,26 +105,30 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	kept := &audit.Memory{}
 	s, err := sandbox.Start(context.Background(), b, sandbox.Spec{
-		Name: name, Image: "image", AgentInit: init, GatewayInit: init,
+		Name: name, Image: "image", AgentInit: init, GatewayInit: init, Audit: kept,
 		Command: []string{"true"}, Workspace: folder, PidsMax: 64, MemoryMiB: 256,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init,
+	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init, Audit: kept,
 		Command: []string{"true"}, PidsMax: 64, MemoryMiB: 256}); err == nil || !strings.Contains(err.Error(), "in use") {
 		t.Errorf("started a sandbox already running: %v", err)
 	}
 	if err := s.Stop(); err != nil {
 		t.Error(err)
 	}
+	if e := kept.Entries(); len(e) != 2 || e[0].Start == nil || e[1].End == nil || e[1].End.Error != "" {
+		t.Errorf("audit record %+v, want the run's start and end", e)
+	}
 	for v := range b.vols {
 		if strings.HasSuffix(v, "-home") {
 			delete(b.vols, v)
 		}
 	}
-	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init,
+	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init, Audit: kept,
 		Command: []string{"true"}, PidsMax: 64, MemoryMiB: 256}); err == nil || !strings.Contains(err.Error(), "is gone") {
 		t.Errorf("started with its home volume gone: %v", err)
 	}
