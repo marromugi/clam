@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -56,6 +58,9 @@ func checkGrant(sender string, urls, hosts []string) grant {
 	g := grant{sender: sender, refused: map[string]string{}}
 	for _, raw := range urls {
 		to, err := canonical(raw)
+		if err == nil && len(to) > maxGrantURL {
+			err = refuse("longer than %d bytes", maxGrantURL)
+		}
 		if err != nil {
 			g.refused[raw] = err.Error()
 			continue
@@ -76,17 +81,29 @@ func checkGrant(sender string, urls, hosts []string) grant {
 	return g
 }
 
-// parts splits a into grants of at most n bytes of URLs and hosts each, the
-// refused with the first.
+// maxGrantURL bounds one URL a grant allows.
+const maxGrantURL = 8 << 10
+
+// parts splits a into grants of at most n bytes each of URLs, hosts and what
+// was refused, each refused link and its reason cut as a Decision's path and
+// reason are.
 func (a grant) parts(n int) []grant {
 	var parts []grant
-	cur, size := grant{sender: a.sender, refused: a.refused}, 0
+	cur, size := grant{sender: a.sender}, 0
 	next := func(l int) {
 		if size+l > n && size > 0 {
 			parts = append(parts, cur)
 			cur, size = grant{sender: a.sender}, 0
 		}
 		size += l
+	}
+	for _, raw := range slices.Sorted(maps.Keys(a.refused)) {
+		k, v := cut(raw, maxKeptPath), cut(a.refused[raw], maxKeptReason)
+		next(len(k) + len(v))
+		if cur.refused == nil {
+			cur.refused = map[string]string{}
+		}
+		cur.refused[k] = v
 	}
 	for _, u := range a.urls {
 		next(len(u))

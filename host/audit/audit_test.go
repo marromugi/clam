@@ -68,9 +68,13 @@ func TestOpenDropsACutLine(t *testing.T) {
 	f.WriteString(`{"seq":2,"run":1,"sta`)
 	f.Close()
 
+	whole, _ := os.Stat(path)
 	r, err = Open(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cut, _ := os.Stat(path); cut.Size() != whole.Size()-int64(len(`{"seq":2,"run":1,"sta`)) {
+		t.Errorf("%d bytes after Open, want the cut line gone", cut.Size())
 	}
 	if seq, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil || seq != 2 {
 		t.Fatalf("seq %d, %v; want 2", seq, err)
@@ -92,16 +96,25 @@ func TestRecordRefuses(t *testing.T) {
 	if _, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}, End: &audit.End{}}); err == nil {
 		t.Error("an entry of two kinds was kept")
 	}
-	r.Max = 200
+	if _, err := r.Record(ctx, audit.Entry{Secret: &audit.Secret{Credential: strings.Repeat("x", MaxLine)}}); err == nil {
+		t.Error("an entry over MaxLine was kept")
+	}
+	r.Max = 300
 	if _, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Record(ctx, audit.Entry{Secret: &audit.Secret{Credential: strings.Repeat("x", 200)}})
+	if _, err := r.Record(ctx, audit.Entry{Secret: &audit.Secret{Credential: strings.Repeat("x", 100)}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Record(ctx, audit.Entry{Secret: &audit.Secret{Credential: strings.Repeat("x", 100)}})
 	if err == nil || !strings.Contains(err.Error(), "full") {
 		t.Errorf("past Max: %v", err)
 	}
-	if _, err := r.Record(ctx, audit.Entry{End: &audit.End{}}); err != nil {
+	if _, err := r.Record(ctx, audit.Entry{End: &audit.End{Error: strings.Repeat("x", 100)}}); err != nil {
 		t.Errorf("a run's end past Max: %v", err)
+	}
+	if _, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil {
+		t.Errorf("a run's start past Max: %v", err)
 	}
 	r.Close()
 	if _, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}}); err == nil {

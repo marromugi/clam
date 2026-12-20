@@ -67,10 +67,15 @@ func keepFrom(ctx context.Context, conn net.Conn, rec audit.Recorder) error {
 // maxAuditLine bounds one entry as the gateway writes it.
 const maxAuditLine = hostaudit.MaxLine
 
+// keep keeps one entry of the gateway's. A run's start and end are the
+// host's alone to keep: the recorder keeps them past its limit.
 func keep(ctx context.Context, line []byte, rec audit.Recorder) (uint64, error) {
 	var e audit.Entry
 	if err := json.Unmarshal(line, &e); err != nil {
 		return 0, errors.New("an entry that does not read")
+	}
+	if e.Start != nil || e.End != nil {
+		return 0, errors.New("a run's start or end, which only the host keeps")
 	}
 	return rec.Record(ctx, e)
 }

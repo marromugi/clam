@@ -36,10 +36,24 @@ func TestKeepFromSkipsALongEntry(t *testing.T) {
 	if reply := send(long); reply.Error == "" {
 		t.Errorf("a long entry: %+v", reply)
 	}
-	if reply := send(`{"start": {}}`); reply.Seq != 1 || reply.Error != "" {
+	if reply := send(`{"secret": {"credential": "token"}}`); reply.Seq != 1 || reply.Error != "" {
 		t.Errorf("after a long entry: %+v", reply)
 	}
 	if len(kept.Entries()) != 1 {
+		t.Errorf("kept %+v", kept.Entries())
+	}
+}
+
+// The gateway cannot keep a run's start or end: those the recorder keeps past
+// its limit.
+func TestKeepFromRefusesRunEntries(t *testing.T) {
+	kept := &audit.Memory{}
+	for _, line := range []string{`{"start": {}}`, `{"end": {"error": "x"}}`} {
+		if _, err := keep(context.Background(), []byte(line), kept); err == nil {
+			t.Errorf("kept %s from the gateway", line)
+		}
+	}
+	if len(kept.Entries()) != 0 {
 		t.Errorf("kept %+v", kept.Entries())
 	}
 }

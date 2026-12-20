@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -236,3 +237,25 @@ func (l *oneListener) Accept() (net.Conn, error) {
 }
 func (l *oneListener) Close() error   { return nil }
 func (l *oneListener) Addr() net.Addr { return nil }
+
+// A granted URL's redirect is kept as a grant before it is allowed, and a
+// request under it names the grant that let it.
+func TestAuditKeepsRedirectGrants(t *testing.T) {
+	p := start(t, nil)
+	link := "https://docs.test/to?l=" + url.QueryEscape("/moved?x=1")
+	p.allow(t, protocol.Grant{Sender: "agent", URLs: []string{link}})
+	get(t, p.client("agent"), "GET", link, "")
+	p.want(t, "agent", map[string]int{"GET https://docs.test/moved?x=1": 200})
+	redirect := slices.IndexFunc(p.kept.Entries(), func(e audit.Entry) bool {
+		return e.Grant != nil && e.Grant.From == audit.FromRedirect && slices.Equal(e.Grant.URLs, []string{"https://docs.test/moved?x=1"})
+	})
+	moved := slices.IndexFunc(p.kept.Entries(), func(e audit.Entry) bool {
+		return e.Decision != nil && e.Decision.Path == "/moved" && e.Decision.Sent
+	})
+	if redirect < 0 || moved < redirect {
+		t.Fatalf("redirect grant at %d, its request at %d: %+v", redirect, moved, p.kept.Entries())
+	}
+	if by := p.kept.Entries()[moved].Decision.By; by != audit.ByURL {
+		t.Errorf("by %q, want url", by)
+	}
+}

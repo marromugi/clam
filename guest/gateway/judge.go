@@ -117,7 +117,8 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 // request's Result is kept once its response's body is closed.
 func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	d := audit.Decision{
-		Sender: req.Sender, Method: req.Method, Scheme: req.Scheme, Host: req.Host, Port: req.Port, Path: cut(req.Path, maxKeptPath),
+		Sender: req.Sender, Method: cut(req.Method, maxKeptMethod), Scheme: req.Scheme, Host: cut(req.Host, maxKeptHost), Port: req.Port,
+		Path:       cut(req.Path, maxKeptPath),
 		QueryBytes: len(req.RawQuery), BodyBytes: len(req.Body),
 	}
 	// refuse keeps d as not sent, with reason, which must not quote the
@@ -190,7 +191,7 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	if err != nil {
 		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		if seq != 0 {
-			j.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: err.Error()})
+			j.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: cut(err.Error(), maxKeptReason)})
 		}
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
@@ -221,7 +222,7 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	resp.Body = &resultBody{ReadCloser: resp.Body, done: func(n int64, readErr error) {
 		r := audit.Result{Decision: seq, Status: status, ReceivedBytes: n, Millis: time.Since(started).Milliseconds()}
 		if readErr != nil {
-			r.Error = readErr.Error()
+			r.Error = cut(readErr.Error(), maxKeptReason)
 		}
 		j.recordResult(r)
 	}}
@@ -304,10 +305,12 @@ func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c polic
 	}
 }
 
-// What a Decision keeps of the path and of a reason: the sender chooses both,
-// and every refusal is kept, so their length is what bounds the record's
-// growth.
+// What an entry keeps of a method, a host, a path and a reason or an error:
+// the sender chooses or sways each, and every refusal is kept, so their
+// length is what bounds the record's growth.
 const (
+	maxKeptMethod = 32
+	maxKeptHost   = 255
 	maxKeptPath   = 1024
 	maxKeptReason = 300
 )

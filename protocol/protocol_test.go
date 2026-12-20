@@ -28,6 +28,8 @@ func TestReadHeaderRefuses(t *testing.T) {
 		"bad sender":          `{"sender":"Agent/../x"}` + "\n",
 		"empty sender":        `{}` + "\n",
 		"control as a sender": `{"sender":"agent","control":true}` + "\n",
+		"audit as a sender":   `{"sender":"agent","audit":true}` + "\n",
+		"control and audit":   `{"control":true,"audit":true}` + "\n",
 		"not json":            "agent\n",
 		"no newline":          `{"sender":"agent"}`,
 	}
