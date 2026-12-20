@@ -88,8 +88,14 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 	if err := c.Key.Apply(spec); err != nil {
 		return err
 	}
+	// Claude Code sends the stand-in as it would the key, which the gateway
+	// replaces: a plan's token only with the OAuth beta the API wants for one.
+	keyEnv := anthropic.APIKey.Env
+	if c.Key.From == anthropic.Plan {
+		keyEnv = anthropic.PlanToken.Env
+	}
 	spec.Env = append(slices.Clip(spec.Env),
-		"ANTHROPIC_API_KEY="+claudeKey,
+		keyEnv+"="+claudeKey,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"DISABLE_UPDATES=1",
 		"USE_BUILTIN_RIPGREP=0", // Alpine's own

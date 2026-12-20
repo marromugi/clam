@@ -285,6 +285,39 @@ func TestControlRefuses(t *testing.T) {
 	p.want(t, "agent", map[string]int{"GET https://docs.test/a": 502})
 }
 
+// A Claude plan's token goes as Authorization alone, in place of the stand-in
+// Claude Code sends, with the OAuth beta Claude Code asks for.
+func TestMessagesAPIPlan(t *testing.T) {
+	spec := sandbox.Spec{}
+	if err := (claude.Claude{Prompt: "p", Key: anthropic.Key{Value: "sk-ant-oat-real", From: anthropic.Plan}}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	rule, credential := spec.Rules[0], spec.Credentials[0]
+	rule.Host, credential.Host = "example.com", "example.com"
+	p := start(t, []policy.Rule{rule}, credential)
+	p.give(t, credential.Name, spec.Secrets[0].Value)
+	req, err := http.NewRequest("POST", "https://example.com/v1/messages", strings.NewReader(`{"messages": []}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+	req.Header.Set("Authorization", "Bearer in-the-gateway")
+	resp, err := p.client("agent").Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+	for name, want := range map[string]string{"Authorization": "Bearer sk-ant-oat-real", "Anthropic-Beta": "oauth-2025-04-20", "X-Api-Key": ""} {
+		if got := p.seen.last.Get(name); got != want {
+			t.Errorf("upstream saw %s %q, want %q", name, got, want)
+		}
+	}
+}
+
 // Claude Code's requests go through as claude.Claude's rules have them: with the
 // key and the API's own headers, and not when they would have the API fetch.
 func TestMessagesAPI(t *testing.T) {

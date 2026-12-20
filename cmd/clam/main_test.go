@@ -303,6 +303,12 @@ no end
 			t.Errorf("in pieces of %d:\n%s\nwant\n%s", size, out.String(), want)
 		}
 	}
+	var out strings.Builder
+	p := &progress{w: &out, plan: true}
+	p.Write([]byte(`{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":0.02}` + "\n"))
+	if want := "Claude Code: 1 turns, on the Claude plan\n"; out.String() != want {
+		t.Errorf("on a plan: %q, want %q", out.String(), want)
+	}
 }
 
 func TestReadConfigRefuses(t *testing.T) {
@@ -361,16 +367,37 @@ func TestPlain(t *testing.T) {
 	}
 }
 
-func TestClaudeSpecFromHelper(t *testing.T) {
-	for fromHelper, want := range map[bool]policy.Kind{false: policy.Header, true: policy.HeaderAndBearer} {
+func TestClaudeSpecKeyFrom(t *testing.T) {
+	for from, want := range map[anthropic.Source]policy.Kind{anthropic.Console: policy.Header, anthropic.Helper: policy.HeaderAndBearer, anthropic.Plan: policy.Bearer} {
 		// No place left to take a key from.
-		c := claude.Claude{Key: anthropic.Key{Value: "printed", FromHelper: fromHelper}}
+		c := claude.Claude{Key: anthropic.Key{Value: "printed", From: from}}
 		spec, err := claudeSpec("", nil, c, keysFrom(nil, nil, noAsk))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if spec.Secrets[0].Value != "printed" || spec.Credentials[0].Kind != want {
-			t.Errorf("%v: %q as %s, want %s", fromHelper, spec.Secrets[0].Value, spec.Credentials[0].Kind, want)
+			t.Errorf("%d: %q as %s, want %s", from, spec.Secrets[0].Value, spec.Credentials[0].Kind, want)
+		}
+	}
+}
+
+func TestClaudeKey(t *testing.T) {
+	typed := func(k credential.Key) (string, error) { return "typed " + k.Env, nil }
+	api, plan := anthropic.APIKey, anthropic.PlanToken
+	for _, c := range []struct {
+		name      string
+		env, kept map[string]string
+		want      anthropic.Key
+	}{
+		{"both in the environment", map[string]string{api.Env: "a", plan.Env: "p"}, map[string]string{api.Name: "ka", plan.Name: "kp"}, anthropic.Key{Value: "a"}},
+		{"a plan's token in the environment before a kept API key", map[string]string{plan.Env: "p"}, map[string]string{api.Name: "ka"}, anthropic.Key{Value: "p", From: anthropic.Plan}},
+		{"both kept", nil, map[string]string{api.Name: "ka", plan.Name: "kp"}, anthropic.Key{Value: "ka"}},
+		{"a plan's token kept", nil, map[string]string{plan.Name: "kp"}, anthropic.Key{Value: "kp", From: anthropic.Plan}},
+		{"none", nil, nil, anthropic.Key{Value: "typed " + api.Env}},
+	} {
+		got, err := claudeKey(keysFrom(c.env, c.kept, typed))
+		if err != nil || got != c.want {
+			t.Errorf("%s: %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 	}
 }
