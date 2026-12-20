@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"clam/host/mcp"
 	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
+	"clam/policy"
 )
 
 // Image is the image images/claude makes.
@@ -88,8 +90,14 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 	if err := c.Key.Apply(spec); err != nil {
 		return err
 	}
+	// Claude Code sends the stand-in as it would the key, which the gateway
+	// replaces: a plan's token only with the OAuth beta the API wants for one.
+	keyEnv := anthropic.APIKey.Env
+	if c.Key.From == anthropic.Plan {
+		keyEnv = anthropic.PlanToken.Env
+	}
 	spec.Env = append(slices.Clip(spec.Env),
-		"ANTHROPIC_API_KEY="+claudeKey,
+		keyEnv+"="+claudeKey,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"DISABLE_UPDATES=1",
 		"USE_BUILTIN_RIPGREP=0", // Alpine's own
@@ -104,8 +112,12 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 		// The API's servers run the one and are asked about each host by the
 		// other; the gateway refuses both.
 		"--disallowedTools", "WebSearch,WebFetch"}
-	if len(c.MCP) > 0 {
-		config, err := mcpConfig(c.MCP)
+	if slices.ContainsFunc(c.MCP, func(r mcp.Remote) bool { return r.OAuth != nil }) {
+		// A tool call may be held while the user approves in the browser.
+		spec.Env = append(spec.Env, "MCP_TOOL_TIMEOUT="+strconv.FormatInt(mcp.ToolTimeout.Milliseconds(), 10))
+	}
+	if len(c.MCP)+len(spec.Servers) > 0 {
+		config, err := mcpConfig(c.MCP, spec.Servers)
 		if err != nil {
 			return err
 		}
@@ -133,16 +145,23 @@ func (c Claude) Apply(spec *sandbox.Spec) error {
 	return nil
 }
 
-// mcpConfig is what --mcp-config takes for rs: each server's URL, and no
-// auth, which the gateway adds.
-func mcpConfig(rs []mcp.Remote) (string, error) {
+// mcpConfig is what --mcp-config takes for rs and the VM's servers ss: each
+// remote server's URL, and no auth, which the gateway adds; for each of ss,
+// the command that reaches it.
+func mcpConfig(rs []mcp.Remote, ss []sandbox.Server) (string, error) {
 	type server struct {
-		Type string `json:"type"`
-		URL  string `json:"url"`
+		Type    string   `json:"type"`
+		URL     string   `json:"url,omitempty"`
+		Command string   `json:"command,omitempty"`
+		Args    []string `json:"args,omitempty"`
 	}
 	servers := map[string]server{}
 	for _, r := range rs {
 		servers[r.Name] = server{Type: "http", URL: r.URL}
+	}
+	for _, s := range ss {
+		cmd := policy.MCPCommand(s.Name)
+		servers[s.Name] = server{Type: "stdio", Command: cmd[0], Args: cmd[1:]}
 	}
 	b, err := json.Marshal(map[string]any{"mcpServers": servers})
 	return string(b), err

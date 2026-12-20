@@ -122,6 +122,9 @@ func describeDecision(d *audit.Decision) string {
 	case d.By != "":
 		s += ", granted " + string(d.By)
 	}
+	if d.Again != 0 {
+		s += fmt.Sprintf(", again after #%d", d.Again)
+	}
 	if d.Credential != "" {
 		s += ", with " + d.Credential
 	}

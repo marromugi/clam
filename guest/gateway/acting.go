@@ -37,6 +37,9 @@ var (
 		`|[a-z0-9-]+\.(openai\.azure\.com|services\.ai\.azure\.com|cognitiveservices\.azure\.com)` +
 		`)$`)
 	messagesPaths = []string{"/v1/messages", "/v1/messages/count_tokens"}
+	// Reads of Claude Code's managed settings, which have the API act for
+	// no one.
+	settingsPaths = []string{"/api/claude_code/settings", "/api/claude_code/policy_limits"}
 )
 
 // actingCheck is the check a request to host under rule must pass so that it
@@ -59,8 +62,11 @@ func actingCheck(rule policy.Rule, host string) func(Request) error {
 }
 
 func checkMessagesEndpoint(req Request) error {
+	if req.Method == "GET" && slices.Contains(settingsPaths, req.Path) && req.RawQuery == "" && len(req.Body) == 0 {
+		return nil
+	}
 	if req.Method != "POST" || !slices.Contains(messagesPaths, req.Path) {
-		return fmt.Errorf("messages: %s %.100q: want POST to %q", req.Method, req.Path, messagesPaths)
+		return fmt.Errorf("messages: %s %.100q: want POST to %q or GET of %q", req.Method, req.Path, messagesPaths, settingsPaths)
 	}
 	return checkMessages(req)
 }

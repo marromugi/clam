@@ -10,6 +10,7 @@ import (
 	"clam/host/mcp"
 	"clam/host/provider/google"
 	"clam/host/sandbox"
+	"clam/policy"
 )
 
 // Image is the image images/antigravity makes.
@@ -44,15 +45,19 @@ const nobodyPrompt = "Nobody can answer questions during this run."
 // settings has agy call the Gemini API with a key, for this run only.
 const settings = `{"modelProvider": "gemini"}`
 
-// startScript starts agy with the arguments after $2, writing $1, when set, as
-// its rules for every workspace, which agy reads from ~/.gemini/GEMINI.md, and
+// startScript starts agy with the arguments after $3, writing $1, when set, as
+// its rules for every workspace, which agy reads from ~/.gemini/GEMINI.md,
 // adding each remote MCP server of $2, a line of name and URL each, with no
-// auth, which the gateway adds.
-const startScript = `if [ -n "$1" ]; then mkdir -p "$HOME/.gemini" && printf '%s\n' "$1" > "$HOME/.gemini/GEMINI.md"; fi
+// auth, which the gateway adds, and each MCP server in the VM named in $3, a
+// line each, by the command that reaches it.
+var startScript = `if [ -n "$1" ]; then mkdir -p "$HOME/.gemini" && printf '%s\n' "$1" > "$HOME/.gemini/GEMINI.md"; fi
 printf '%s\n' "$2" | while read -r name url; do
 	[ -z "$name" ] || agy mcp add --type http "$name" "$url" > /dev/null || exit
 done || exit
-shift 2
+printf '%s\n' "$3" | while read -r name; do
+	[ -z "$name" ] || agy mcp add --type stdio "$name" -- ` + strings.Join(policy.MCPCommand(`"$name"`), " ") + ` > /dev/null || exit
+done || exit
+shift 3
 exec agy "$@"`
 
 // agyKey stands for the key in the agent VM: agy wants one.
@@ -74,11 +79,14 @@ func (a Agy) Apply(spec *sandbox.Spec) error {
 	if a.Print {
 		about = append(about, nobodyPrompt)
 	}
-	var servers []string
+	var servers, inVM []string
 	for _, r := range a.MCP {
 		servers = append(servers, r.Name+" "+r.URL)
 	}
-	spec.Command = []string{"/bin/sh", "-c", startScript, "agy", strings.Join(about, " "), strings.Join(servers, "\n"),
+	for _, s := range spec.Servers {
+		inVM = append(inVM, s.Name)
+	}
+	spec.Command = []string{"/bin/sh", "-c", startScript, "agy", strings.Join(about, " "), strings.Join(servers, "\n"), strings.Join(inVM, "\n"),
 		"--settings", settings,
 		// The VM is what holds it.
 		"--dangerously-skip-permissions"}

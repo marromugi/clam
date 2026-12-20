@@ -101,6 +101,9 @@ type Decision struct {
 	By   By   `json:"by,omitempty"`
 	// Credential is the name of the one added.
 	Credential string `json:"credential,omitempty"`
+	// Again is the seq of the decision whose request this sends again, with
+	// its credential renewed after the upstream refused it.
+	Again uint64 `json:"again,omitempty"`
 
 	MCP  []MCPCall   `json:"mcp,omitempty"`
 	Push []RefUpdate `json:"push,omitempty"`

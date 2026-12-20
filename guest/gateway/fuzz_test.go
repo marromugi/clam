@@ -335,16 +335,75 @@ func check(t *testing.T, sent []Request, arrivals []*arrival) {
 }
 
 // sentBy is a stream that carries raw and takes any answer.
+// sentBy is a sender that sends r and then, while a request is with the
+// judge, waits for its answer: past r, a read then waits until a read
+// deadline is set, as the front sets one once the answer comes.
 type sentBy struct {
 	net.Conn
-	r *bytes.Reader
+	r     *bytes.Reader
+	state *sentState
 }
 
-func (c sentBy) Read(p []byte) (int, error)       { return c.r.Read(p) }
+type sentState struct {
+	mu      sync.Mutex
+	waiting bool
+	// deadline has a value once a read deadline is set.
+	deadline chan struct{}
+}
+
+func newSentBy(raw []byte) sentBy {
+	return sentBy{r: bytes.NewReader(raw), state: &sentState{deadline: make(chan struct{}, 1)}}
+}
+
+// asking marks a request as with the judge.
+func (c sentBy) asking() {
+	c.state.mu.Lock()
+	c.state.waiting = true
+	c.state.mu.Unlock()
+}
+
+func (c sentBy) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if err != io.EOF {
+		return n, err
+	}
+	c.state.mu.Lock()
+	select {
+	case <-c.state.deadline:
+		c.state.mu.Unlock()
+		return 0, os.ErrDeadlineExceeded
+	default:
+	}
+	waiting := c.state.waiting
+	c.state.mu.Unlock()
+	if !waiting {
+		return 0, io.EOF
+	}
+	<-c.state.deadline
+	return 0, os.ErrDeadlineExceeded
+}
+
+func (c sentBy) SetReadDeadline(t time.Time) error {
+	c.state.mu.Lock()
+	defer c.state.mu.Unlock()
+	if t.IsZero() {
+		select {
+		case <-c.state.deadline:
+		default:
+		}
+		return nil
+	}
+	c.state.waiting = false
+	select {
+	case c.state.deadline <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
 func (c sentBy) Write(p []byte) (int, error)      { return len(p), nil }
 func (c sentBy) Close() error                     { return nil }
 func (c sentBy) SetDeadline(time.Time) error      { return nil }
-func (c sentBy) SetReadDeadline(time.Time) error  { return nil }
 func (c sentBy) SetWriteDeadline(time.Time) error { return nil }
 
 // FuzzFront sends raw as an agent does, inside a CONNECT tunnel or as plain
@@ -381,7 +440,9 @@ func FuzzFront(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
+	var sender sentBy // the one each run sends as
 	front, err := NewFront("agent", certPEM, keyPEM, func(context.Context) (net.Conn, error) {
+		sender.asking()
 		near, far := socketpair()
 		go j.handle("agent", far)
 		return near, nil
@@ -407,7 +468,8 @@ func FuzzFront(f *testing.F) {
 				break
 			}
 		}
-		c := sentBy{r: bytes.NewReader(raw)}
+		c := newSentBy(raw)
+		sender = c
 		front.serveHTTP(c, bufio.NewReader(c), connect)
 		arrivals := j.take()
 		check(t, sent, arrivals)

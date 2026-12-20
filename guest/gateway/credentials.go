@@ -17,6 +17,34 @@ import (
 type secrets struct {
 	mu     sync.Mutex
 	values map[string]string
+	// changed is closed when the credential of its name takes a new value.
+	changed map[string]chan struct{}
+}
+
+// await returns once the value of the credential called name is other than
+// old, or ctx ends.
+func (s *secrets) await(ctx context.Context, name, old string) error {
+	for {
+		s.mu.Lock()
+		if v, ok := s.values[name]; ok && v != old {
+			s.mu.Unlock()
+			return nil
+		}
+		if s.changed == nil {
+			s.changed = map[string]chan struct{}{}
+		}
+		ch := s.changed[name]
+		if ch == nil {
+			ch = make(chan struct{})
+			s.changed[name] = ch
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (j *Judge) credential(name string) (policy.Credential, bool) {
@@ -44,25 +72,29 @@ func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) error {
 		j.secrets.values = map[string]string{}
 	}
 	j.secrets.values[s.Credential] = s.Value
+	if ch := j.secrets.changed[s.Credential]; ch != nil {
+		close(ch)
+		delete(j.secrets.changed, s.Credential)
+	}
 	return nil
 }
 
-// authorize adds the credential called name to out, bound for req's host. It
-// fails, and out must not be sent, when the credential is another host's or
-// its value has not come.
-func (j *Judge) authorize(out *http.Request, req Request, name string) error {
+// authorize adds the credential called name to out, bound for req's host, and
+// returns the value it added. It fails, and out must not be sent, when the
+// credential is another host's or its value has not come.
+func (j *Judge) authorize(out *http.Request, req Request, name string) (string, error) {
 	c, ok := j.credential(name)
 	if !ok {
-		return fmt.Errorf("no credential %q", name)
+		return "", fmt.Errorf("no credential %q", name)
 	}
 	if req.Scheme != "https" || req.Host != c.Host {
-		return fmt.Errorf("credential %q is for https on %s only", name, c.Host)
+		return "", fmt.Errorf("credential %q is for https on %s only", name, c.Host)
 	}
 	j.secrets.mu.Lock()
 	value, ok := j.secrets.values[name]
 	j.secrets.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("credential %q has no value yet", name)
+		return "", fmt.Errorf("credential %q has no value yet", name)
 	}
 	switch c.Kind {
 	case policy.Bearer:
@@ -75,7 +107,7 @@ func (j *Judge) authorize(out *http.Request, req Request, name string) error {
 		out.Header.Set(c.Header, value)
 		out.Header.Set("Authorization", "Bearer "+value)
 	default:
-		return fmt.Errorf("credential %q: kind %q", name, c.Kind)
+		return "", fmt.Errorf("credential %q: kind %q", name, c.Kind)
 	}
-	return nil
+	return value, nil
 }

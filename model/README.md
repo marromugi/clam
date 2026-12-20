@@ -18,7 +18,7 @@ Run from the repository root. Needs Java and `tla2tools.jar` (`TLA2TOOLS=<path>`
 | `NoDataLeak` | repository data reaches only `DataSinks` |
 | `NoDnsLeak` | no name carrying data is looked up outside `DataSinks` |
 | `CredOnlyToBound` | a credential goes only to the host it is bound to |
-| `SenderIsOrigin` | the gateway applies the rules of the sender (agent or MCP server, in its sandbox) that really sent the request |
+| `SenderIsOrigin` | the gateway applies the rules of the sender (agent or MCP server, in its sandbox) that really sent the request. In the code the MCP server is a stdio server of `clam.json`: `TestAgentVM` shows each sender's requests named by its own listener, `TestSendersKeepTheirOwn` that the gateway keeps each to its own rules and credentials |
 | `NoWriteWithoutRule` | a POST reaches a host only under a static rule of the sender |
 | `NoPrivateReach` | private hosts are never reached |
 | `DynFromTrustedSources` | every dynamic GET entry came from the user, from search results, or from a granted URL's redirect on its own host |
@@ -38,6 +38,7 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | A host in an MCP server's rules is a data sink | `McpHostsAreSinks = TRUE` | `mcp-hosts-not-sinks` | `NoDataLeak` |
 | The gateway refuses a request asking a host to act for the sender: fetch a URL, call an MCP server, run code (a model API's server tools are one kind) | `RefuseActing = TRUE` | `acting-passed` | `NoDataLeak` |
 | The VM cannot choose the command the host runs for a key (`apiKeyHelper` is taken from the user's settings, never a project's) | `VmChoosesKeyCommand = FALSE` | `vm-chooses-key-cmd` | `HostRunsNothingFromVm` |
+| The gateway tells the host of a refused credential by its name alone; the host renews only a credential it gave that gateway, by refreshing or opening the authorization page of the server it configured, at most once a minute, and asks no more than once a second (`sandbox.Refused`, `host/mcp/renew.go`) | `RefusalNamesOnly = TRUE` | `refusal-says-more` | `HostRunsNothingFromVm` |
 | The host's terminal gets only what draws in the window (`host/terminal/filter.go`) | `TerminalFiltered = TRUE` | `terminal-unfiltered` | `TerminalStaysInWindow` |
 | Credentialed hosts do not reflect request headers back | `EchoHosts = {}` | `cred-host-echoes` | `NoSecretInVm` |
 | A search-result link allows one URL, not its domain | `SearchGranularity = "url"` | `search-by-domain` | `NoDataLeak` |
@@ -49,13 +50,12 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | Copying into the VM skips what the host's `.gitignore` names | `CopyInHonorsIgnore = TRUE` | `copy-in-env` | `NoSecretInVm` |
 | The gateway has the host's recorder keep a request or a grant before it goes out or takes effect, and refuses it otherwise (`docs/audit-log.md`) | `AuditFirst = TRUE` | `audit-after-send` | `AuditedBeforeSent` |
 
-Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-result link (`witness-search-link`), data to a domain the user allowed (`witness-user-domain`) and to an MCP server's host (`witness-mcp-data`), a granted URL's redirect (`witness-redirect`), a model API call with data and its key (`witness-model`), the user's key command run (`witness-key-command`), drawing on the host's terminal (`witness-terminal`), and the recorder stopping (`witness-recorder`).
+Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-result link (`witness-search-link`), data to a domain the user allowed (`witness-user-domain`) and to an MCP server's host (`witness-mcp-data`), a granted URL's redirect (`witness-redirect`), a model API call with data and its key (`witness-model`), the user's key command run (`witness-key-command`), a refused credential renewed (`witness-renew`), drawing on the host's terminal (`witness-terminal`), and the recorder stopping (`witness-recorder`).
 
 ## Not built yet
 
 The model is the design decided; the code does not do all of it yet.
 
-- The MCP sender: nothing starts one yet; MCP servers run as the agent.
 - `RefuseActing` holds for the model APIs `guest/gateway/acting.go` lists; a host missing from it that acts for its sender is let through under a rule.
 - A remote MCP server of `clam.json` is a host of the agent's rules (`RuleHostsAreSinks`), not an MCP sender. For `RefuseActing`, the gateway refuses a call to a tool not in its `tools`; whether a tool listed there acts for the sender is the user's to judge.
 
@@ -77,7 +77,7 @@ The design does not assume these never happen; it limits what they reach. Each i
 | --- | --- | --- | --- |
 | The agent gets past the separation inside its VM | `BreakVmSeparation` | `SenderIsOrigin`: it sends as the MCP server (`vm-separation-broken`) | `StaysInSandbox` (`vm-separation-contained`); `AuditedBeforeSent` (`vm-separation-audited`) |
 | The agent takes over the gateway's front for its own sender | `BreakGatewayFront` | nothing: a front holds no credentials and no network, and the judge knows the sender by which front a request came through (`gateway-front-taken`; in the code `TestFrontCannotClaimSender`); an unsplit gateway loses its credentials (`gateway-front-unsplit`) | every invariant |
-| The agent takes over the gateway's judge, which holds the credentials | `BreakGatewayJudge` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-judge-taken`); `AuditedBeforeSent`: what it sends need not be kept (`gateway-judge-unkept`). What was kept before stays kept | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-judge-contained`); `NoPrivateReach`, because only the connector dials (`gateway-judge-no-private`). A shared gateway loses the first (`gateway-shared-judge-taken`), an unsplit one the second (`gateway-judge-unsplit`) |
+| The agent takes over the gateway's judge, which holds the credentials | `BreakGatewayJudge` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-judge-taken`); `AuditedBeforeSent`: what it sends need not be kept (`gateway-judge-unkept`). What was kept before stays kept | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-judge-contained`); `NoPrivateReach`, because only the connector dials (`gateway-judge-no-private`); `HostRunsNothingFromVm`, because it can only name a credential the host gave it, which has the host renew it no more than once a minute (`gateway-judge-renews`). A shared gateway loses the first (`gateway-shared-judge-taken`), an unsplit one the second (`gateway-judge-unsplit`) |
 
 ## Accepted by design
 
@@ -85,6 +85,7 @@ The design does not assume these never happen; it limits what they reach. Each i
 - Every host in `clam.json`'s rules is in `DataSinks`, the search and model APIs among them: a search query or a model request carries whatever the agent puts in it. Without that, `NoDataLeak` breaks (`rule-hosts-not-sinks`).
 - Configuring an MCP server puts the hosts in its rules in `DataSinks`: the agent can hand the server repository data to send there (`witness-mcp-data`). Without that, `NoDataLeak` breaks (`mcp-hosts-not-sinks`).
 - A granted URL's redirect to https on the same host, a leading `www.` aside, is granted too (`witness-redirect`). The host chose where it points; the model does not tell https from http.
+- A server that refuses its OAuth token again and again has the host refresh it, or show its authorization page in the browser, at most once a minute. The page is the server's own, from the metadata the host fetched, and only https.
 - Pushing is not limited to some branches: the model lets the agent push wherever its rule allows. What may be pushed is the remote's to guard.
 - A fetch of an allowed URL carries no data (the gateway drops the sender's headers), but which allowed URLs get fetched, and when, can still encode a few bits. Not modelled.
 - That the judge sends exactly what it decided (no request smuggling, no host or path read differently from the upstream) is not modelled: the model assumes it. Gateway tests check it by fuzzing against a test upstream.

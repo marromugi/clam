@@ -74,6 +74,10 @@ type Spec struct {
 	// stream, as protocol.TerminalSender has it, once. Wait then has no output.
 	Terminal func(net.Conn)
 
+	// Servers are MCP servers that run in the agent VM, each a sender of its
+	// own, with rules of its own from AllowServer.
+	Servers []Server
+
 	Rules       []policy.Rule
 	Credentials []policy.Credential
 	Secrets     []protocol.Secret
@@ -85,15 +89,38 @@ type Spec struct {
 	// lets out, before it does. Start opens it once the sandbox is in its
 	// hands.
 	AuditPath string
+	// Renew keep Secrets current on the host: each runs once the sandbox has
+	// started, until its ctx ends, as the caller of Start runs it.
+	Renew []func(ctx context.Context, s *Sandbox)
+}
+
+// Server is an MCP server the agent reaches through policy.MCPCommand(Name).
+// It sees none of the agent's folders.
+type Server struct {
+	// Name is what the agent's harness calls it.
+	Name string
+	// Command is a program in the image, as the agent's is.
+	Command []string
+	Env     []string
+	// PidsMax and MemoryMiB limit all of its processes together.
+	PidsMax, MemoryMiB int
 }
 
 // Allow puts rules ahead of those s has, as the agent's: a service's rules go
 // first, so that no rule added before lets a request past them. Each rule's
 // sender is the agent, and an empty scheme is https.
-func (s *Spec) Allow(rules ...policy.Rule) {
+func (s *Spec) Allow(rules ...policy.Rule) { s.allow(AgentSender, rules) }
+
+// AllowServer puts rules ahead of those s has, as Allow does, as the MCP
+// server called name's.
+func (s *Spec) AllowServer(name string, rules ...policy.Rule) {
+	s.allow(policy.MCPSender(name), rules)
+}
+
+func (s *Spec) allow(sender string, rules []policy.Rule) {
 	own := make([]policy.Rule, len(rules))
 	for i, r := range rules {
-		r.Sender = AgentSender
+		r.Sender = sender
 		if r.Scheme == "" {
 			r.Scheme = "https"
 		}
@@ -122,11 +149,14 @@ func (s Spec) Validate() error {
 	return errors.Join(gateway.Validate(), agent.Validate(), s.secretShown())
 }
 
-// secretShown reports a secret whose value is in what the agent VM gets: its
-// command, environment or setup. The agent has a stand-in; the gateway adds
-// the value.
+// secretShown reports a secret whose value is in what the agent VM gets: the
+// agent's and the MCP servers' commands and environments, and its setup. A
+// sender has a stand-in; the gateway adds the value.
 func (s Spec) secretShown() error {
 	shown := append(slices.Concat(s.Command, s.Env), s.Setup)
+	for _, m := range s.Servers {
+		shown = append(shown, slices.Concat(m.Command, m.Env)...)
+	}
 	for _, secret := range s.Secrets {
 		for _, v := range shown {
 			if secret.Value != "" && strings.Contains(v, secret.Value) {
@@ -148,6 +178,14 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 		Rules:       s.Rules,
 		Credentials: s.Credentials,
 	}
+	var servers []policy.Server
+	for i, m := range s.Servers {
+		gateway.Fronts[policy.MCPSender(m.Name)] = policy.Identity{UID: 810 + i, GID: 810 + i}
+		servers = append(servers, policy.Server{
+			Name: m.Name, Command: m.Command, Env: m.Env, UID: 2000 + i, GID: 2000 + i,
+			PidsMax: m.PidsMax, MemoryMiB: m.MemoryMiB,
+		})
+	}
 	agent = policy.Agent{
 		Process: policy.Process{
 			Command: s.Command, Dir: Workspace, Env: s.Env, UID: 1000, GID: 1000,
@@ -155,6 +193,7 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 		},
 		Relay: policy.Identity{UID: 900, GID: 900},
 		CA:    ca,
+		MCP:   servers,
 
 		Terminal: s.Terminal != nil,
 	}
@@ -280,8 +319,12 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if spec.Setup != "" {
 		cmd = "{ " + spec.Setup + "; } && " + cmd
 	}
-	// Besides the agent's own limit, the VM needs room for its init and relay.
-	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: spec.MemoryMiB + 512,
+	// Besides its senders' own limits, the VM needs room for its init and relay.
+	memory := spec.MemoryMiB + 512
+	for _, m := range spec.Servers {
+		memory += m.MemoryMiB
+	}
+	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: memory,
 		Mounts: []backend.Mount{{Volume: name + workspaceVolume, Path: Workspace}, {Volume: name + homeVolume, Path: homes}}},
 		cmd, files{"agent-init": binary(spec.AgentInit), "agent.json": data(agent)},
 		map[string]string{workspaceCopy: copied, "/clam-setup": spec.SetupFiles})
@@ -292,6 +335,9 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	s.stopStreams = stop
 	toGateway := ToGateway(streams, s.Gateway)
 	senders := []string{AgentSender}
+	for _, m := range spec.Servers {
+		senders = append(senders, policy.MCPSender(m.Name))
+	}
 	if spec.Terminal != nil {
 		senders = append(senders, protocol.TerminalSender)
 	}

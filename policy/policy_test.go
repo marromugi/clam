@@ -18,6 +18,10 @@ func valid() Agent {
 	}, Relay: Identity{UID: 900, GID: 900}}
 }
 
+func server(name string, uid int) Server {
+	return Server{Name: name, Command: []string{"/bin/server"}, UID: uid, GID: uid, PidsMax: 16, MemoryMiB: 64}
+}
+
 func certificate(t *testing.T, isCA bool) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -41,6 +45,11 @@ func TestValidate(t *testing.T) {
 	withCA.CA = ca
 	if err := withCA.Validate(); err != nil {
 		t.Fatalf("policy with a CA refused: %v", err)
+	}
+	withMCP := valid()
+	withMCP.MCP = []Server{server("github", 2000), server("db", 2001)}
+	if err := withMCP.Validate(); err != nil {
+		t.Fatalf("policy with MCP servers refused: %v", err)
 	}
 	cases := []struct {
 		name    string
@@ -67,6 +76,16 @@ func TestValidate(t *testing.T) {
 		{"CA not PEM", func(s *Agent) { s.CA = "x" }, "nothing else"},
 		{"certificate of no CA", func(s *Agent) { s.CA = leaf }, "not a CA"},
 		{"unclean workspace", func(s *Agent) { s.Process.Shared = []string{"/../etc"} }, "shared"},
+		{"MCP folder shared", func(s *Agent) { s.Process.Shared = []string{MCPDir} }, "shared"},
+		{"MCP server with no command", func(s *Agent) { s.MCP = []Server{{Name: "x", UID: 2000, GID: 2000, PidsMax: 1, MemoryMiB: 1}} }, "no command"},
+		{"MCP server as root", func(s *Agent) { s.MCP = []Server{server("x", 0)} }, "must not be root"},
+		{"MCP server as the agent", func(s *Agent) { s.MCP = []Server{server("x", s.Process.UID)} }, "the agent's"},
+		{"MCP server as the relay", func(s *Agent) { s.MCP = []Server{server("x", s.Relay.UID)} }, "the relay's"},
+		{"MCP servers share a uid", func(s *Agent) { s.MCP = []Server{server("x", 2000), server("y", 2000)} }, "mcp x's"},
+		{"MCP server named twice", func(s *Agent) { s.MCP = []Server{server("x", 2000), server("x", 2001)} }, "named twice"},
+		{"MCP server named as a path", func(s *Agent) { s.MCP = []Server{server("../x", 2000)} }, "name"},
+		{"MCP server named in upper case", func(s *Agent) { s.MCP = []Server{server("X", 2000)} }, "name"},
+		{"MCP server with no limits", func(s *Agent) { m := server("x", 2000); m.PidsMax = 0; s.MCP = []Server{m} }, "both must be set"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

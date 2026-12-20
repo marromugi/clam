@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -35,6 +36,7 @@ type Judge struct {
 
 	granted   grants
 	secrets   secrets
+	refused   refusals
 	once      sync.Once
 	transport *http.Transport
 
@@ -94,7 +96,15 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 		return
 	}
 	req.Sender = sender
-	resp := j.Decide(context.Background(), req)
+	// The front writes nothing after the request: a read ends only when it
+	// closes the connection, as it does when its sender leaves.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		conn.Read(make([]byte, 1))
+		cancel()
+	}()
+	resp := j.Decide(ctx, req)
 	defer resp.Body.Close()
 	resp.Write(conn)
 }
@@ -156,37 +166,37 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	if rule.MCP {
 		d.MCP = mcpCalls(req)
 	}
-	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
+	out, used, err := j.build(ctx, req, rule)
 	if err != nil {
 		return refuse(http.StatusBadGateway, err.Error())
 	}
-	out.Header = req.Header.Clone()
-	if rule.Credential != "" {
-		if err := j.authorize(out, req, rule.Credential); err != nil {
-			return refuse(http.StatusBadGateway, err.Error())
-		}
-		d.Credential = rule.Credential
-	}
-	if len(rule.ResultLinks) > 0 {
-		out.Header.Set("Accept-Encoding", "identity")
-	}
-	out.ContentLength = int64(len(req.Body))
-	if len(req.Body) == 0 {
-		out.Body = http.NoBody
-	}
+	d.Credential = rule.Credential
 
-	d.Sent = true
-	seq, err := j.record(ctx, audit.Entry{Decision: &d})
-	if err != nil {
-		log.Printf("judge: %s %s %s: not sent: %v", req.Sender, req.Method, req.URL(), err)
-		return gatewayResponse(http.StatusServiceUnavailable, "clam: not sent, as the audit record could not keep it: "+err.Error())
-	}
 	started := time.Now()
-	resp, err := j.roundTrip(out)
+	resp, seq, err := j.sendKept(out, d)
+	if err == nil && rule.MCP && resp.StatusCode == http.StatusUnauthorized {
+		if c, ok := j.credential(rule.Credential); ok && c.HoldSeconds > 0 {
+			resp.Body.Close()
+			j.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
+			d.Again = seq
+			resp, seq, started, err = j.hold(ctx, req, rule, c, used, d)
+		}
+	}
+	var unkept unkeptError
+	if errors.As(err, &unkept) {
+		log.Printf("judge: %s %s %s: not sent: %v", req.Sender, req.Method, req.URL(), err)
+		return gatewayResponse(http.StatusServiceUnavailable, "clam: not sent, as the audit record could not keep it: "+unkept.err.Error())
+	}
 	if err != nil {
 		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
-		j.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: err.Error()})
+		if seq != 0 {
+			j.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: err.Error()})
+		}
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
+	}
+	if seq == 0 {
+		// The gateway's own answer: nothing more went out.
+		return resp
 	}
 	status := resp.StatusCode
 	if rule.Credential != "" {
@@ -216,6 +226,82 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		j.recordResult(r)
 	}}
 	return resp
+}
+
+// build makes the request to send for req as rule says, and returns the
+// credential's value it added, if any. An error means nothing may be sent.
+func (j *Judge) build(ctx context.Context, req Request, rule policy.Rule) (_ *http.Request, used string, err error) {
+	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
+	if err != nil {
+		return nil, "", err
+	}
+	out.Header = req.Header.Clone()
+	if rule.Credential != "" {
+		if used, err = j.authorize(out, req, rule.Credential); err != nil {
+			return nil, "", err
+		}
+	}
+	if len(rule.ResultLinks) > 0 {
+		out.Header.Set("Accept-Encoding", "identity")
+	}
+	out.ContentLength = int64(len(req.Body))
+	if len(req.Body) == 0 {
+		out.Body = http.NoBody
+	}
+	return out, used, nil
+}
+
+// unkeptError: the decision could not be kept, so its request was not sent.
+type unkeptError struct{ err error }
+
+func (e unkeptError) Error() string { return "the audit record could not keep it: " + e.err.Error() }
+
+// sendKept keeps d as sent, then sends out, and returns d's seq. When d cannot
+// be kept, out is not sent and the error is an unkeptError.
+func (j *Judge) sendKept(out *http.Request, d audit.Decision) (*http.Response, uint64, error) {
+	d.Sent = true
+	seq, err := j.record(out.Context(), audit.Entry{Decision: &d})
+	if err != nil {
+		return nil, 0, unkeptError{err}
+	}
+	resp, err := j.roundTrip(out)
+	return resp, seq, err
+}
+
+// hold has the host renew c, which the upstream refused as used, and sends
+// req again with each new value until the upstream takes one, each time kept
+// as d. It returns the last response, the seq of the decision it answers, and
+// when that was sent; seq is 0 when the response is the gateway's own. A
+// request whose sender leaves first is not sent again; one still refused when
+// its time runs out is answered with an error that says so.
+func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c policy.Credential, used string, d audit.Decision) (*http.Response, uint64, time.Time, error) {
+	wait, cancel := context.WithTimeout(ctx, time.Duration(c.HoldSeconds)*time.Second)
+	defer cancel()
+	for {
+		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
+		j.refused.add(c.Name)
+		if err := j.secrets.await(wait, c.Name, used); err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, time.Time{}, fmt.Errorf("its sender left while it was held; not sent again")
+			}
+			log.Printf("judge: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
+			return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401), "+
+				"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
+				"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), 0, time.Time{}, nil
+		}
+		out, next, err := j.build(ctx, req, rule)
+		if err != nil {
+			return nil, 0, time.Time{}, err
+		}
+		started := time.Now()
+		resp, seq, err := j.sendKept(out, d)
+		if err != nil || resp.StatusCode != http.StatusUnauthorized {
+			return resp, seq, started, err
+		}
+		resp.Body.Close()
+		j.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
+		used = next
+	}
 }
 
 // What a Decision keeps of the path and of a reason: the sender chooses both,

@@ -150,12 +150,16 @@ func mcpResponse(req Request, resp *http.Response) *http.Response {
 	return credentialRefused(req)
 }
 
-// credentialRefused answers req, whose server refused its credential, with an
-// error for each request in it: a tool's error for tools/call, which the model
-// reads, else JSON-RPC's.
+// credentialRefused answers req, whose server refused its credential, with
+// mcpError.
 func credentialRefused(req Request) *http.Response {
-	msg := fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401). "+
-		"It is kept on the host, outside this sandbox: the user sets it again there.", req.Host)
+	return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401). "+
+		"It is kept on the host, outside this sandbox: the user sets it again there.", req.Host))
+}
+
+// mcpError answers req with msg as an error for each request in it: a tool's
+// error for tools/call, which the model reads, else JSON-RPC's.
+func mcpError(req Request, msg string) *http.Response {
 	messages, batch, err := mcpMessages(req)
 	if req.Method != http.MethodPost || err != nil {
 		return gatewayResponse(http.StatusBadGateway, msg)

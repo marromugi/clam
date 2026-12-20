@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"clam/host/credential"
 	"clam/host/sandbox"
@@ -26,7 +27,21 @@ type Remote struct {
 	Header string
 	// Token is what the gateway adds; empty for a server that takes none.
 	Token string
+	// OAuth, when set, renews Token on the host, and Token is its first.
+	OAuth *Renewed
 }
+
+// HoldSeconds is how long the gateway holds a request whose server refused an
+// OAuth token, for the host to renew it: long enough for the user to approve
+// in the browser.
+const HoldSeconds = 240
+
+// ToolTimeout is how long a harness waits for a tool call: past a hold.
+const ToolTimeout = (HoldSeconds + 60) * time.Second
+
+// credentialName names the token of the server called server among the
+// sandbox's credentials.
+func credentialName(server string) string { return "mcp-" + server }
 
 var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
@@ -34,6 +49,12 @@ var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 // else kept in the keychain.
 func Key(server, env string) credential.Key {
 	return credential.Key{Env: env, What: "the token of the MCP server " + server, Name: "mcp-" + server}
+}
+
+// ClientSecretKey is where the OAuth client secret of the server called name
+// is looked for: in env, else kept in the keychain.
+func ClientSecretKey(server, env string) credential.Key {
+	return credential.Key{Env: env, What: "the OAuth client secret of the MCP server " + server, Name: "mcp-client-" + server}
 }
 
 // ValidName reports a name a harness could not tell apart, or would read as
@@ -78,7 +99,10 @@ func (r Remote) Apply(spec *sandbox.Spec) error {
 		MCP: true, Tools: r.Tools,
 	}
 	if r.Token != "" {
-		c := policy.Credential{Name: "mcp-" + r.Name, Host: rule.Host, Kind: policy.Bearer}
+		c := policy.Credential{Name: credentialName(r.Name), Host: rule.Host, Kind: policy.Bearer}
+		if r.OAuth != nil {
+			c.HoldSeconds = HoldSeconds
+		}
 		if r.Header != "" {
 			c.Kind, c.Header = policy.Header, r.Header
 		}
@@ -86,8 +110,8 @@ func (r Remote) Apply(spec *sandbox.Spec) error {
 			return fmt.Errorf("MCP server %s: %w", r.Name, err)
 		}
 		rule.Credential = c.Name
-	} else if r.Header != "" {
-		return fmt.Errorf("MCP server %s: a header and no token", r.Name)
+	} else if r.Header != "" || r.OAuth != nil {
+		return fmt.Errorf("MCP server %s: a header or OAuth, and no token", r.Name)
 	}
 	spec.Allow(rule)
 	return nil

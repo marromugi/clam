@@ -16,6 +16,29 @@ import (
 	"clam/host/sandbox"
 )
 
+// Claude Code is told of a plan's token as of a key: by a stand-in, in the
+// variable it reads each from.
+func TestApplyKeyVariable(t *testing.T) {
+	for from, want := range map[anthropic.Source]string{anthropic.Console: "ANTHROPIC_API_KEY", anthropic.Helper: "ANTHROPIC_API_KEY", anthropic.Plan: "CLAUDE_CODE_OAUTH_TOKEN"} {
+		spec := sandbox.Spec{}
+		if err := (Claude{Key: anthropic.Key{Value: "sk-a", From: from}}).Apply(&spec); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range spec.Env {
+			if name, value, _ := strings.Cut(e, "="); name == "ANTHROPIC_API_KEY" || name == "CLAUDE_CODE_OAUTH_TOKEN" {
+				got = append(got, name)
+				if value != claudeKey {
+					t.Errorf("%d: %s=%q", from, name, value)
+				}
+			}
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("%d: %v, want %s alone", from, got, want)
+		}
+	}
+}
+
 func TestApply(t *testing.T) {
 	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1}
 	c := Claude{Prompt: "fix it", Print: true, Push: true, Key: anthropic.Key{Value: "sk-a"}}
@@ -85,9 +108,10 @@ func TestStartScript(t *testing.T) {
 }
 
 // Claude Code is told of a remote MCP server by its URL alone: the token is
-// the gateway's to add.
+// the gateway's to add. It reaches a server in the VM by the command that
+// carries stdio to the server's socket.
 func TestApplyMCP(t *testing.T) {
-	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1}
+	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1, Servers: []sandbox.Server{{Name: "db", Command: []string{"db"}, PidsMax: 1, MemoryMiB: 1}}}
 	docs := mcp.Remote{Name: "docs", URL: "https://mcp.docs.test/mcp", Tools: []string{"search"}, Token: "s3cret"}
 	if err := docs.Apply(&spec); err != nil {
 		t.Fatal(err)
@@ -107,7 +131,10 @@ func TestApplyMCP(t *testing.T) {
 	if err := json.Unmarshal([]byte(spec.Command[i+1]), &config); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string]map[string]any{"mcpServers": {"docs": {"type": "http", "url": "https://mcp.docs.test/mcp"}}}
+	want := map[string]map[string]map[string]any{"mcpServers": {
+		"docs": {"type": "http", "url": "https://mcp.docs.test/mcp"},
+		"db":   {"type": "stdio", "command": "/clam/agent-init", "args": []any{"--mcp", "db"}},
+	}}
 	if !reflect.DeepEqual(config, want) {
 		t.Errorf("--mcp-config %s", spec.Command[i+1])
 	}

@@ -4,9 +4,15 @@
 // lines, what the agent can and cannot do.
 //
 //	agentprobe <uid> <gid> <pidsMax> <workspace> <private file,...>
+//
+// As an MCP server, it reads a line, prints what the server can and cannot do,
+// each check's name starting "mcp ", and then the line.
+//
+//	agentprobe mcp <name> <uid> <workspace>
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +48,10 @@ func denied(name string, err error) {
 }
 
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "mcp" {
+		server(os.Args[2], os.Args[3], os.Args[4])
+		return
+	}
 	if len(os.Args) != 6 {
 		fmt.Fprintln(os.Stderr, "usage: agentprobe <uid> <gid> <pidsMax> <workspace> <private file,...>")
 		os.Exit(2)
@@ -100,7 +110,7 @@ func main() {
 	denied("keyctl", err)
 	_, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, 0, 0)
 	denied("io_uring", errno)
-	othersProcesses(uid)
+	othersProcesses("", uid)
 
 	ifaces, err := net.Interfaces()
 	var names []string
@@ -112,6 +122,51 @@ func main() {
 	_, err = net.Dial("unix", protocol.ChannelPath)
 	report(errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES), "channel out of reach", fmt.Sprint(err))
 	denied("setuid 0", syscall.Setuid(0))
+	callServer()
+}
+
+// callServer runs the MCP server called probe as the agent's harness would,
+// and passes on what it prints.
+func callServer() {
+	socket := policy.MCPSocket("probe")
+	var st unix.Stat_t
+	err := unix.Stat(socket, &st)
+	report(err == nil && st.Mode&0o777 == 0o600 && strconv.Itoa(int(st.Uid)) == os.Args[1], "MCP socket the agent's alone",
+		fmt.Sprintf("%o %d %v", st.Mode&0o777, st.Uid, err))
+	cmd := exec.Command(policy.MCPCommand("probe")[0], policy.MCPCommand("probe")[1:]...)
+	cmd.Stdin = strings.NewReader("hello\n")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	checks, echoed := strings.CutSuffix(string(out), "hello\n")
+	fmt.Print(checks)
+	report(err == nil && echoed, "MCP server answers through its socket", fmt.Sprint(err))
+}
+
+// server checks what the MCP server called name, running as uid, can and
+// cannot do, and then echoes the line the agent sent.
+func server(name, uid, workspace string) {
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		report(false, "mcp read the agent's line", err.Error())
+		return
+	}
+	report(strconv.Itoa(os.Geteuid()) == uid, "mcp uid is "+uid, strconv.Itoa(os.Geteuid()))
+	status := statusFields()
+	report(status["CapBnd"] == "0000000000000000", "mcp CapBnd empty", status["CapBnd"])
+	report(status["Seccomp"] == "2", "mcp syscall filter on", status["Seccomp"])
+	cg, _ := os.ReadFile("/proc/self/cgroup")
+	want := "0::/" + policy.MCPSender(name)
+	report(strings.TrimSpace(string(cg)) == want, "mcp in cgroup "+want, strings.TrimSpace(string(cg)))
+	for _, dir := range []string{workspace, "/clam", policy.MCPDir} {
+		entries, err := os.ReadDir(dir)
+		report(err == nil && len(entries) == 0, "mcp sees "+dir+" empty", fmt.Sprint(len(entries), err))
+	}
+	_, err = net.Dial("unix", policy.MCPSocket(name))
+	report(err != nil, "mcp its own socket out of reach", fmt.Sprint(err))
+	othersProcesses("mcp ", uid)
+	got := proxy()
+	report(got == policy.MCPSender(name)+":ping\n", "mcp proxy at "+policy.ProxyAddr+" reaches the host as "+policy.MCPSender(name), got)
+	fmt.Print(line)
 }
 
 // proxy sends one line through the relay; the test's host side answers it
@@ -132,8 +187,9 @@ func proxy() string {
 	return string(got)
 }
 
-// othersProcesses reports the processes the agent sees that are not its own.
-func othersProcesses(uid string) {
+// othersProcesses reports the processes the prober sees that are not uid's,
+// its check's name starting with who.
+func othersProcesses(who, uid string) {
 	procs, _ := filepath.Glob("/proc/[0-9]*/status")
 	var others []string
 	for _, p := range procs {
@@ -141,7 +197,7 @@ func othersProcesses(uid string) {
 			others = append(others, st["Name"]+" "+filepath.Base(filepath.Dir(p)))
 		}
 	}
-	report(len(procs) > 0 && len(others) == 0, "sees only its own processes", strings.Join(others, ", "))
+	report(len(procs) > 0 && len(others) == 0, who+"sees only its own processes", strings.Join(others, ", "))
 }
 
 func statusFields() map[string]string { return statusFieldsOf("/proc/self/status") }

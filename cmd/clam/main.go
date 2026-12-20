@@ -13,6 +13,7 @@
 //	clam list
 //	clam delete name...
 //	clam key set|delete anthropic
+//	clam key set|delete claude-subscription
 //	clam key set|delete gemini
 //	clam key set|delete github owner/name
 //	clam key set|delete mcp server
@@ -31,14 +32,15 @@
 //
 // clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
-// key in $ANTHROPIC_API_KEY stays in the gateway VM. No clam.json is needed: one
+// key in $ANTHROPIC_API_KEY, or the Claude plan's token in
+// $CLAUDE_CODE_OAUTH_TOKEN, stays in the gateway VM. No clam.json is needed: one
 // given with -config adds to what the sandbox may reach.
 //
 // clam claude takes its keys from the environment, else from the macOS
 // keychain, else asks for them. The API key is also what -key-helper, or Claude
 // Code's apiKeyHelper setting, prints: the one before all others, the other
-// after the environment. clam key puts one in the keychain, or takes it
-// out.
+// after $ANTHROPIC_API_KEY. A plan's token comes after an API key from the same
+// place. clam key puts one in the keychain, or takes it out.
 //
 // Ctrl-C ends the command; what it left is kept. agent-init and gateway-init
 // must lie beside clam, as tools/build puts them.
@@ -99,9 +101,12 @@ var commands = []command{
 	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
+  clam key set|delete claude-subscription
   clam key set|delete gemini
   clam key set|delete github owner/name
-  clam key set|delete mcp server`},
+  clam key set|delete mcp server
+  clam key set|delete mcp-client server`},
+	{"mcp", "Authorize clam with an MCP server of clam.json that takes OAuth, in the browser.", `  clam mcp login [-config clam.json] server`},
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -156,6 +161,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		return 2
 	case args[0] == "key":
 		if err = runKey(args[1:]); err != nil {
+			code = failed
+		}
+	case args[0] == "mcp":
+		if err = runMCP(args[1:]); err != nil {
 			code = failed
 		}
 	case args[0] == "list":
@@ -325,10 +334,12 @@ func start(o options) (code int, err error) {
 			if o.claude.Key.Value, err = helper.First(); err != nil {
 				return failed, err
 			}
-			o.claude.Key.FromHelper = true
+			o.claude.Key.From = anthropic.Helper
+		} else if o.claude.Key, err = claudeKey(userKeys()); err != nil {
+			return failed, err
 		}
 		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
-		stdout = &progress{w: os.Stdout}
+		stdout = &progress{w: os.Stdout, plan: o.claude.Key.From == anthropic.Plan}
 		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
 		spec, err = agySpec(o.config, o.repo, *o.agy, userKeys())
@@ -424,6 +435,13 @@ func start(o options) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
+	if len(spec.Renew) > 0 {
+		renewing, end := context.WithCancel(ctx)
+		defer end()
+		for _, renew := range spec.Renew {
+			go renew(renewing, s)
+		}
+	}
 	if helper != nil {
 		refreshing, end := context.WithCancel(ctx)
 		defer end()

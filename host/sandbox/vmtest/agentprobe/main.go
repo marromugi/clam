@@ -6,9 +6,13 @@
 //
 // With the argument tools it runs curl, git and node in its place, as they
 // are: what agent-init set up is all they have.
+//
+// With the argument mcp it calls the MCP server probe, which is agentprobe
+// with the argument server: each checks what it reaches by its own rules.
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +23,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"clam/policy"
 )
 
 func report(ok bool, name, detail string) {
@@ -33,6 +39,14 @@ func report(ok bool, name, detail string) {
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "tools" {
 		tools()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		callServer()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "server" {
+		server()
 		return
 	}
 	// Nothing tells the client of the CA or the proxy: it has what agent-init
@@ -63,6 +77,33 @@ func main() {
 		conn.Close()
 	}
 	report(err != nil, "TCP straight to a public address fails", fmt.Sprint(err))
+}
+
+// callServer checks the agent's rules, and passes on what the MCP server
+// probe checks of its own when the agent calls it.
+func callServer() {
+	os.Unsetenv("SSL_CERT_FILE")
+	c := &http.Client{Timeout: 30 * time.Second}
+	expect(c, "GET", "https://example.com/", 200, "Example Domain", "agent reaches its own rule's host")
+	expect(c, "GET", "https://example.org/", 403, "no rule", "agent refused the MCP server's host")
+	cmd := exec.Command(policy.MCPCommand("probe")[0], policy.MCPCommand("probe")[1:]...)
+	cmd.Stdin = strings.NewReader("check\n")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	fmt.Print(string(out))
+	report(err == nil && strings.Count(string(out), "\n") == 2, "MCP server called", fmt.Sprint(err))
+}
+
+// server reads the agent's line and checks the MCP server's rules.
+func server() {
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		report(false, "mcp server read the agent's line", err.Error())
+		return
+	}
+	os.Unsetenv("SSL_CERT_FILE")
+	c := &http.Client{Timeout: 30 * time.Second}
+	expect(c, "GET", "https://example.org/", 200, "Example Domain", "mcp server reaches its own rule's host")
+	expect(c, "GET", "https://example.com/", 403, "no rule", "mcp server refused the agent's host")
 }
 
 // tools runs programs an agent would.

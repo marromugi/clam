@@ -63,7 +63,7 @@ func (j *Judge) control(ctx context.Context, line []byte) protocol.ControlReply 
 		return protocol.ControlReply{Error: "not a control"}
 	}
 	switch {
-	case c.Grant != nil && c.Secret == nil:
+	case c.Grant != nil && c.Secret == nil && !c.Refusals:
 		if c.Grant.Sender == "" {
 			return protocol.ControlReply{Error: "grant with no sender"}
 		}
@@ -72,11 +72,15 @@ func (j *Judge) control(ctx context.Context, line []byte) protocol.ControlReply 
 			return protocol.ControlReply{Error: err.Error()}
 		}
 		return protocol.ControlReply{Refused: refused}
-	case c.Secret != nil && c.Grant == nil:
+	case c.Secret != nil && c.Grant == nil && !c.Refusals:
 		if err := j.takeSecret(ctx, *c.Secret); err != nil {
 			return protocol.ControlReply{Error: err.Error()}
 		}
 		return protocol.ControlReply{}
+	case c.Refusals && c.Grant == nil && c.Secret == nil:
+		ctx, cancel := context.WithTimeout(context.Background(), protocol.RefusalWait)
+		defer cancel()
+		return protocol.ControlReply{Credential: j.refused.take(ctx)}
 	}
-	return protocol.ControlReply{Error: "want one of grant and secret"}
+	return protocol.ControlReply{Error: "want one of grant, secret and refusals"}
 }
