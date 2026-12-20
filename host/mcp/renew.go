@@ -38,6 +38,7 @@ func Renew(ctx context.Context, gw backend.VM, rs []Remote) {
 		return
 	}
 	failing := false
+	unknown := map[string]bool{}
 	for ctx.Err() == nil {
 		name, err := sandbox.Refused(ctx, gw)
 		switch {
@@ -46,17 +47,22 @@ func Renew(ctx context.Context, gw backend.VM, rs []Remote) {
 				log.Printf("mcp: asking the gateway for refused tokens: %v", err)
 			}
 			failing = true
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Second):
-			}
-			continue
 		case name == "":
+			failing = false
+			continue
 		case keepers[name] != nil:
+			failing = false
 			keepers[name].Refused()
-		default:
-			log.Printf("mcp: the gateway says %q was refused, which clam renews nothing for", name)
+		case !unknown[name]:
+			failing = false
+			unknown[name] = true
+			log.Printf("mcp: the gateway says %.60q was refused, which clam renews nothing for", name)
 		}
-		failing = false
+		// However often the gateway answers, it is asked no more than once
+		// a second.
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
 	}
 }

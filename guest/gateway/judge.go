@@ -181,25 +181,31 @@ func (j *Judge) send(ctx context.Context, req Request, rule policy.Rule) (_ *htt
 }
 
 // hold has the host renew c, which the upstream refused as used, and sends
-// req again once a new value comes. A request whose sender leaves first is
-// never sent again; one whose time runs out is answered with an error that
-// says so.
+// req again with each new value until the upstream takes one. A request whose
+// sender leaves first is not sent again; one still refused when its time runs
+// out is answered with an error that says so.
 func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c policy.Credential, used string) (*http.Response, error) {
-	log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
-	j.refused.add(c.Name)
 	wait, cancel := context.WithTimeout(ctx, time.Duration(c.HoldSeconds)*time.Second)
 	defer cancel()
-	if err := j.secrets.await(wait, c.Name, used); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("its sender left while it was held; not sent again")
+	for {
+		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
+		j.refused.add(c.Name)
+		if err := j.secrets.await(wait, c.Name, used); err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("its sender left while it was held; not sent again")
+			}
+			log.Printf("judge: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
+			return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401), "+
+				"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
+				"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), nil
 		}
-		log.Printf("judge: %s %s %s: no new credential within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
-		return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401), "+
-			"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
-			"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), nil
+		resp, next, err := j.send(ctx, req, rule)
+		if err != nil || resp.StatusCode != http.StatusUnauthorized {
+			return resp, err
+		}
+		resp.Body.Close()
+		used = next
 	}
-	resp, _, err := j.send(ctx, req, rule)
-	return resp, err
 }
 
 // maxResults bounds a response the gateway reads for links.

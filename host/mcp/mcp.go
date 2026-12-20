@@ -39,7 +39,8 @@ const HoldSeconds = 240
 // ToolTimeout is how long a harness waits for a tool call: past a hold.
 const ToolTimeout = (HoldSeconds + 60) * time.Second
 
-// credentialName names r's token among the sandbox's credentials.
+// credentialName names the token of the server called server among the
+// sandbox's credentials.
 func credentialName(server string) string { return "mcp-" + server }
 
 var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)

@@ -1,10 +1,13 @@
 package mcp_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,5 +151,52 @@ func TestRenewRefused(t *testing.T) {
 	}
 	if slices.Contains(st.Calls, "") {
 		t.Errorf("a call went with no token: %q", st.Calls)
+	}
+}
+
+// A gateway that answers at once, with a name clam renews nothing for, is
+// asked no more than once a second, and the name is logged once.
+func TestRenewPacesTheGateway(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "renew")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	var asked atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			go func() {
+				defer c.Close()
+				if _, err := protocol.ReadHeader(c); err != nil || protocol.WriteAccepted(c) != nil {
+					return
+				}
+				bufio.NewReader(c).ReadBytes('\n')
+				c.Write([]byte(`{"credential": "mcp-nope"}` + "\n"))
+			}()
+		}
+	}()
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	srv := oauthtest.New(t)
+	k, first := keeper(t, srv)
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	mcp.Renew(ctx, gatewayVM{socket: l.Addr().String()}, []mcp.Remote{{Name: "docs", OAuth: &mcp.Renewed{Keeper: k, First: first}}})
+	if n := asked.Load(); n > 3 {
+		t.Errorf("asked %d times in 2.5s", n)
+	}
+	if n := strings.Count(logged.String(), "mcp-nope"); n != 1 {
+		t.Errorf("logged %d times: %s", n, logged.String())
 	}
 }

@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,23 @@ func (s *store) Get(name string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.values[name], nil
+}
+
+// named is the name of the one value kept whose name ends in suffix.
+func (s *store) named(t *testing.T, suffix string) string {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found []string
+	for name := range s.values {
+		if strings.HasSuffix(name, suffix) {
+			found = append(found, name)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("kept %q for %s", found, suffix)
+	}
+	return found[0]
 }
 
 func (s *store) Set(name, value string) error {
@@ -77,7 +95,7 @@ func TestTokenKeptForEveryProcess(t *testing.T) {
 	if first.Value == "" || second.Value != first.Value || !second.Expires.Equal(first.Expires) || st.Authorizations != 1 || st.Registrations != 1 || st.Refreshes != 0 {
 		t.Errorf("first %+v, second %+v, %+v", first, second, st)
 	}
-	if h.store.values["mcp-oauth-docs-refresh"] == "" {
+	if h.store.values[h.store.named(t, "-refresh")] == "" {
 		t.Errorf("no refresh token kept: %v", h.store.values)
 	}
 }
@@ -132,7 +150,7 @@ func TestRefreshRefusedAuthorizesAgain(t *testing.T) {
 	if _, err := h.keeper(srv, p).Token(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	h.store.Set("mcp-oauth-docs-refresh", "revoked")
+	h.store.Set(h.store.named(t, "-refresh"), "revoked")
 	time.Sleep(time.Second)
 	if _, err := h.keeper(srv, p).Token(t.Context()); err != nil || srv.Stats().Authorizations != 2 {
 		t.Errorf("%v %+v", err, srv.Stats())
@@ -202,5 +220,97 @@ func TestKeep(t *testing.T) {
 	}
 	if st := srv.Stats(); st.Authorizations != 1 {
 		t.Errorf("%+v", st)
+	}
+}
+
+// Tokens kept for a server are not another's of the same name: a second
+// server is authorized on its own, and never sent the first one's tokens.
+func TestTokensKeptPerServer(t *testing.T) {
+	a, b := oauthtest.New(t), oauthtest.New(t)
+	h := newHost(t)
+	if _, err := h.keeper(a, port()).Token(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.keeper(b, port()).Token(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Stats().Authorizations != 1 || b.Stats().Authorizations != 1 {
+		t.Errorf("a %+v, b %+v", a.Stats(), b.Stats())
+	}
+}
+
+// Two servers that come back to the same port log in one after the other.
+func TestLoginsShareThePort(t *testing.T) {
+	a, b := oauthtest.New(t), oauthtest.New(t)
+	h := newHost(t)
+	p := port()
+	ka, kb := h.keeper(a, p), h.keeper(b, p)
+	kb.Name = "other"
+	slow := ka.Open
+	ka.Open = func(u string) error { time.Sleep(500 * time.Millisecond); return slow(u) }
+	var wg sync.WaitGroup
+	for _, k := range []*oauth.Keeper{ka, kb} {
+		wg.Go(func() {
+			if _, err := k.Token(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// A renewal a refusal asked for that fails is tried again, as one for the
+// refused token, once Apart has passed.
+func TestKeepRetriesARefusal(t *testing.T) {
+	srv := oauthtest.New(t)
+	h := newHost(t)
+	k := h.keeper(srv, port())
+	k.Apart = 300 * time.Millisecond
+	first, err := k.Token(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.store.Set(h.store.named(t, "-refresh"), "revoked")
+	var mu sync.Mutex
+	failed := false
+	open := k.Open
+	k.Open = func(u string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !failed {
+			failed = true
+			return errors.New("no browser")
+		}
+		return open(u)
+	}
+	given := make(chan string, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go k.Keep(ctx, first, func(_ context.Context, v string) error { given <- v; return nil })
+	k.Refused()
+	select {
+	case v := <-given:
+		if v == first.Value {
+			t.Errorf("given the refused token")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("not tried again")
+	}
+}
+
+// Discovery takes no metadata that names another server as the resource, nor
+// an authorization server's that names another issuer.
+func TestDiscoveryNamesThisServer(t *testing.T) {
+	for _, c := range []struct{ name, resource, issuer string }{
+		{"other resource", "https://victim.example/mcp", ""},
+		{"other issuer", "", "https://victim.example"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := oauthtest.New(t)
+			srv.Lie(c.resource, c.issuer)
+			if _, err := newHost(t).keeper(srv, port()).Token(t.Context()); err == nil || !strings.Contains(err.Error(), "victim") {
+				t.Errorf("%v %+v", err, srv.Stats())
+			}
+		})
 	}
 }

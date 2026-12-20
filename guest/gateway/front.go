@@ -195,16 +195,23 @@ func (f *Front) forward(w net.Conn, br *bufio.Reader, req Request) (closeAfter b
 	return untilClose, nil
 }
 
-// onLeave calls left if conn, which br reads, ends before stop is called. A
-// request the sender sends early stays in br.
+// onLeave calls left if conn, which br reads, ends before stop is called.
+// What the sender sends early stays in br; once it fills br, onLeave stops
+// watching.
 func onLeave(conn net.Conn, br *bufio.Reader, left func()) (stop func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, err := br.Peek(1)
-		var ne net.Error
-		if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
-			left()
+		for {
+			_, err := br.Peek(br.Buffered() + 1)
+			if err == nil {
+				continue
+			}
+			var ne net.Error
+			if !errors.Is(err, bufio.ErrBufferFull) && !(errors.As(err, &ne) && ne.Timeout()) {
+				left()
+			}
+			return
 		}
 	}()
 	return func() {

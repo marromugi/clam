@@ -50,7 +50,8 @@ func (s Server) redirectURI() string {
 type metadata struct {
 	// Resource is what tokens are asked for: the protected resource's own
 	// name for itself, else the MCP endpoint.
-	Resource              string
+	Resource              string `json:"-"`
+	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	RegistrationEndpoint  string `json:"registration_endpoint"`
@@ -109,6 +110,12 @@ func discover(ctx context.Context, c *http.Client, s Server) (metadata, error) {
 	}
 	m := metadata{Resource: s.URL}
 	if pr.Resource != "" {
+		// A server names itself, or a part of its own URL up to a path
+		// segment: never another server.
+		r := strings.TrimSuffix(pr.Resource, "/")
+		if pr.Resource != s.URL && !strings.HasPrefix(s.URL, r+"/") {
+			return metadata{}, fmt.Errorf("its metadata names the resource %.100q, not %s", pr.Resource, s.URL)
+		}
 		m.Resource = pr.Resource
 	}
 	iu, err := url.Parse(issuer)
@@ -124,6 +131,9 @@ func discover(ctx context.Context, c *http.Client, s Server) (metadata, error) {
 		iorigin + ipath + "/.well-known/openid-configuration",
 	} {
 		err := getJSON(ctx, c, at, &m)
+		if err == nil && m.Issuer != "" && strings.TrimSuffix(m.Issuer, "/") != strings.TrimSuffix(issuer, "/") {
+			return metadata{}, fmt.Errorf("%s: issuer %.100q, not %s", at, m.Issuer, issuer)
+		}
 		if err == nil && m.AuthorizationEndpoint != "" && m.TokenEndpoint != "" {
 			for _, e := range []string{m.AuthorizationEndpoint, m.TokenEndpoint, m.RegistrationEndpoint} {
 				if e != "" && !strings.HasPrefix(e, "https://") {
@@ -246,7 +256,7 @@ func authorize(ctx context.Context, c *http.Client, m metadata, cl client, scope
 			http.Error(w, "clam: not the authorization clam asked for", http.StatusBadRequest)
 			return
 		case q.Get("error") != "":
-			res.err = fmt.Errorf("the authorization server said %q: %.200s", q.Get("error"), q.Get("error_description"))
+			res.err = fmt.Errorf("the authorization server said %.60q: %.200q", q.Get("error"), q.Get("error_description"))
 		case q.Get("code") == "":
 			res.err = errors.New("the browser came back with no code")
 		default:

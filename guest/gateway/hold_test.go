@@ -1,9 +1,12 @@
 package gateway_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -189,4 +192,57 @@ func (w *logWatch) Write(p []byte) (int, error) {
 		w.once.Do(func() { close(w.seen) })
 	}
 	return os.Stderr.Write(p)
+}
+
+// A new credential the server refuses too is held for again, within the same
+// time, and the host is told again.
+func TestMCPHeldAgain(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 30)
+	answered := make(chan mcpAnswer, 1)
+	go func() { answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", mcpCall("search")) }()
+	p.refused(t)
+	p.give(t, "mcp-docs", "also-expired")
+	if name := p.refused(t); name != "mcp-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "mcp-docs", "s3cret")
+	if a := <-answered; !strings.Contains(a.body, `"text": "found"`) {
+		t.Errorf("%d %q", a.code, a.body)
+	}
+	if got := len(server.list()); got != 3 {
+		t.Errorf("server got %d requests, want 3", got)
+	}
+}
+
+// A sender that sends a byte ahead of its answer, then leaves, still has its
+// held request dropped.
+func TestMCPHeldSenderLeavesAfterEarlyByte(t *testing.T) {
+	logged := watchLog(t, "its sender left while it was held")
+	server := &mcpServer{}
+	p := startRenewed(t, server, 30)
+	c, err := p.dial(t.Context(), "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(c, "CONNECT docs.test:443 HTTP/1.1\r\nHost: docs.test:443\r\n\r\n")
+	br := bufio.NewReader(c)
+	if resp, err := http.ReadResponse(br, nil); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	tc := tls.Client(c, &tls.Config{ServerName: "docs.test", RootCAs: p.caPool})
+	body := mcpCall("search")
+	fmt.Fprintf(tc, "POST /mcp HTTP/1.1\r\nHost: docs.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%sP", len(body), body)
+	p.refused(t)
+	tc.Close()
+	select {
+	case <-logged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the judge did not drop the request")
+	}
+	p.give(t, "mcp-docs", "s3cret")
+	time.Sleep(200 * time.Millisecond)
+	if got := server.list(); len(got) != 1 {
+		t.Errorf("server saw %q, want the refused request alone", got)
+	}
 }

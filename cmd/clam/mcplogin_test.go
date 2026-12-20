@@ -40,6 +40,7 @@ func useServer(t *testing.T, srv *oauthtest.Server, kept memStore) {
 // waits past a hold.
 func TestOAuthServer(t *testing.T) {
 	srv := oauthtest.New(t)
+	srv.Base = "https://example.com"
 	srv.ClientID, srv.ClientSecret = "app-1", "app-secret"
 	kept := memStore{}
 	useServer(t, srv, kept)
@@ -63,9 +64,15 @@ func TestOAuthServer(t *testing.T) {
 	if st := srv.Stats(); st.Authorizations != 1 {
 		t.Errorf("%+v: want one authorization for both", st)
 	}
-	access := strings.TrimSuffix(strings.TrimPrefix(kept["mcp-oauth-docs-access"], `{"token":"`), `"`)
-	access, _, _ = strings.Cut(access, `"`)
-	refresh := kept["mcp-oauth-docs-refresh"]
+	var access, refresh string
+	for name, v := range kept {
+		switch {
+		case strings.HasPrefix(name, "mcp-oauth-docs-") && strings.HasSuffix(name, "-access"):
+			access, _, _ = strings.Cut(strings.TrimPrefix(v, `{"token":"`), `"`)
+		case strings.HasPrefix(name, "mcp-oauth-docs-") && strings.HasSuffix(name, "-refresh"):
+			refresh = v
+		}
+	}
 	if access == "" || refresh == "" {
 		t.Fatalf("kept %v", kept)
 	}
@@ -105,6 +112,7 @@ func TestOAuthServer(t *testing.T) {
 // the config that takes OAuth.
 func TestMCPLogin(t *testing.T) {
 	srv := oauthtest.New(t)
+	srv.Base = "https://example.com"
 	kept := memStore{}
 	useServer(t, srv, kept)
 	path := filepath.Join(t.TempDir(), "clam.json")

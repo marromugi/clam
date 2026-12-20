@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,7 +53,12 @@ const (
 	LoginWait = 5 * time.Minute
 )
 
-func (k *Keeper) key(what string) string { return "mcp-oauth-" + k.Name + "-" + what }
+// key names what of k's server Store keeps: by the server's name, URL and
+// client, so a token is never found for another server of the same name.
+func (k *Keeper) key(what string) string {
+	sum := sha256.Sum256([]byte(k.URL + "\n" + k.ClientID))
+	return "mcp-oauth-" + k.Name + "-" + hex.EncodeToString(sum[:4]) + "-" + what
+}
 
 // Token returns an access token not yet due for renewal: the one kept, a
 // refreshed one, or, failing both, one the user authorizes in the browser.
@@ -95,6 +102,13 @@ func (k *Keeper) renew(ctx context.Context, refused string, login bool) (Token, 
 		}
 		k.Say(fmt.Sprintf("The MCP server %s refused clam's refresh token: %v", k.Name, err))
 	}
+	// Every server's browser comes back to a port of its own only if
+	// clam.json says so: one login at a time takes it.
+	unlockPort, err := lockFile(ctx, filepath.Join(k.LockDir, fmt.Sprintf("mcp-oauth-callback-%d.lock", k.CallbackPort)))
+	if err != nil {
+		return Token{}, err
+	}
+	defer unlockPort()
 	k.Say(fmt.Sprintf("Authorize clam with the MCP server %s in the browser", k.Name))
 	wait, cancel := context.WithTimeout(ctx, k.LoginWait)
 	defer cancel()
@@ -206,7 +220,7 @@ func (k *Keeper) Keep(ctx context.Context, t Token, give func(context.Context, s
 		var next Token
 		var err error
 		if pending {
-			pending, last = false, time.Now()
+			last = time.Now()
 			next, err = k.renew(ctx, t.Value, false)
 		} else {
 			next, err = k.renew(ctx, "", false)
@@ -216,10 +230,14 @@ func (k *Keeper) Keep(ctx context.Context, t Token, give func(context.Context, s
 				return
 			}
 			k.Say(fmt.Sprintf("MCP server %s: %v", k.Name, err))
-			// Tried again after Apart, or at the next refusal.
-			t.Issued, t.Expires = time.Now(), time.Now().Add(2*k.Apart)
+			// Tried again after Apart: a refusal stays pending, and an
+			// expiry is put off.
+			if !pending {
+				t.Issued, t.Expires = time.Now(), time.Now().Add(2*k.Apart)
+			}
 			continue
 		}
+		pending = false
 		if next.Value != t.Value {
 			if err := give(ctx, next.Value); err != nil {
 				k.Say(fmt.Sprintf("MCP server %s: give the gateway its new token: %v", k.Name, err))

@@ -27,8 +27,12 @@ type Server struct {
 	// ClientID, when set, is the one client it knows, as for a server that
 	// registers none; ClientSecret is that client's secret.
 	ClientID, ClientSecret string
+	// Base, when set, is the origin the server names itself by in place of
+	// its own, for a client from AnyHost.
+	Base string
 
 	mu      sync.Mutex
+	lies    [2]string // resource and issuer its metadata names, when set
 	n       int
 	access  map[string]bool
 	refresh map[string]bool
@@ -55,17 +59,27 @@ func New(t testing.TB) *Server {
 }
 
 // Endpoint is the MCP endpoint's URL.
-func (s *Server) Endpoint() string { return s.URL + "/mcp" }
+func (s *Server) Endpoint() string { return s.base() + "/mcp" }
 
-// AnyHost is a client that reaches s whatever host a URL names; its
-// certificate is good for example.com, which stands for s in a URL that can
-// have no port.
+func (s *Server) base() string {
+	if s.Base != "" {
+		return s.Base
+	}
+	return s.URL
+}
+
+// AnyHost is a client that reaches s whatever host an https URL with no port
+// names, and anything else as it is; s's certificate is good for example.com,
+// which stands for s in a URL that can have no port.
 func (s *Server) AnyHost() *http.Client {
 	c := s.Client()
 	tr := c.Transport.(*http.Transport).Clone()
 	addr := s.Listener.Addr().String()
-	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	tr.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+		if strings.HasSuffix(to, ":443") {
+			to = addr
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, to)
 	}
 	return &http.Client{Transport: tr}
 }
@@ -73,7 +87,7 @@ func (s *Server) AnyHost() *http.Client {
 // Open approves the authorization at page as the user's browser would, and
 // brings the browser back to clam.
 func (s *Server) Open(page string) error {
-	resp, err := s.Client().Get(page)
+	resp, err := s.AnyHost().Get(page)
 	if err != nil {
 		return err
 	}
@@ -89,6 +103,14 @@ func (s *Server) SetExpiresIn(seconds int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ExpiresIn = seconds
+}
+
+// Lie has the server's metadata name resource as the protected resource and
+// issuer as the authorization server's issuer, where set.
+func (s *Server) Lie(resource, issuer string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lies = [2]string{resource, issuer}
 }
 
 // Revoke stops the access token from working, as a server that cuts one
@@ -111,12 +133,20 @@ func (s *Server) Stats() Stats {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	base := s.URL
+	base := s.base()
 	switch r.URL.Path {
 	case "/.well-known/oauth-protected-resource/mcp":
-		writeJSON(w, map[string]any{"resource": base + "/mcp", "authorization_servers": []string{base}})
+		resource := base + "/mcp"
+		if s.lies[0] != "" {
+			resource = s.lies[0]
+		}
+		writeJSON(w, map[string]any{"resource": resource, "authorization_servers": []string{base}})
 	case "/.well-known/oauth-authorization-server":
-		m := map[string]any{"issuer": base, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token"}
+		issuer := base
+		if s.lies[1] != "" {
+			issuer = s.lies[1]
+		}
+		m := map[string]any{"issuer": issuer, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token"}
 		if s.ClientID == "" {
 			m["registration_endpoint"] = base + "/register"
 		}
@@ -172,7 +202,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	f := r.PostForm
 	if s.ClientID != "" && (f.Get("client_id") != s.ClientID || f.Get("client_secret") != s.ClientSecret) ||
-		s.ClientID == "" && s.clients[f.Get("client_id")] == "" || f.Get("resource") != s.URL+"/mcp" {
+		s.ClientID == "" && s.clients[f.Get("client_id")] == "" || f.Get("resource") != s.base()+"/mcp" {
 		w.WriteHeader(http.StatusUnauthorized)
 		writeJSON(w, map[string]any{"error": "invalid_client"})
 		return
