@@ -10,8 +10,13 @@
 // capabilities, no_new_privs set, and the syscall filter on. No process in the
 // VM may make a user namespace.
 // It has the VM's programs trust the sandbox's CA and use the relay.
+// Each MCP server of the policy is a sender of its own, confined as the agent
+// is in a cgroup, network namespace and uid of its own, and with a root that
+// shows none of the agent's folders. It is started for each connection the
+// agent opens to its socket, and reaches the relay on its own listener.
 //
 //	agent-init <agent.json>
+//	agent-init --mcp <name>   (as the agent: see policy.MCPCommand)
 //
 // It writes the agent's output to LogDir/agent.log, or when the policy has a
 // terminal carries that to the host, and its own checks, as
@@ -47,7 +52,8 @@ import (
 const (
 	LogDir = "/var/log/clam"
 	// relayArg runs agent-init as the relay, with the channel listener on fd 3,
-	// the agent's proxy listener on fd 4 and terminalPath's on fd 5.
+	// the agent's proxy listener on fd 4, terminalPath's on fd 5, and from fd 6
+	// on those of the senders named after it, in order.
 	relayArg = "--relay"
 	// agentGrace is how long the agent has to end after SIGTERM.
 	agentGrace = 10 * time.Second
@@ -58,8 +64,12 @@ var relayPid int
 
 func main() {
 	confine.RunStageIfAsked()
-	if len(os.Args) == 2 && os.Args[1] == relayArg {
-		runRelay()
+	if len(os.Args) >= 2 && os.Args[1] == relayArg {
+		runRelay(os.Args[2:])
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == mcpArg {
+		runMCPClient(os.Args[2])
 		return
 	}
 	if len(os.Args) != 2 {
@@ -120,17 +130,42 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("terminal: %w", err)
 	}
+	a := sb.Process
+	if err := os.MkdirAll(policy.MCPDir, 0o755); err != nil {
+		return "", err
+	}
+	hidden, err := mcpHidden(a.Shared)
+	if err != nil {
+		return "", err
+	}
+	relayFiles := []*os.File{channel, proxy, terminals}
+	relayArgs := []string{"/proc/self/exe", relayArg}
+	var servers []*mcpServer
+	defer func() {
+		for _, m := range servers {
+			m.close()
+		}
+	}()
+	for _, s := range sb.MCP {
+		m, l, err := newMCPServer(s, policy.Identity{UID: a.UID, GID: a.GID}, hidden)
+		if err != nil {
+			return "", fmt.Errorf("mcp %s: %w", s.Name, err)
+		}
+		servers = append(servers, m)
+		relayFiles = append(relayFiles, l)
+		relayArgs = append(relayArgs, policy.MCPSender(s.Name))
+	}
 	relay, err := confine.Launch{
-		Command: []string{"/proc/self/exe", relayArg},
+		Command: relayArgs,
 		UID:     sb.Relay.UID,
 		GID:     sb.Relay.GID,
-		Files:   []*os.File{channel, proxy, terminals},
+		Files:   relayFiles,
 		Stdout:  os.Stderr,
 		Stderr:  os.Stderr,
 	}.Start()
-	channel.Close()
-	proxy.Close()
-	terminals.Close()
+	for _, f := range relayFiles {
+		f.Close()
+	}
 	if err != nil {
 		return "", fmt.Errorf("start relay: %w", err)
 	}
@@ -141,12 +176,12 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 	}
 	note(ok, "relay runs confined", detail)
 
-	logf, err := os.OpenFile(filepath.Join(LogDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	// The MCP servers see this folder, but not what the agent writes.
+	logf, err := os.OpenFile(filepath.Join(LogDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
 	}
 	defer logf.Close()
-	a := sb.Process
 	var bundle string
 	if sb.CA != "" {
 		if bundle, err = egress.AddCA("/", []byte(sb.CA)); err != nil {
@@ -167,7 +202,7 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		UID:     a.UID,
 		GID:     a.GID,
 		Network: netns,
-		Root:    &confine.Root{ReadOnly: []string{filepath.Dir(policyPath)}, Shared: a.Shared},
+		Root:    &confine.Root{Name: "agent", ReadOnly: []string{filepath.Dir(policyPath), policy.MCPDir}, Shared: a.Shared},
 		OwnPIDs: true,
 		Cgroup:  cg,
 		Stdout:  logf,
@@ -186,6 +221,9 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		}
 	}
 	trim(a.Shared)
+	for _, m := range servers {
+		go m.serve(bundle)
+	}
 	agent, err := launch.Start()
 	if err != nil {
 		if term != nil {
@@ -273,7 +311,7 @@ func note(ok bool, name, detail string) {
 	fmt.Fprintln(f, string(line))
 }
 
-func runRelay() {
+func runRelay(senders []string) {
 	listener := func(fd uintptr, name string) net.Listener {
 		l, err := net.FileListener(os.NewFile(fd, name))
 		if err != nil {
@@ -286,6 +324,9 @@ func runRelay() {
 		Channel: listener(3, "channel"),
 		Senders: map[string]net.Listener{"agent": listener(4, "agent proxy"), protocol.TerminalSender: listener(5, "terminal")},
 		Wait:    30 * time.Second,
+	}
+	for i, sender := range senders {
+		r.Senders[sender] = listener(uintptr(6+i), sender)
 	}
 	err := r.Run(context.Background())
 	fmt.Fprintln(os.Stderr, "agent-init: relay:", err)

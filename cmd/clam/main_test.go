@@ -308,21 +308,28 @@ no end
 func TestReadConfigRefuses(t *testing.T) {
 	const cred = `{"image": "i", "credentials": [{"name": "a", "host": "h", "kind": "bearer"`
 	for name, c := range map[string]string{
-		"misspelt field":         `{"image": "i", "rule": []}`,
-		"misspelt field in rule": `{"image": "i", "rules": [{"host": "h", "path": "/"}]}`,
-		"no image":               `{}`,
-		"two values":             `{"image": "i"} {}`,
-		"another sender":         `{"image": "i", "rules": [{"sender": "mcp"}]}`,
-		"value in the file":      cred + `, "value": "s3cret"}]}`,
-		"no variable named":      cred + `}]}`,
-		"variable not set":       cred + `, "fromEnv": "NONE"}]}`,
-		"value no header holds":  cred + `, "fromEnv": "BAD"}]}`,
-		"env name":               `{"image": "i", "env": {"A=B": "c"}}`,
-		"MCP server of no type":  `{"image": "i", "mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
-		"MCP server over stdio":  `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x"}}}`,
-		"MCP server name":        `{"image": "i", "mcpServers": {"-s": {"type": "http", "url": "https://m.test/mcp"}}}`,
-		"MCP token from nowhere": `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {}}}}`,
-		"MCP misspelt field":     `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "tool": ["a"]}}}`,
+		"misspelt field":               `{"image": "i", "rule": []}`,
+		"misspelt field in rule":       `{"image": "i", "rules": [{"host": "h", "path": "/"}]}`,
+		"no image":                     `{}`,
+		"two values":                   `{"image": "i"} {}`,
+		"another sender":               `{"image": "i", "rules": [{"sender": "mcp"}]}`,
+		"value in the file":            cred + `, "value": "s3cret"}]}`,
+		"no variable named":            cred + `}]}`,
+		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
+		"value no header holds":        cred + `, "fromEnv": "BAD"}]}`,
+		"env name":                     `{"image": "i", "env": {"A=B": "c"}}`,
+		"MCP server of no type":        `{"image": "i", "mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
+		"MCP server of a type unknown": `{"image": "i", "mcpServers": {"s": {"type": "sse", "url": "https://m.test/mcp"}}}`,
+		"stdio server with no command": `{"image": "i", "mcpServers": {"s": {"type": "stdio"}}}`,
+		"stdio server with a url":      `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "url": "https://m.test/mcp"}}}`,
+		"http server with a command":   `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "command": "x"}}}`,
+		"stdio server name":            `{"image": "i", "mcpServers": {"S_1": {"type": "stdio", "command": "x"}}}`,
+		"stdio server's rule's sender": `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "rules": [{"sender": "agent"}]}}}`,
+		"stdio credential not set":     `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "NONE"}]}}}`,
+		"stdio server's env":           `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "env": {"A=B": "c"}}}}`,
+		"MCP server name":              `{"image": "i", "mcpServers": {"-s": {"type": "http", "url": "https://m.test/mcp"}}}`,
+		"MCP token from nowhere":       `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {}}}}`,
+		"MCP misspelt field":           `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "tool": ["a"]}}}`,
 	} {
 		if _, _, err := readConfig(strings.NewReader(c), "", nil, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -613,5 +620,60 @@ func TestMCPServers(t *testing.T) {
 	delete(env, "DOCS_TOKEN")
 	if _, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks); err == nil || !strings.Contains(err.Error(), "DOCS_TOKEN") {
 		t.Errorf("no token: %v", err)
+	}
+}
+
+// A stdio MCP server of clam.json runs in the agent VM with its own rules and
+// credentials, the agent's harness told only of the command that reaches it.
+func TestStdioServers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clam.json")
+	if err := os.WriteFile(path, []byte(`{
+		"rules": [{"host": "agent.test", "methods": ["GET"], "pathPrefix": "/"}],
+		"mcpServers": {"db": {
+			"type": "stdio", "command": "db-mcp", "args": ["--read-only"], "env": {"DB_URL": "https://db.test"},
+			"rules": [{"host": "db.test", "methods": ["POST"], "pathPrefix": "/query", "credential": "db"}],
+			"credentials": [{"name": "db", "host": "db.test", "kind": "bearer", "fromEnv": "DB_TOKEN"}],
+			"memoryMiB": 512
+		}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DB_TOKEN": "db-token"}
+	ks := keysFrom(env, nil, noAsk)
+	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, spec := range map[string]sandbox.Spec{"claude": claudeOne, "agy": agyOne} {
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		want := []sandbox.Server{{Name: "db", Command: []string{"db-mcp", "--read-only"},
+			Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/tmp", "DB_URL=https://db.test"}, PidsMax: 256, MemoryMiB: 512}}
+		if !reflect.DeepEqual(spec.Servers, want) {
+			t.Errorf("%s: servers %+v", name, spec.Servers)
+		}
+		senders := map[string]string{}
+		for _, r := range spec.Rules {
+			senders[r.Host] = r.Sender
+		}
+		if senders["db.test"] != "mcp-db" || senders["agent.test"] != sandbox.AgentSender {
+			t.Errorf("%s: senders by host %v", name, senders)
+		}
+		vm := strings.Join(slices.Concat(spec.Command, spec.Env, spec.Servers[0].Command, spec.Servers[0].Env), "\n")
+		if strings.Contains(vm, "db-token") || !slices.ContainsFunc(spec.Secrets, func(s protocol.Secret) bool { return s.Value == "db-token" }) {
+			t.Errorf("%s: the token is in the VM, or not in the gateway", name)
+		}
+		told := map[string]bool{
+			"claude": strings.Contains(strings.Join(spec.Command, " "), `"db":{"type":"stdio","command":"/clam/agent-init","args":["--mcp","db"]}`),
+			"agy":    slices.Contains(spec.Command, "db"),
+		}
+		if !told[name] {
+			t.Errorf("%s: the harness is not told of the server: %q", name, spec.Command)
+		}
 	}
 }

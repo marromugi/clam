@@ -153,7 +153,15 @@ func (g Gateway) Validate() error {
 		}
 		credentialHost[c.Name] = c.Host
 	}
+	// A credential is one sender's: no other sender's request gets it.
+	credentialSender := map[string]string{}
 	for i, r := range g.Rules {
+		if r.Credential != "" {
+			if other, ok := credentialSender[r.Credential]; ok && other != r.Sender {
+				return fmt.Errorf("rule %d: credential %q is sender %s's, not %s's", i, r.Credential, other, r.Sender)
+			}
+			credentialSender[r.Credential] = r.Sender
+		}
 		switch {
 		case r.Sender == "":
 			return fmt.Errorf("rule %d: no sender", i)

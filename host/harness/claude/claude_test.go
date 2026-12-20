@@ -85,9 +85,10 @@ func TestStartScript(t *testing.T) {
 }
 
 // Claude Code is told of a remote MCP server by its URL alone: the token is
-// the gateway's to add.
+// the gateway's to add. It reaches a server in the VM by the command that
+// carries stdio to the server's socket.
 func TestApplyMCP(t *testing.T) {
-	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1}
+	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1, Servers: []sandbox.Server{{Name: "db", Command: []string{"db"}, PidsMax: 1, MemoryMiB: 1}}}
 	docs := mcp.Remote{Name: "docs", URL: "https://mcp.docs.test/mcp", Tools: []string{"search"}, Token: "s3cret"}
 	if err := docs.Apply(&spec); err != nil {
 		t.Fatal(err)
@@ -107,7 +108,10 @@ func TestApplyMCP(t *testing.T) {
 	if err := json.Unmarshal([]byte(spec.Command[i+1]), &config); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string]map[string]any{"mcpServers": {"docs": {"type": "http", "url": "https://mcp.docs.test/mcp"}}}
+	want := map[string]map[string]map[string]any{"mcpServers": {
+		"docs": {"type": "http", "url": "https://mcp.docs.test/mcp"},
+		"db":   {"type": "stdio", "command": "/clam/agent-init", "args": []any{"--mcp", "db"}},
+	}}
 	if !reflect.DeepEqual(config, want) {
 		t.Errorf("--mcp-config %s", spec.Command[i+1])
 	}

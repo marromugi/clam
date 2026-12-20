@@ -55,6 +55,12 @@ func TestValidateSecretShown(t *testing.T) {
 		"command": func(s *sandbox.Spec) { s.Command = append(s.Command, "--key=s3cret") },
 		"env":     func(s *sandbox.Spec) { s.Env = append(s.Env, "KEY=s3cret") },
 		"setup":   func(s *sandbox.Spec) { s.Setup = "echo s3cret > /etc/key" },
+		"MCP server's command": func(s *sandbox.Spec) {
+			s.Servers = append(s.Servers, sandbox.Server{Name: "db", Command: []string{"db", "s3cret"}, PidsMax: 1, MemoryMiB: 1})
+		},
+		"MCP server's env": func(s *sandbox.Spec) {
+			s.Servers = append(s.Servers, sandbox.Server{Name: "db", Command: []string{"db"}, Env: []string{"K=s3cret"}, PidsMax: 1, MemoryMiB: 1})
+		},
 	} {
 		spec := sandbox.Spec{Command: []string{"true"}, Env: []string{"KEY=stand-in"}, PidsMax: 1, MemoryMiB: 1}
 		if err := spec.AddCredential(policy.Credential{Name: "c", Host: "a.test", Kind: policy.Bearer}, "s3cret"); err != nil {
@@ -67,5 +73,33 @@ func TestValidateSecretShown(t *testing.T) {
 		if err := spec.Validate(); err == nil || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("secret in the %s: %v", name, err)
 		}
+	}
+}
+
+// An MCP server's rules are its own, and a credential its rules name is
+// out of the agent's reach.
+func TestAllowServer(t *testing.T) {
+	spec := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1,
+		Servers: []sandbox.Server{{Name: "db", Command: []string{"db"}, PidsMax: 1, MemoryMiB: 1}}}
+	c := policy.Credential{Name: "db-key", Host: "db.test", Kind: policy.Bearer}
+	if err := spec.AddCredential(c, "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	spec.AllowServer("db", policy.Rule{Host: "db.test", Methods: []string{"POST"}, PathPrefix: "/", Credential: c.Name})
+	spec.Allow(policy.Rule{Host: "a.test", Methods: []string{"GET"}, PathPrefix: "/"})
+	if got := []string{spec.Rules[0].Sender, spec.Rules[1].Sender}; !slices.Equal(got, []string{sandbox.AgentSender, "mcp-db"}) {
+		t.Errorf("senders %q", got)
+	}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("an MCP server with a credential of its own: %v", err)
+	}
+	spec.Allow(policy.Rule{Host: "db.test", Methods: []string{"POST"}, PathPrefix: "/", Credential: c.Name})
+	if err := spec.Validate(); err == nil {
+		t.Error("the agent's rule took the MCP server's credential")
+	}
+	noServer := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1}
+	noServer.AllowServer("db", policy.Rule{Host: "db.test", Methods: []string{"POST"}, PathPrefix: "/"})
+	if err := noServer.Validate(); err == nil {
+		t.Error("rules of an MCP server the spec has not")
 	}
 }

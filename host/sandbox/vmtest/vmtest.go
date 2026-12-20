@@ -112,6 +112,32 @@ func TestTools(t *testing.T, b backend.Backend, image string) {
 	}
 }
 
+// TestMCP checks that an MCP server in the agent VM is a sender of its own:
+// the agent reaches it through its harness's command, and each reaches out by
+// its own rules alone. image must have /bin/sh and the system's CA
+// certificates.
+func TestMCP(t *testing.T, b backend.Backend, image string) {
+	needInternet(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	setup := filepath.Join(dir, "setup")
+	build(t, ctx, "clam/host/sandbox/vmtest/agentprobe", filepath.Join(setup, "agentprobe"))
+	spec := sandbox.Spec{
+		Image: image,
+		Rules: []policy.Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/"}},
+		// The server sees no folder of clam's: it is put in the image, as a
+		// user's would be.
+		SetupFiles: setup,
+		Setup:      "install -m 755 /clam-setup/agentprobe /usr/local/bin/mcpprobe",
+		Servers: []sandbox.Server{{Name: "probe", Command: []string{"mcpprobe", "server"},
+			Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, PidsMax: 64, MemoryMiB: 256}},
+	}
+	spec.AllowServer("probe", policy.Rule{Host: "example.org", Methods: []string{"GET"}, PathPrefix: "/"})
+	if _, checks := run(t, b, dir, spec, "mcp"); checks < 5 {
+		t.Errorf("only %d checks ran", checks)
+	}
+}
+
 // TestRepo checks that the agent gets a clone of a public repository, made in
 // its VM, reaches no other, and that its work comes out. image must be an
 // Alpine, as for TestTools.

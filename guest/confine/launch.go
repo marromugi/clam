@@ -46,6 +46,7 @@ type Launch struct {
 	Cgroup *os.File
 	// Files are open in Command as fds 3, 4, and on.
 	Files          []*os.File
+	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	// Terminal, when set, is Command's controlling terminal, and its input and
 	// output in place of Stdout and Stderr. It takes OwnPIDs.
@@ -104,7 +105,7 @@ func (l Launch) Start() (*exec.Cmd, error) {
 		return nil, err
 	}
 	cmd := exec.Command("/proc/self/exe", stageArg, string(st))
-	cmd.Stdout, cmd.Stderr = l.Stdout, l.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = l.Stdin, l.Stdout, l.Stderr
 	if l.Terminal != nil {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = l.Terminal, l.Terminal, l.Terminal
 	}
