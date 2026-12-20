@@ -16,6 +16,7 @@ type progress struct {
 	rest []byte // a line not ended yet
 	skip bool   // until the next line
 	last string // what Claude said last
+	plan bool   // the run counts toward a Claude plan's limits, so has no price
 }
 
 // maxEvent bounds an event held back; a longer one is left out.
@@ -106,6 +107,9 @@ func (p *progress) line(line []byte) error {
 					return err
 				}
 			}
+		}
+		if p.plan {
+			return p.print(fmt.Sprintf("Claude Code: %d turns, on the Claude plan", e.Turns))
 		}
 		return p.print(fmt.Sprintf("Claude Code: %d turns, about $%.2f", e.Turns, e.Cost))
 	}

@@ -314,12 +314,40 @@ func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.K
 	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
 		c.MCP = remotes
 		if c.Key.Value == "" {
-			if c.Key.Value, err = ks.Get(anthropic.APIKey, true); err != nil {
+			if c.Key, err = claudeKey(ks); err != nil {
 				return err
 			}
 		}
 		return c.Apply(spec)
 	})
+}
+
+// claudeKey is a key of ks for Claude Code: an API key before a plan's token,
+// as Claude Code has them, and the environment before the keychain. One asked
+// for is an API key.
+func claudeKey(ks credential.Keys) (anthropic.Key, error) {
+	if v := ks.Getenv(anthropic.APIKey.Env); v != "" {
+		return anthropic.Key{Value: v}, nil
+	}
+	if v := ks.Getenv(anthropic.PlanToken.Env); v != "" {
+		return anthropic.Key{Value: v, From: anthropic.Plan}, nil
+	}
+	for _, k := range []anthropic.Key{{}, {From: anthropic.Plan}} {
+		where := anthropic.APIKey
+		if k.From == anthropic.Plan {
+			where = anthropic.PlanToken
+		}
+		v, err := ks.Kept(where.Name)
+		if err != nil {
+			return anthropic.Key{}, err
+		}
+		if v != "" {
+			k.Value = v
+			return k, nil
+		}
+	}
+	v, err := ks.Ask(anthropic.APIKey)
+	return anthropic.Key{Value: v}, err
 }
 
 // agySpec is the spec of `clam antigravity`: the config at path, which may be

@@ -21,12 +21,15 @@ func TestRefuseActing(t *testing.T) {
 	gemini.GeminiAPI = true
 	get := post("api.openai.com", "/")
 	get.Methods = []string{"GET"}
+	anthropicGet := post("api.anthropic.com", "/")
+	anthropicGet.Methods = []string{"GET"}
 	// In agentSpec's order: clam.json's rules, then the providers'.
 	p := start(t, []policy.Rule{
 		post("api.anthropic.com", "/"),
 		post("generativelanguage.googleapis.com", "/"),
 		post("api.openai.com", "/"),
 		get,
+		anthropicGet,
 		post("eu-west-1-aiplatform.googleapis.com", "/"),
 		messages,
 		gemini,
@@ -45,6 +48,11 @@ func TestRefuseActing(t *testing.T) {
 		{"search past geminiApi", "POST", "https://generativelanguage.googleapis.com" + stream, `{"tools": [{"googleSearch": {}}]}`, 403},
 		{"another model API", "POST", "https://api.openai.com/v1/responses", `{"tools": [{"type": "web_search"}]}`, 403},
 		{"a model API with a host per region", "POST", "https://eu-west-1-aiplatform.googleapis.com/v1/x:generateContent", `{}`, 403},
+		{"Claude Code settings", "GET", "https://api.anthropic.com/api/claude_code/settings", ``, 200},
+		{"Claude Code policy limits", "GET", "https://api.anthropic.com/api/claude_code/policy_limits", ``, 200},
+		{"another Claude Code path", "GET", "https://api.anthropic.com/api/claude_code/other", ``, 403},
+		{"settings with a query", "GET", "https://api.anthropic.com/api/claude_code/settings?x=1", ``, 403},
+		{"settings, POST", "POST", "https://api.anthropic.com/api/claude_code/settings", `{}`, 403},
 		{"another model API, GET", "GET", "https://api.openai.com/v1/models", ``, 403},
 	} {
 		t.Run(c.name, func(t *testing.T) {
