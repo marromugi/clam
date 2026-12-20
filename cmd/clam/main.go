@@ -397,16 +397,9 @@ func start(o options) (code int, err error) {
 		defer cancel()
 		return sandbox.Delete(ctx, b, spec.Name)
 	}
-	path, err := hostaudit.Path(spec.Name)
-	var rec *hostaudit.Recorder
-	if err == nil {
-		rec, err = hostaudit.Open(path)
-	}
-	if err != nil {
+	if spec.AuditPath, err = hostaudit.Path(spec.Name); err != nil {
 		return failed, errors.Join(fmt.Errorf("audit record: %w", err), dropNew())
 	}
-	defer rec.Close()
-	spec.Audit = rec
 	say.Begin("Starting the sandbox", "Sandbox ready")
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {

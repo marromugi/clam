@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,7 +107,7 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 // request's Result is kept once its response's body is closed.
 func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	d := audit.Decision{
-		Sender: req.Sender, Method: req.Method, Scheme: req.Scheme, Host: req.Host, Port: req.Port, Path: req.Path,
+		Sender: req.Sender, Method: req.Method, Scheme: req.Scheme, Host: req.Host, Port: req.Port, Path: cut(req.Path, maxKeptPath),
 		QueryBytes: len(req.RawQuery), BodyBytes: len(req.Body),
 	}
 	// refuse keeps d as not sent, with reason, which must not quote the
@@ -114,7 +115,7 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	// the same whether or not d was kept, as nothing went out.
 	refuse := func(code int, reason string, shown ...string) *http.Response {
 		log.Printf("judge: %s %s %s: %s", req.Sender, req.Method, req.URL(), reason)
-		d.Reason = reason
+		d.Reason = cut(reason, maxKeptReason)
 		if _, err := j.record(ctx, audit.Entry{Decision: &d}); err != nil {
 			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		}
@@ -217,6 +218,22 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	return resp
 }
 
+// What a Decision keeps of the path and of a reason: the sender chooses both,
+// and every refusal is kept, so their length is what bounds the record's
+// growth.
+const (
+	maxKeptPath   = 1024
+	maxKeptReason = 300
+)
+
+// cut is s up to n bytes, with "…" in place of the rest.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "…"
+}
+
 // record keeps e, after the rules the judge holds if they are not kept yet.
 func (j *Judge) record(ctx context.Context, e audit.Entry) (uint64, error) {
 	if j.Audit == nil {
@@ -247,22 +264,29 @@ func (j *Judge) recordResult(r audit.Result) {
 	}
 }
 
-// grant keeps a, then allows it, and returns what of it was refused. When a
-// cannot be kept nothing of it is allowed.
+// grant keeps a, then allows it, and returns what of it was refused. It is
+// kept in parts of at most maxGrantPart bytes of URLs and hosts, each allowed
+// once kept; when a part cannot be kept, it and the rest are not allowed.
 func (j *Judge) grant(ctx context.Context, from audit.From, a grant) (refused map[string]string, err error) {
 	if a.empty() {
 		return a.refused, nil
 	}
-	e := audit.Grant{Sender: a.sender, From: from, URLs: a.urls, Hosts: a.hosts}
-	if len(a.refused) > 0 {
-		e.Refused = a.refused
+	for _, part := range a.parts(maxGrantPart) {
+		e := audit.Grant{Sender: part.sender, From: from, URLs: part.urls, Hosts: part.hosts}
+		if len(part.refused) > 0 {
+			e.Refused = part.refused
+		}
+		if _, err := j.record(ctx, audit.Entry{Grant: &e}); err != nil {
+			return nil, err
+		}
+		j.granted.add(part)
 	}
-	if _, err := j.record(ctx, audit.Entry{Grant: &e}); err != nil {
-		return nil, err
-	}
-	j.granted.add(a)
 	return a.refused, nil
 }
+
+// maxGrantPart bounds the URLs and hosts of one Grant entry, well inside
+// what the host takes as one entry.
+const maxGrantPart = 256 << 10
 
 // resultBody calls done once, on Close, with what was read and the first
 // error other than EOF.

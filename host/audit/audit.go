@@ -20,11 +20,12 @@ import (
 	"clam/audit"
 )
 
-// MaxBytes is how large a record may grow; past it every entry is refused.
+// MaxBytes is how large a record may grow; past it every entry but a run's
+// start and end is refused, so a full record still starts and ends runs.
 const MaxBytes = 1 << 30
 
 // MaxLine bounds one entry as a line.
-const MaxLine = 1 << 20
+const MaxLine = 4 << 20
 
 // Path is where the record of the kept sandbox name is.
 func Path(name string) (string, error) {
@@ -80,27 +81,34 @@ func Open(path string) (*Recorder, error) {
 }
 
 // readLast finds the last seq and run in r.f, cuts a last line short of its
-// newline, and leaves the offset at the end.
+// newline, and leaves the offset at the end. It reads only the file's tail:
+// the last whole line and a cut one after it are each at most MaxLine.
 func (r *Recorder) readLast() error {
-	b, err := io.ReadAll(r.f)
+	size, err := r.f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
-	whole := bytes.LastIndexByte(b, '\n') + 1
-	if whole < len(b) {
-		if err := r.f.Truncate(int64(whole)); err != nil {
+	from := max(0, size-2*MaxLine)
+	tail := make([]byte, size-from)
+	if _, err := r.f.ReadAt(tail, from); err != nil {
+		return err
+	}
+	whole := bytes.LastIndexByte(tail, '\n') + 1
+	if whole < len(tail) {
+		if err := r.f.Truncate(from + int64(whole)); err != nil {
 			return err
 		}
 	}
-	r.size = int64(whole)
-	for line := range bytes.Lines(b[:whole]) {
+	r.size = from + int64(whole)
+	if whole > 0 {
+		last := tail[bytes.LastIndexByte(tail[:whole-1], '\n')+1 : whole]
 		var e audit.Entry
-		if err := json.Unmarshal(line, &e); err != nil {
-			return fmt.Errorf("entry after %d: %w", r.seq, err)
+		if err := json.Unmarshal(last, &e); err != nil {
+			return fmt.Errorf("last entry: %w", err)
 		}
 		r.seq, r.run = e.Seq, e.Run
 	}
-	_, err = r.f.Seek(0, io.SeekEnd)
+	_, err = r.f.Seek(r.size, io.SeekStart)
 	return err
 }
 
@@ -127,7 +135,7 @@ func (r *Recorder) Record(_ context.Context, e audit.Entry) (uint64, error) {
 	if max == 0 {
 		max = MaxBytes
 	}
-	if r.size+int64(len(line)) > max {
+	if r.size+int64(len(line)) > max && e.Start == nil && e.End == nil {
 		return 0, fmt.Errorf("the audit record is full at %d bytes", r.size)
 	}
 	_, err = r.f.Write(line)

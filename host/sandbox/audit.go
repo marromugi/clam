@@ -10,6 +10,7 @@ import (
 	"net"
 
 	"clam/audit"
+	hostaudit "clam/host/audit"
 	"clam/protocol"
 )
 
@@ -50,7 +51,9 @@ func keepFrom(ctx context.Context, conn net.Conn, rec audit.Recorder) error {
 			return err
 		}
 		var reply protocol.AuditReply
-		if seq, err := keep(ctx, line, rec); err != nil {
+		if line == nil {
+			reply.Error = "an entry longer than the host keeps"
+		} else if seq, err := keep(ctx, line, rec); err != nil {
 			reply.Error = err.Error()
 		} else {
 			reply.Seq = seq
@@ -62,7 +65,7 @@ func keepFrom(ctx context.Context, conn net.Conn, rec audit.Recorder) error {
 }
 
 // maxAuditLine bounds one entry as the gateway writes it.
-const maxAuditLine = 1 << 20
+const maxAuditLine = hostaudit.MaxLine
 
 func keep(ctx context.Context, line []byte, rec audit.Recorder) (uint64, error) {
 	var e audit.Entry
@@ -72,21 +75,27 @@ func keep(ctx context.Context, line []byte, rec audit.Recorder) (uint64, error) 
 	return rec.Record(ctx, e)
 }
 
-// readLine reads one line of at most max bytes, its newline left off.
+// readLine reads one line, its newline left off; a line over max bytes is
+// read to its end and returned as nil, so the stream goes on after it.
 func readLine(r *bufio.Reader, max int) ([]byte, error) {
 	var line []byte
+	long := false
 	for {
 		part, err := r.ReadSlice('\n')
-		line = append(line, part...)
-		if len(line) > max {
-			return nil, errors.New("an entry longer than the gateway may write")
+		if !long {
+			line = append(line, part...)
+			if len(line) > max+1 {
+				line, long = nil, true
+			}
 		}
 		switch {
+		case err == nil && long:
+			return nil, nil
 		case err == nil:
 			return line[:len(line)-1], nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
-		case errors.Is(err, io.EOF) && len(line) > 0:
+		case errors.Is(err, io.EOF) && (len(line) > 0 || long):
 			return nil, io.ErrUnexpectedEOF
 		default:
 			return nil, err

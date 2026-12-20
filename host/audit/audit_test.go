@@ -96,9 +96,12 @@ func TestRecordRefuses(t *testing.T) {
 	if _, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Record(ctx, audit.Entry{End: &audit.End{Error: strings.Repeat("x", 200)}})
+	_, err = r.Record(ctx, audit.Entry{Secret: &audit.Secret{Credential: strings.Repeat("x", 200)}})
 	if err == nil || !strings.Contains(err.Error(), "full") {
 		t.Errorf("past Max: %v", err)
+	}
+	if _, err := r.Record(ctx, audit.Entry{End: &audit.End{}}); err != nil {
+		t.Errorf("a run's end past Max: %v", err)
 	}
 	r.Close()
 	if _, err := r.Record(ctx, audit.Entry{Start: &audit.Start{}}); err == nil {

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"clam/audit"
+	hostaudit "clam/host/audit"
 	"clam/host/backend"
 	"clam/host/sandbox"
 	"clam/protocol"
@@ -105,22 +106,29 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept := &audit.Memory{}
+	kept := filepath.Join(t.TempDir(), "audit.jsonl")
 	s, err := sandbox.Start(context.Background(), b, sandbox.Spec{
-		Name: name, Image: "image", AgentInit: init, GatewayInit: init, Audit: kept,
+		Name: name, Image: "image", AgentInit: init, GatewayInit: init, AuditPath: kept,
 		Command: []string{"true"}, Workspace: folder, PidsMax: 64, MemoryMiB: 256,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init, Audit: kept,
+	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init, AuditPath: kept,
 		Command: []string{"true"}, PidsMax: 64, MemoryMiB: 256}); err == nil || !strings.Contains(err.Error(), "in use") {
 		t.Errorf("started a sandbox already running: %v", err)
 	}
 	if err := s.Stop(); err != nil {
 		t.Error(err)
 	}
-	if e := kept.Entries(); len(e) != 2 || e[0].Start == nil || e[1].End == nil || e[1].End.Error != "" {
+	var e []audit.Entry
+	for entry, err := range hostaudit.Read(kept) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		e = append(e, entry)
+	}
+	if len(e) != 2 || e[0].Start == nil || e[1].End == nil || e[1].End.Error != "" {
 		t.Errorf("audit record %+v, want the run's start and end", e)
 	}
 	for v := range b.vols {
@@ -128,7 +136,7 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 			delete(b.vols, v)
 		}
 	}
-	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init, Audit: kept,
+	if _, err := sandbox.Start(context.Background(), b, sandbox.Spec{Name: name, Image: "image", AgentInit: init, GatewayInit: init, AuditPath: kept,
 		Command: []string{"true"}, PidsMax: 64, MemoryMiB: 256}); err == nil || !strings.Contains(err.Error(), "is gone") {
 		t.Errorf("started with its home volume gone: %v", err)
 	}

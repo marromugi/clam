@@ -626,12 +626,7 @@ func prepare(t *testing.T, ctx context.Context, b backend.Backend, dir string, s
 		}
 	})
 	spec.Name = name
-	rec, err := hostaudit.Open(filepath.Join(dir, "audit.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { rec.Close() })
-	spec.Audit = rec
+	spec.AuditPath = filepath.Join(dir, "audit.jsonl")
 	bin := filepath.Join(dir, "bin")
 	spec.AgentInit, spec.GatewayInit = filepath.Join(bin, "agent-init"), filepath.Join(bin, "gateway-init")
 	build(t, ctx, "clam/guest/agent/init", spec.AgentInit)

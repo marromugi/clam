@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"clam/audit"
+	hostaudit "clam/host/audit"
 	"clam/host/backend"
 	"clam/host/workspace"
 	"clam/policy"
@@ -79,10 +80,11 @@ type Spec struct {
 	// Grant is in effect before the agent starts. Its sender is the agent.
 	Grant protocol.Grant
 
-	// Audit keeps each run's start and end, and what the gateway lets out,
-	// before it does. It is the kept sandbox's: host/audit opens it at
-	// audit.Path(Name).
-	Audit audit.Recorder
+	// AuditPath is the kept sandbox's audit record, audit.Path(Name) of
+	// host/audit, which keeps each run's start and end, and what the gateway
+	// lets out, before it does. Start opens it once the sandbox is in its
+	// hands.
+	AuditPath string
 }
 
 // Allow puts rules ahead of those s has, as the agent's: a service's rules go
@@ -166,7 +168,8 @@ type Sandbox struct {
 	stopStreams    context.CancelFunc
 	stopAudit      context.CancelFunc
 	lock           *os.File
-	audit          audit.Recorder // set once the run's start is kept
+	audit          *hostaudit.Recorder // open once the run's start is kept
+	auditDone      chan struct{}       // closed once KeepAudit returns
 }
 
 // auditOpenWait bounds how long Start waits for the gateway's audit stream.
@@ -178,7 +181,7 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if len(spec.Command) == 0 {
 		return nil, errors.New("no command")
 	}
-	if spec.Audit == nil {
+	if spec.AuditPath == "" {
 		return nil, audit.ErrNoRecorder
 	}
 	s := &Sandbox{}
@@ -209,10 +212,15 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if err := errors.Join(gateway.Validate(), agent.Validate(), spec.secretShown()); err != nil {
 		return nil, err
 	}
-	if _, err := spec.Audit.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil {
+	rec, err := hostaudit.Open(spec.AuditPath)
+	if err != nil {
 		return nil, fmt.Errorf("audit record: %w", err)
 	}
-	s.audit = spec.Audit
+	if _, err := rec.Record(ctx, audit.Entry{Start: &audit.Start{}}); err != nil {
+		rec.Close()
+		return nil, fmt.Errorf("audit record: %w", err)
+	}
+	s.audit = rec
 	var copied string
 	if spec.Workspace != "" {
 		copied = filepath.Join(s.dir, "workspace")
@@ -236,7 +244,11 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	auditing, stopAudit := context.WithCancel(context.WithoutCancel(ctx))
 	s.stopAudit = stopAudit
 	open := make(chan struct{})
-	go KeepAudit(auditing, s.Gateway.Dial, spec.Audit, open)
+	s.auditDone = make(chan struct{})
+	go func() {
+		defer close(s.auditDone)
+		KeepAudit(auditing, s.Gateway.Dial, rec, open)
+	}()
 	select {
 	case <-open:
 	case <-ctx.Done():
@@ -490,6 +502,7 @@ func (s *Sandbox) Stop() error {
 	// after this is refused, and what it records not done.
 	if s.stopAudit != nil {
 		s.stopAudit()
+		<-s.auditDone
 	}
 	if s.Gateway != nil {
 		errs = append(errs, stop(s.Gateway))
@@ -502,7 +515,7 @@ func (s *Sandbox) Stop() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_, err := s.audit.Record(ctx, audit.Entry{End: &end})
 		cancel()
-		errs = append(errs, err)
+		errs = append(errs, err, s.audit.Close())
 		s.audit = nil
 	}
 	if s.dir != "" {

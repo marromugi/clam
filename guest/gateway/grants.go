@@ -76,6 +76,29 @@ func checkGrant(sender string, urls, hosts []string) grant {
 	return g
 }
 
+// parts splits a into grants of at most n bytes of URLs and hosts each, the
+// refused with the first.
+func (a grant) parts(n int) []grant {
+	var parts []grant
+	cur, size := grant{sender: a.sender, refused: a.refused}, 0
+	next := func(l int) {
+		if size+l > n && size > 0 {
+			parts = append(parts, cur)
+			cur, size = grant{sender: a.sender}, 0
+		}
+		size += l
+	}
+	for _, u := range a.urls {
+		next(len(u))
+		cur.urls = append(cur.urls, u)
+	}
+	for _, h := range a.hosts {
+		next(len(h))
+		cur.hosts = append(cur.hosts, h)
+	}
+	return append(parts, cur)
+}
+
 // empty: nothing of the grant is allowed, nor refused.
 func (a grant) empty() bool { return len(a.urls)+len(a.hosts)+len(a.refused) == 0 }
 
