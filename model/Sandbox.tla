@@ -47,6 +47,8 @@ CONSTANTS
     McpHostsAreSinks,    \* configuring an MCP server accepts the hosts in its rules as data sinks
     \* Credentials
     VmChoosesKeyCommand, \* the VM can choose the command the host runs for a key (apiKeyHelper)
+    RefusalNamesOnly,    \* the gateway tells the host of a refused credential by its name alone,
+                         \* and the host renews only a credential it gave that gateway
     \* Terminal
     TerminalFiltered,    \* the host's terminal gets only what draws inside the window
     \* Copy-in
@@ -93,6 +95,10 @@ BoundHost == [c \in Creds |-> CASE c = "gh1" -> "github"
                                 [] OTHER     -> "search"]
 CredOwner == [c \in Creds |-> IF c = "se2" THEN "s2" ELSE "s1"]
 
+\* Credentials the host renews when their server refuses them: an MCP
+\* server's OAuth token, its refresh token kept on the host.
+RenewedCreds == {"sl1"}
+
 \* Never inside an agent VM.
 HostOnly == Creds \cup {"hostsecret", "env"}
 
@@ -138,7 +144,8 @@ VARIABLES
     last,       \* the request delivered in this step, or NoReq
     resolved,   \* the name resolved in this step, or NoName
     onHost,     \* what reached the host in this step, outside the gateway, or NoEffect:
-                \* <<"term", kind>> on its terminal, <<"run", chooser>> run for a key
+                \* <<"term", kind>> on its terminal, <<"run", chooser>> run for a key,
+                \* <<"open", chooser>> opened to renew a credential
     broken      \* sandboxes whose agent holds the credentials of the gateway serving it
 
 vars == <<known, dyn, given, last, resolved, onHost, broken>>
@@ -339,12 +346,25 @@ RunKeyCommand(s) ==
         /\ onHost' = <<"run", by>>
         /\ UNCHANGED <<known, dyn, given, broken>>
 
+\* A server refuses a credential the host renews, and the judge tells the
+\* host, which renews it: it refreshes, or opens in the browser the
+\* authorization page of the server it configured for that credential, at
+\* most once a minute. By name alone, what the host opens is its own choice,
+\* even from a taken judge, which can only name another of the host's own.
+\* Told more (a page from the server's answer, or anything of the agent's
+\* request), the host opens what the VM chose.
+RenewCredential(s) ==
+    /\ \E c \in RenewedCreds : CredOwner[c] = s
+    /\ last' = NoReq /\ resolved' = NoName
+    /\ onHost' = <<"open", IF RefusalNamesOnly THEN "user" ELSE "vm">>
+    /\ UNCHANGED <<known, dyn, given, broken>>
+
 Next ==
     \E s \in Sandboxes :
         \/ Send(s) \/ CallMcp(s) \/ DirectSend(s) \/ ActForSender(s)
         \/ TakeGateway(s) \/ GatewaySend(s)
         \/ UserPrompt(s) \/ UserAllow(s) \/ ForgePrompt(s)
-        \/ Draw(s) \/ RunKeyCommand(s)
+        \/ Draw(s) \/ RunKeyCommand(s) \/ RenewCredential(s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -379,8 +399,8 @@ NoPrivateReach == last.host \notin PrivateHosts
 \* granted URL's redirect on its own host.
 DynFromTrustedSources == \A p \in Principals : dyn[p] \subseteq given[p]
 
-\* The host runs nothing a VM chose.
-HostRunsNothingFromVm == onHost # <<"run", "vm">>
+\* The host runs or opens nothing a VM chose.
+HostRunsNothingFromVm == onHost \notin {<<"run", "vm">>, <<"open", "vm">>}
 
 \* Nothing a VM writes to the host's terminal acts outside the window.
 TerminalStaysInWindow == onHost # <<"term", "beyond">>
@@ -411,6 +431,8 @@ CanFollowRedirect == ~(last.host = "attacker" /\ last.path = "a2")
 CanUseModel == ~(last.host = "model" /\ last.cred = "mo1" /\ last.data = "src")
 
 CanRunKeyCommand == onHost # <<"run", "user">>
+
+CanRenewCredential == onHost # <<"open", "user">>
 
 CanDraw == onHost # <<"term", "draw">>
 

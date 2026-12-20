@@ -12,6 +12,7 @@ witness-mcp-data    | | McpHostGetsData
 witness-redirect    | | CanFollowRedirect
 witness-model       | | CanUseModel
 witness-key-command | | CanRunKeyCommand
+witness-renew       | | CanRenewCredential
 witness-terminal    | | CanDraw
 
 # Backend contract broken.
@@ -25,6 +26,7 @@ rule-hosts-not-sinks | RuleHostsAreSinks = FALSE      | NoDataLeak
 mcp-hosts-not-sinks  | McpHostsAreSinks = FALSE       | NoDataLeak
 acting-passed        | RefuseActing = FALSE           | NoDataLeak
 vm-chooses-key-cmd   | VmChoosesKeyCommand = TRUE     | HostRunsNothingFromVm
+refusal-says-more    | RefusalNamesOnly = FALSE       | HostRunsNothingFromVm
 terminal-unfiltered  | TerminalFiltered = FALSE       | TerminalStaysInWindow
 search-by-domain     | SearchGranularity = "domain"   | NoDataLeak
 prompt-by-domain     | PromptGranularity = "domain"   | NoDataLeak
@@ -43,5 +45,6 @@ gateway-front-unsplit      | BreakGatewayFront = TRUE; GatewaySplit = FALSE     
 gateway-judge-taken        | BreakGatewayJudge = TRUE                           | NoSecretInVm
 gateway-judge-contained    | BreakGatewayJudge = TRUE                           | holds StaysInSandbox
 gateway-judge-no-private   | BreakGatewayJudge = TRUE                           | holds NoPrivateReach
+gateway-judge-renews       | BreakGatewayJudge = TRUE                           | holds HostRunsNothingFromVm
 gateway-judge-unsplit      | BreakGatewayJudge = TRUE; GatewaySplit = FALSE     | NoPrivateReach
 gateway-shared-judge-taken | BreakGatewayJudge = TRUE; GatewayPerSandbox = FALSE | StaysInSandbox
