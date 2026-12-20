@@ -39,7 +39,14 @@ type Credential struct {
 	User string `json:"user,omitempty"`
 	// Header is the header that holds a Header or HeaderAndBearer credential.
 	Header string `json:"header,omitempty"`
+	// HoldSeconds, when set, says the host renews the value: a request to an
+	// MCP server that answers 401 is held this long for a new one, and sent
+	// again with it.
+	HoldSeconds int `json:"holdSeconds,omitempty"`
 }
+
+// MaxHoldSeconds bounds Credential.HoldSeconds.
+const MaxHoldSeconds = 600
 
 // Kind is how a credential is put in a request.
 type Kind string
@@ -67,6 +74,8 @@ func (c Credential) validate() error {
 		return fmt.Errorf("user %q: want one, with no colon, for basic only", c.User)
 	case c.Kind.named() != (c.Header != "") || c.Header != "" && !headerName.MatchString(c.Header):
 		return fmt.Errorf("header %q: want a header's name, for header and header-and-bearer only", c.Header)
+	case c.HoldSeconds < 0 || c.HoldSeconds > MaxHoldSeconds:
+		return fmt.Errorf("holdSeconds %d: want 0 to %d", c.HoldSeconds, MaxHoldSeconds)
 	}
 	return nil
 }

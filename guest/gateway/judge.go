@@ -30,6 +30,7 @@ type Judge struct {
 
 	granted   grants
 	secrets   secrets
+	refused   refusals
 	once      sync.Once
 	transport *http.Transport
 }
@@ -86,7 +87,15 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 		return
 	}
 	req.Sender = sender
-	resp := j.Decide(context.Background(), req)
+	// The front writes nothing after the request: a read ends only when it
+	// closes the connection, as it does when its sender leaves.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		conn.Read(make([]byte, 1))
+		cancel()
+	}()
+	resp := j.Decide(ctx, req)
 	defer resp.Body.Close()
 	resp.Write(conn)
 }
@@ -118,25 +127,13 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 			return gatewayResponse(http.StatusForbidden, "clam: "+err.Error())
 		}
 	}
-	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
-	if err != nil {
-		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
-	}
-	out.Header = req.Header.Clone()
-	if rule.Credential != "" {
-		if err := j.authorize(out, req, rule.Credential); err != nil {
-			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
-			return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
+	resp, used, err := j.send(ctx, req, rule)
+	if err == nil && rule.MCP && resp.StatusCode == http.StatusUnauthorized {
+		if c, ok := j.credential(rule.Credential); ok && c.HoldSeconds > 0 {
+			resp.Body.Close()
+			resp, err = j.hold(ctx, req, rule, c, used)
 		}
 	}
-	if len(rule.ResultLinks) > 0 {
-		out.Header.Set("Accept-Encoding", "identity")
-	}
-	out.ContentLength = int64(len(req.Body))
-	if len(req.Body) == 0 {
-		out.Body = http.NoBody
-	}
-	resp, err := j.roundTrip(out)
 	if err != nil {
 		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
@@ -157,6 +154,58 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		}
 	}
 	return resp
+}
+
+// send sends req to the upstream as rule says, and returns the credential's
+// value it added, if any.
+func (j *Judge) send(ctx context.Context, req Request, rule policy.Rule) (_ *http.Response, used string, err error) {
+	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
+	if err != nil {
+		return nil, "", err
+	}
+	out.Header = req.Header.Clone()
+	if rule.Credential != "" {
+		if used, err = j.authorize(out, req, rule.Credential); err != nil {
+			return nil, "", err
+		}
+	}
+	if len(rule.ResultLinks) > 0 {
+		out.Header.Set("Accept-Encoding", "identity")
+	}
+	out.ContentLength = int64(len(req.Body))
+	if len(req.Body) == 0 {
+		out.Body = http.NoBody
+	}
+	resp, err := j.roundTrip(out)
+	return resp, used, err
+}
+
+// hold has the host renew c, which the upstream refused as used, and sends
+// req again with each new value until the upstream takes one. A request whose
+// sender leaves first is not sent again; one still refused when its time runs
+// out is answered with an error that says so.
+func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c policy.Credential, used string) (*http.Response, error) {
+	wait, cancel := context.WithTimeout(ctx, time.Duration(c.HoldSeconds)*time.Second)
+	defer cancel()
+	for {
+		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
+		j.refused.add(c.Name)
+		if err := j.secrets.await(wait, c.Name, used); err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("its sender left while it was held; not sent again")
+			}
+			log.Printf("judge: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
+			return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401), "+
+				"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
+				"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), nil
+		}
+		resp, next, err := j.send(ctx, req, rule)
+		if err != nil || resp.StatusCode != http.StatusUnauthorized {
+			return resp, err
+		}
+		resp.Body.Close()
+		used = next
+	}
 }
 
 // maxResults bounds a response the gateway reads for links.

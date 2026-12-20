@@ -32,6 +32,15 @@ func GiveSecret(ctx context.Context, gw backend.VM, s protocol.Secret) error {
 	return err
 }
 
+// Refused returns the name of a credential of the sandbox's that an upstream
+// refused, which the gateway holds requests for until it has a new value; ""
+// when none was within protocol.RefusalWait. The name is the gateway's to
+// say: whoever acts on it acts only on a credential it gave the gateway.
+func Refused(ctx context.Context, gw backend.VM) (string, error) {
+	reply, err := control(ctx, gw, protocol.Control{Refusals: true})
+	return reply.Credential, err
+}
+
 // control sends c and returns the gateway's answer once c is in effect.
 func control(ctx context.Context, gw backend.VM, c protocol.Control) (protocol.ControlReply, error) {
 	var reply protocol.ControlReply

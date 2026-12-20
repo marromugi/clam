@@ -102,7 +102,9 @@ var commands = []command{
   clam key set|delete claude-subscription
   clam key set|delete gemini
   clam key set|delete github owner/name
-  clam key set|delete mcp server`},
+  clam key set|delete mcp server
+  clam key set|delete mcp-client server`},
+	{"mcp", "Authorize clam with an MCP server of clam.json that takes OAuth, in the browser.", `  clam mcp login [-config clam.json] server`},
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -157,6 +159,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		return 2
 	case args[0] == "key":
 		if err = runKey(args[1:]); err != nil {
+			code = failed
+		}
+	case args[0] == "mcp":
+		if err = runMCP(args[1:]); err != nil {
 			code = failed
 		}
 	case args[0] == "list":
@@ -420,6 +426,13 @@ func start(o options) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
+	if len(spec.Renew) > 0 {
+		renewing, end := context.WithCancel(ctx)
+		defer end()
+		for _, renew := range spec.Renew {
+			go renew(renewing, s)
+		}
+	}
 	if helper != nil {
 		refreshing, end := context.WithCancel(ctx)
 		defer end()

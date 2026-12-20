@@ -336,6 +336,10 @@ func TestReadConfigRefuses(t *testing.T) {
 		"MCP server name":              `{"image": "i", "mcpServers": {"-s": {"type": "http", "url": "https://m.test/mcp"}}}`,
 		"MCP token from nowhere":       `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {}}}}`,
 		"MCP misspelt field":           `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "tool": ["a"]}}}`,
+		"MCP token and oauth":          `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {"fromEnv": "TOKEN"}, "oauth": {}}}}`,
+		"MCP client secret, no client": `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "oauth": {"clientSecret": {"fromEnv": "TOKEN"}}}}}`,
+		"MCP client secret from where": `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "oauth": {"clientId": "c", "clientSecret": {}}}}}`,
+		"stdio server with oauth":      `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "oauth": {}}}}`,
 	} {
 		if _, _, err := readConfig(strings.NewReader(c), "", nil, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
