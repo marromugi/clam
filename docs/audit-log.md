@@ -27,7 +27,9 @@
 
 recorder はホストの `clam` プロセスの中で動く。サンドボックス 1 つにつき `clam` プロセスが 1 つあり、それが終わると VM も止まる。エージェントの通信はすべてこのプロセスを通ってゲートウェイ VM に届く（`host/sandbox/gateway.go` の `ToGateway`）。だから、recorder が止まれば何も外に出ず、recorder を `clam` より長く生かす必要はない。
 
-記録は `~/Library/Application Support/clam/audit/<sandbox>.jsonl` に追記する。`clam resume` では同じファイルに続けて書き、`clam delete` でサンドボックスと一緒に消す。
+記録は `~/Library/Application Support/clam/audit/<sandbox>.jsonl`（権限 0600）に追記する。`clam resume` では同じファイルに続けて書き、`clam delete` でサンドボックスと一緒に消す。何も残らず消える新しいサンドボックス（クローンの失敗など）の記録も一緒に消える。
+
+開くときに、改行で終わっていない最後の行は捨てる。受領を返す前に途切れた行なので、記録済みではない。
 
 ## 頼む側
 
@@ -46,6 +48,8 @@ type Recorder interface {
 | judge（ゲートウェイ VM） | 判定、結果、grant、資格情報の受け取り、起動時の rule | 監査ストリームに書いて受領を待つクライアント |
 | サンドボックス管理（ホスト） | 実行の開始と終了 | recorder を直接呼ぶ |
 
+recorder の実装は `host/audit.Recorder`（ファイル）と `audit.Memory`（テスト）。
+
 judge は記録が VM の外のどこへ行くかを知らない。テストでは、メモリに書く Recorder を渡す。
 
 ## 監査ストリーム
@@ -59,6 +63,7 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 - 監査ストリームがない間、または切れている間は、judge の `Record` はエラーを返し、すべての通信を 503 で拒否する。ホストはつなぎ直す。
 - recorder が書けない（ディスクが一杯、上限を超えた）ときもエラーを返す。その通信は送られない。
 - エージェントの起動は、監査ストリームがつながってからにする。
+- 止めるときは、エージェント VM → 監査ストリーム → ゲートウェイ VM の順に止め、最後に `end` を書く。
 
 ## 記録の種類
 
@@ -66,7 +71,8 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 
 | 種類 | 頼む側 | 内容 |
 | --- | --- | --- |
-| `run` | サンドボックス管理 | 実行の開始と終了、終了の理由 |
+| `start` | サンドボックス管理 | 実行の開始。ゲートウェイ VM を起こす前に書く |
+| `end` | サンドボックス管理 | 実行の終了と、VM を止めたときのエラー |
 | `rules` | judge | 起動時に有効な rule と資格情報の名前 |
 | `grant` | judge | 与えた URL か host、与えたもの（ホスト / 検索結果 / リダイレクト）、拒否した理由 |
 | `secret` | judge | 受け取った・差し替えた資格情報の名前。値は書かない |
@@ -79,7 +85,7 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 - git push: 変える ref ごとの旧・新のコミット。
 - モデル API: 拒否したときのサーバー側ツールの種類。
 
-本文・ヘッダ・クエリの中身は書かない。長さだけ書く。`Entry` の型に、それらを入れる項目を持たせない。
+本文・ヘッダ・クエリの中身は書かない。長さだけ書く。`Entry` の型に、それらを入れる項目を持たせない。拒否の理由（`decision` の `reason`）にもクエリを含めない。エージェントへ返す拒否の文には、これまでどおり URL 全体を含める。
 
 `decision` は送る前、`result` は送った後に書く。`result` のない `decision` は「送ったかもしれない」と読む。
 
@@ -92,7 +98,7 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 | `protocol` | `Header.Audit` と受領の形 |
 | `guest/gateway` | 監査ストリームの Recorder。judge は外から渡された Recorder に頼む |
 | `guest/gateway/init` | 監査用 listener を judge の Recorder に渡す |
-| `host/sandbox` | 監査ストリームを開いて recorder につなぐ。`run` を頼む。`Delete` で記録も消す |
+| `host/sandbox` | 監査ストリームを開いて recorder につなぐ（`KeepAudit`）。`start` と `end` を頼む。`Delete` で記録も消す |
 | `cmd/clam` | `clam log <name>` で記録を表示する |
 
 ## 確かめ方
@@ -100,8 +106,8 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 - judge の単体テスト: `Decide` のどの道を通っても `decision` が頼まれ、`Record` がエラーなら上流に届かない。
 - recorder の単体テスト: 受領を返した記録は、プロセスを止めてもファイルに残っている。通し番号は欠けない。
 - `FuzzJudge`: 上流に届いたリクエストすべてに、先に受領された `decision` がある。
-- VM テスト: 監査ストリームを切ると、エージェントからの通信がすべて拒否される。
-- TLA+ モデル: 不変条件 `AuditedBeforeSent`（外に出たものは、すべて先に recorder が残している）。
+- pipeline テスト（`guest/gateway/audit_test.go`）: recorder が書けないと、何も上流に届かず 503 が返る。grant・資格情報・MCP のツール・検索結果の grant が記録され、資格情報の値は記録に入らない。
+- VM テスト（`TestGatewayVM`）: 実際のサンドボックスで、開始・grant・資格情報・送った通信・結果が記録され、トークンの値が入らない。
 
 ## 守れないもの
 
