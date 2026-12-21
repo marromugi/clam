@@ -42,7 +42,7 @@ func (m *schemaMaker) of(t reflect.Type) obj {
 	switch t.Kind() {
 	case reflect.String:
 		if t == reflect.TypeFor[policy.Kind]() {
-			return obj{"enum": policy.Kinds}
+			return obj{"enum": policy.Kinds()}
 		}
 		return obj{"type": "string"}
 	case reflect.Int:

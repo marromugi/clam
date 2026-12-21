@@ -60,7 +60,7 @@ const (
 )
 
 // Kinds are every Kind.
-var Kinds = []Kind{Bearer, Basic, Header, HeaderAndBearer}
+func Kinds() []Kind { return []Kind{Bearer, Basic, Header, HeaderAndBearer} }
 
 // named tells whether k needs the header's name.
 func (k Kind) named() bool { return k == Header || k == HeaderAndBearer }
@@ -71,7 +71,7 @@ func (c Credential) validate() error {
 		return errors.New("no name")
 	case c.Host == "" || c.Host != strings.ToLower(c.Host):
 		return fmt.Errorf("host %q must be lower case and set", c.Host)
-	case !slices.Contains(Kinds, c.Kind):
+	case !slices.Contains(Kinds(), c.Kind):
 		return fmt.Errorf("kind %q", c.Kind)
 	case (c.Kind == Basic) != (c.User != "") || strings.Contains(c.User, ":"):
 		return fmt.Errorf("user %q: want one, with no colon, for basic only", c.User)

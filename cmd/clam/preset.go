@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"regexp"
 	"strings"
 
 	"clam/host/provider/github"
@@ -19,6 +18,9 @@ import (
 //
 //go:embed presets/*.json
 var presetFiles embed.FS
+
+// presets holds the presets clam has, as presets/<name>.json.
+var presets fs.FS = presetFiles
 
 // presetUse is a preset as clam.json names it.
 type presetUse struct {
@@ -39,11 +41,9 @@ type preset struct {
 // repoPlaceholder is the only text a preset's rules have replaced.
 const repoPlaceholder = "{repo}"
 
-var presetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-
 // presetNames are the presets clam has.
 func presetNames() []string {
-	names, _ := fs.Glob(presetFiles, "presets/*.json")
+	names, _ := fs.Glob(presets, "presets/*.json")
 	for i, n := range names {
 		names[i] = strings.TrimSuffix(strings.TrimPrefix(n, "presets/"), ".json")
 	}
@@ -53,8 +53,8 @@ func presetNames() []string {
 // rules are u's preset's rules, with repo's name for {repo}, each adding u's
 // credential. A preset that has {repo} wants a repo.
 func (u presetUse) rules(repo *github.Repo) ([]policy.Rule, error) {
-	b, err := presetFiles.ReadFile("presets/" + u.Name + ".json")
-	if !presetName.MatchString(u.Name) || err != nil {
+	b, err := fs.ReadFile(presets, "presets/"+u.Name+".json")
+	if err != nil {
 		return nil, fmt.Errorf("preset %q: no such preset; clam has %s", u.Name, strings.Join(presetNames(), ", "))
 	}
 	if bytes.Contains(b, []byte(repoPlaceholder)) {
