@@ -151,6 +151,12 @@ func TestDiff(t *testing.T) {
 	if want := []string{"s", "  ~ x  -gone=2  l: [p q] → pq  +new=3"}; !slices.Equal(fields, want) {
 		t.Errorf("fields: %q, want %q", fields, want)
 	}
+	if d := Diff(
+		[]Section{{Name: "s", Items: []Item{{Key: "x", Fields: []Field{{Name: "l", Values: []string{"a", "b"}, List: true}}}}}},
+		[]Section{{Name: "s", Items: []Item{{Key: "x", Fields: []Field{{Name: "l", Values: []string{"b", "a"}, List: true}}}}}},
+	); !slices.Equal(d, []string{"s", "  ~ x  l: order a b → b a"}) {
+		t.Errorf("order: %q", d)
+	}
 	if d := Diff(after, after); len(d) != 0 {
 		t.Errorf("the same: %q", d)
 	}

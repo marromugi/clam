@@ -2,6 +2,8 @@ package main
 
 import (
 	"clam/host/approval"
+	"clam/host/harness/antigravity"
+	"clam/host/harness/claude"
 	"errors"
 	"os"
 	"os/exec"
@@ -212,6 +214,10 @@ func TestSections(t *testing.T) {
 		{"null is not the string null", `{"env": {"A": null}}`, `{"env": {"A": "null"}}`},
 		{"no credential is not one named null", `{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/", "credential": null}]}`,
 			`{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/", "credential": "null"}]}`},
+		{"no methods is not none given", `{"rules": [{"host": "a.test", "methods": [], "pathPrefix": "/"}]}`,
+			`{"rules": [{"host": "a.test", "pathPrefix": "/"}]}`},
+		{"http is not https", `{"rules": [{"scheme": "http", "host": "a.test", "methods": ["GET"]}]}`,
+			`{"rules": [{"host": "a.test", "methods": ["GET"]}]}`},
 		{"a host is not a path", `{"rules": [{"host": "a.test/x", "methods": ["GET"], "pathPrefix": "/"}]}`,
 			`{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x/"}]}`},
 	} {
@@ -374,5 +380,72 @@ func TestSaidYes(t *testing.T) {
 		if saidYes(answer) != want {
 			t.Errorf("%q: %v", answer, !want)
 		}
+	}
+}
+
+// Each kind of sandbox is made from the config as approved, not from the
+// file as it is later, and only `clam run` wants one.
+func TestSpecFromApproved(t *testing.T) {
+	approved := []byte(`{"image": "i", "rules": [{"host": "approved.test", "methods": ["GET"], "pathPrefix": "/"}]}`)
+	path := writeConfig(t, `{"image": "i", "rules": [{"host": "later.test", "methods": ["GET"], "pathPrefix": "/"}]}`)
+	cf := configFile{path: path, raw: approved}
+	ks := keysFrom(map[string]string{"ANTHROPIC_API_KEY": "k", "GEMINI_API_KEY": "g"}, nil, noAsk)
+	for name, o := range map[string]options{
+		"run":         {command: []string{"true"}},
+		"claude":      {claude: &claude.Claude{Prompt: "p", Print: true}},
+		"antigravity": {agy: &antigravity.Agy{Prompt: "p", Print: true}},
+	} {
+		spec, err := o.spec(cf, ks)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		hosts := map[string]bool{}
+		for _, r := range spec.Rules {
+			hosts[r.Host] = true
+		}
+		if !hosts["approved.test"] || hosts["later.test"] {
+			t.Errorf("%s: rules for %v", name, hosts)
+		}
+	}
+	for name, c := range map[string]struct {
+		o    options
+		want bool
+	}{
+		"run":         {options{command: []string{"true"}}, true},
+		"claude":      {options{claude: &claude.Claude{}}, false},
+		"antigravity": {options{agy: &antigravity.Agy{}}, false},
+	} {
+		if err := c.o.wantsConfig(); (err != nil) != c.want {
+			t.Errorf("%s with no clam.json: %v", name, err)
+		}
+	}
+}
+
+// Only the same key twice in one object is refused: a list's values, and
+// keys after any kind of value, are told apart as they should be.
+func TestOneKeyEach(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"a": ["x", "y", "x"], "b": ["GET", "get"]}`: true,
+		`{"a": {"b": 1}, "c": {"b": 2}}`:              true,
+		`{"a": 1, "A": 2}`:                            false,
+		`{"a": true, "A": 2}`:                         false,
+		`{"a": null, "A": 2}`:                         false,
+		`{"a": [1], "A": 2}`:                          false,
+		`{"a": {}, "A": 2}`:                           false,
+		`{"x": [{"a": 1, "a": 2}]}`:                   false,
+		`{"env": {"A": "1", "a": "2"}}`:               true,
+	} {
+		if err := oneKeyEach([]byte(raw)); (err == nil) != want {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+// A key is quoted as a value is, so one that holds a space or = cannot read
+// as two fields.
+func TestFlattenQuotesKeys(t *testing.T) {
+	got := flatten("env", map[string]any{"A B": "1"})
+	if len(got) != 1 || got[0].Name != `env."A B"` {
+		t.Errorf("%+v", got)
 	}
 }

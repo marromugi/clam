@@ -395,4 +395,16 @@ func TestForget(t *testing.T) {
 			t.Errorf("%s: still kept %v", c.name, h.store.values)
 		}
 	}
+	// A kept client with no id is not one to revoke as.
+	srv := oauthtest.New(t)
+	srv.Revocation = true
+	h := newHost(t)
+	k := h.keeper(srv, port())
+	if _, err := k.Token(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.store.values[h.store.named(t, "-client")] = `{"id": ""}`
+	if f, err := k.Forget(t.Context()); err != nil || f.RevokeErr == nil || !strings.Contains(f.RevokeErr.Error(), "no client is kept") || len(srv.Stats().Revoked) != 0 {
+		t.Errorf("no client id: %+v, %v, revoked %q", f, err, srv.Stats().Revoked)
+	}
 }

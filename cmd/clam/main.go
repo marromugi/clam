@@ -139,7 +139,7 @@ func insteadOf(args []string) string {
 	}
 	name := ""
 	if len(args) > 3 {
-		name = args[3]
+		name = shellQuote(args[3])
 	}
 	switch kind := args[2]; {
 	case (kind == "mcp" || kind == "mcp-client") && name != "":
@@ -392,14 +392,40 @@ func run(verb string, args []string) (code int, err error) {
 	return start(o)
 }
 
+// wantsConfig returns why o cannot start with no clam.json, or nil: `clam
+// run` takes its image from one.
+func (o options) wantsConfig() error {
+	if o.claude == nil && o.agy == nil && o.config == "" {
+		return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config")
+	}
+	return nil
+}
+
+// spec is the sandbox o makes from cf, the config as it was approved, with
+// keys from ks. An agent's key is o's, when set.
+func (o options) spec(cf configFile, ks credential.Keys) (sandbox.Spec, error) {
+	switch {
+	case o.claude != nil:
+		return claudeSpec(cf, o.repo, *o.claude, ks)
+	case o.agy != nil:
+		return agySpec(cf, o.repo, *o.agy, ks)
+	}
+	spec, _, err := configSpec(cf, "", o.repo, ks)
+	spec.Command = o.command
+	if err == nil && o.repo != nil {
+		err = useRepoToken(&spec, o.repo, ks)
+	}
+	return spec, err
+}
+
 // start runs the sandbox o says, a new one or the kept one o.kept.
 func start(o options) (code int, err error) {
 	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
 	}
-	if o.claude == nil && o.agy == nil && o.config == "" {
-		return failed, errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config")
+	if err := o.wantsConfig(); err != nil {
+		return failed, err
 	}
 	printing := o.claude != nil && o.claude.Print || o.agy != nil && o.agy.Print
 	approver, err := userApprover(!printing)
@@ -431,21 +457,15 @@ func start(o options) (code int, err error) {
 		} else if o.claude.Key, err = claudeKey(userKeys()); err != nil {
 			return failed, err
 		}
-		spec, err = claudeSpec(cf, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout, plan: o.claude.Key.From == anthropic.Plan}
 		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
-		spec, err = agySpec(cf, o.repo, *o.agy, userKeys())
 		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
 	} else {
-		spec, _, err = configSpec(cf, "", o.repo, userKeys())
-		spec.Command = o.command
-		if err == nil && o.repo != nil {
-			err = useRepoToken(&spec, o.repo, userKeys())
-		}
 		stdout = &plain{w: os.Stdout}
 	}
+	spec, err = o.spec(cf, userKeys())
 	if err != nil {
 		return failed, err
 	}

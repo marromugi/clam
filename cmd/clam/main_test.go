@@ -492,9 +492,17 @@ func TestHelp(t *testing.T) {
 		"key delete mcp-client docs":    "`clam logout mcp docs`",
 		"mcp login -config c.json docs": "`clam login mcp docs -config c.json`",
 		"key list":                      "`clam login status` lists",
+		"key list x":                    "`clam login status` lists",
+		"mcp login docs":                "`clam login mcp docs`",
+		"mcp login -config 'a b' docs":  "`clam login mcp docs -config 'a b'`",
+		"key set mcp":                   "`clam login status` lists",
 	} {
 		var stdout, stderr bytes.Buffer
-		if cli(strings.Fields(args), &stdout, &stderr); !strings.Contains(stderr.String(), want) {
+		words := strings.Fields(args)
+		if strings.Contains(args, "'a b'") {
+			words = []string{"mcp", "login", "-config", "a b", "docs"}
+		}
+		if cli(words, &stdout, &stderr); !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "mcp `") {
 			t.Errorf("clam %s: %q, want %s", args, stderr.String(), want)
 		}
 	}

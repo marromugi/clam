@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -301,6 +303,38 @@ func TestLoginStatus(t *testing.T) {
 			t.Errorf("%q, want %q", first, c.want)
 		}
 	}
+
+	// The same content approved at another path counts; a record that does
+	// not read is said so; with no clam.json, so is that.
+	moved := filepath.Join(filepath.Dir(path), "moved.json")
+	os.WriteFile(moved, []byte(teamConfig), 0o644)
+	os.WriteFile(path, []byte(teamConfig), 0o644)
+	if e, err := readEffective(path); err != nil || approve(store, e) != nil {
+		t.Fatal(err)
+	}
+	broken := writeConfig(t, `{"image": "x"}`)
+	broken, _ = filepath.EvalSymlinks(broken)
+	sum := sha256.Sum256([]byte(broken))
+	os.WriteFile(filepath.Join(store.Dir, hex.EncodeToString(sum[:])+".json"), []byte("{"), 0o600)
+	for p, want := range map[string]string{
+		moved:  "clam.json: " + moved + " (approved)",
+		broken: "clam.json: " + broken + " (its record of approval does not read",
+		"":     "clam.json: none",
+	} {
+		line, err := approvalLine(p)
+		if err != nil || !strings.HasPrefix(line, want) {
+			t.Errorf("%s: %q, %v; want %q", p, line, err, want)
+		}
+	}
+
+	// A keychain that does not read is said so, not missing.
+	failing := fakeKeyring(env, kept, nil)
+	failing.get = func(name string) (string, error) { return "", errors.New("locked") }
+	out.Reset()
+	runLoginStatus([]string{"-config", path, "run"}, &out, failing)
+	if !strings.Contains(out.String(), "the keychain did not read: locked") {
+		t.Errorf("%s", out.String())
+	}
 }
 
 // Logging out of an MCP server revokes its OAuth tokens where the server
@@ -465,5 +499,97 @@ func TestParseConfig(t *testing.T) {
 	}
 	if _, err := parseConfig([]byte(`{"credentials": [{"name": "a", "host": "a.test", "kind": "bearer", "fromEnv": "UNSET"}]}`)); err != nil {
 		t.Errorf("a variable not set: %v", err)
+	}
+}
+
+// A value is never asked for to be kept, nor kept, under a name the keychain
+// cannot hold; asked for at the start, it is still used.
+func TestUnkeepableName(t *testing.T) {
+	odd := credential.Key{What: "the token", Name: "mcp docs ::1"}
+	k := fakeKeyring(nil, memStore{}, nil)
+	k.typeKey = func(credential.Key) (string, error) { t.Error("asked"); return "v", nil }
+	if err := k.keep(odd); err == nil {
+		t.Error("kept")
+	}
+	asked := 0
+	p := keyPrompt{terminal: true, keep: func(string, string) error { t.Error("kept"); return nil },
+		read: func(prompt string) (string, error) {
+			if asked++; asked > 1 {
+				t.Errorf("asked %q", prompt)
+			}
+			return "typed", nil
+		}}
+	if v, err := p.ask(odd); v != "typed" || err != nil {
+		t.Errorf("%q, %v", v, err)
+	}
+	// A server's token and its client secret are kept apart.
+	if a, b := mcp.Key("docs", "https://h.example.com/mcp", ""), mcp.ClientSecretKey("docs", "https://h.example.com/mcp", ""); a.Name == b.Name {
+		t.Errorf("one name for both: %q", a.Name)
+	}
+}
+
+// A record that does not read is said so, and nothing of it is set against.
+func TestChangesUnreadable(t *testing.T) {
+	e, err := readEffective(writeConfig(t, `{"image": "i"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(changes([]byte(`{"config": {"image": "i", "rules": `), e), "\n")
+	if !strings.Contains(got, "does not read") || !strings.Contains(got, "+ image  i") {
+		t.Errorf("%s", got)
+	}
+}
+
+// What login and logout say names the right thing: a stdio server's
+// credentials by how each is given, the credentials there are, and whether
+// Claude Code's apiKeyHelper gives the key logout cannot take.
+func TestLoginSays(t *testing.T) {
+	useApprovals(t)
+	before := say
+	t.Cleanup(func() { say = before })
+	var out bytes.Buffer
+	say = &status{w: &out}
+	k := fakeKeyring(nil, memStore{}, nil)
+	stdio := writeConfig(t, `{"mcpServers": {
+		"tr": {"type": "stdio", "command": "x", "credentials": [{"name": "jira", "host": "jira.test"}, {"name": "gh", "host": "api.github.com", "fromEnv": "GH"}]},
+		"bare": {"type": "stdio", "command": "x"}}}`)
+	for args, want := range map[string]string{
+		"mcp tr":          "jira with `clam login credential jira`, gh from $GH",
+		"mcp bare":        "has no credentials",
+		"credential nope": "it has jira, gh",
+	} {
+		w := strings.Fields(args)
+		if err := login(context.Background(), w[0], append(w[1:], "-config", stdio), k); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("clam login %s: %v, want %q", args, err, want)
+		}
+	}
+	none := writeConfig(t, `{}`)
+	if err := login(context.Background(), "credential", []string{"nope", "-config", none}, k); err == nil || !strings.Contains(err.Error(), "it has none") {
+		t.Errorf("no credentials: %v", err)
+	}
+	out.Reset()
+	login(context.Background(), "repo", []string{"acme/app", "-config", stdio}, k)
+	if !strings.Contains(out.String(), "Reading "+stdio) {
+		t.Errorf("login repo: %q", out.String())
+	}
+
+	for _, c := range []struct {
+		helper func() (*claude.Helper, error)
+		want   string
+	}{
+		{func() (*claude.Helper, error) { return &claude.Helper{}, nil }, "apiKeyHelper gives the key"},
+		{func() (*claude.Helper, error) { return nil, errors.New("bad json") }, "do not read"},
+		{func() (*claude.Helper, error) { return nil, nil }, ""},
+	} {
+		kept := memStore{"anthropic": "a"}
+		k := fakeKeyring(nil, kept, nil)
+		k.helper = c.helper
+		out.Reset()
+		if err := logout(context.Background(), "provider", []string{"claude"}, k); err != nil || kept["anthropic"] != "" {
+			t.Errorf("logout: %v, kept %v", err, kept)
+		}
+		if got := strings.Contains(out.String(), "apiKeyHelper"); got != (c.want != "") || !strings.Contains(out.String(), c.want) {
+			t.Errorf("logout says %q, want %q", out.String(), c.want)
+		}
 	}
 }
