@@ -5,8 +5,11 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/term"
+
+	"clam/host/terminal"
 )
 
 // picker chooses some of a list's lines, by key.
@@ -90,6 +93,17 @@ func (p *picker) render(header string, lines []string, color bool) []string {
 	return append(out, tint(dim, pickHint))
 }
 
+// pickerLooks are the picker's colours and the width its lines may take, in
+// the terminal f is: its width less what the picker puts before a line, or 0
+// when not known.
+func pickerLooks(f *os.File, getenv func(string) string) (color bool, width int) {
+	width, _ = terminal.Width(f)
+	if width > 0 {
+		width = max(width-len("› [x] "), 1)
+	}
+	return colorful(f, getenv), width
+}
+
 // pick has the person choose some of lines, drawn under header, with the
 // keys of picker, in the terminal in and out are. nil is a cancelled choice.
 func pick(in, out *os.File, header string, lines []string, color bool) ([]int, error) {
@@ -99,6 +113,14 @@ func pick(in, out *os.File, header string, lines []string, color bool) ([]int, e
 		return nil, err
 	}
 	defer term.Restore(fd, before)
+	io.WriteString(out, "\x1b[?25l") // no cursor while choosing
+	defer io.WriteString(out, "\x1b[?25h")
+	return pickKeys(in, out, header, lines, color)
+}
+
+// pickKeys is pick on a terminal already raw: it reads keys from in and draws
+// on out, each time over what it drew before.
+func pickKeys(in io.Reader, out io.Writer, header string, lines []string, color bool) ([]int, error) {
 	p := newPicker(len(lines))
 	drawn := 0
 	draw := func() {
@@ -113,22 +135,42 @@ func pick(in, out *os.File, header string, lines []string, color bool) ([]int, e
 		drawn = len(rows)
 		io.WriteString(out, b.String())
 	}
-	io.WriteString(out, "\x1b[?25l") // no cursor while choosing
-	defer io.WriteString(out, "\x1b[?25h")
 	draw()
-	buf := make([]byte, 16)
+	buf := make([]byte, 64)
 	for {
 		n, err := in.Read(buf)
-		if err != nil {
+		if n == 0 && err != nil {
 			return nil, err
 		}
-		done, cancel := p.key(string(buf[:n]))
+		for _, k := range splitKeys(buf[:n]) {
+			done, cancel := p.key(k)
+			if cancel {
+				draw()
+				return nil, nil
+			}
+			if done {
+				draw()
+				return p.picked(), nil
+			}
+		}
 		draw()
-		if cancel {
-			return nil, nil
-		}
-		if done {
-			return p.picked(), nil
-		}
 	}
+}
+
+// splitKeys cuts what one read of a terminal gave into keys: an escape
+// sequence for an arrow, a lone Esc, or one character.
+func splitKeys(b []byte) []string {
+	var keys []string
+	for len(b) > 0 {
+		n := 1
+		switch {
+		case b[0] == 0x1b && len(b) >= 3 && (b[1] == '[' || b[1] == 'O'):
+			n = 3
+		case b[0] >= 0x80:
+			_, n = utf8.DecodeRune(b)
+		}
+		keys = append(keys, string(b[:n]))
+		b = b[n:]
+	}
+	return keys
 }

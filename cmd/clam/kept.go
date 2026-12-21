@@ -193,24 +193,27 @@ func (r record) shellOptions(name string) (options, error) {
 }
 
 func shell(args []string) (int, error) {
-	name, o, err := parseShell(args)
+	o, err := shellFor(args, keptRecord)
 	if help := helpText(""); errors.As(err, &help) {
 		return 0, err
 	} else if err != nil {
 		return failed, err
 	}
-	if name == "" {
-		return start(o)
-	}
-	r, err := keptRecord(name)
-	if err != nil {
-		return failed, err
-	}
-	o, err = r.shellOptions(name)
-	if err != nil {
-		return failed, err
-	}
 	return start(o)
+}
+
+// shellFor are the options `clam shell args` starts: a new sandbox's, or those
+// of the kept one args names, whose record kept gives.
+func shellFor(args []string, kept func(name string) (record, error)) (options, error) {
+	name, o, err := parseShell(args)
+	if err != nil || name == "" {
+		return o, err
+	}
+	r, err := kept(name)
+	if err != nil {
+		return o, err
+	}
+	return r.shellOptions(name)
 }
 
 func runList(args []string, stdout io.Writer) error {
@@ -227,7 +230,7 @@ func runList(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return writeList(stdout, kept, colorful(stdout, os.Getenv))
+	return listTo(stdout, kept, os.Getenv)
 }
 
 // size is n bytes for a person to read.
@@ -280,18 +283,23 @@ func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	color, width := pickerLooks(os.Stderr, os.Getenv)
+	return chooseFrom(kept, width, color, func(header string, lines []string) ([]int, error) {
+		return pick(os.Stdin, os.Stderr, header, lines, color)
+	}, askNo)
+}
+
+// chooseFrom has the person choose some of kept with choose, which is given
+// the table, and say yes to deleting them with ask; nil when there are none,
+// they choose none, or they say no.
+func chooseFrom(kept []sandbox.Kept, width int, color bool, choose func(header string, lines []string) ([]int, error), ask func(string) (bool, error)) ([]string, error) {
 	if len(kept) == 0 {
 		say.Note("No kept sandboxes to delete")
 		return nil, nil
 	}
-	color := colorful(os.Stderr, os.Getenv)
-	width, _ := terminal.Width(os.Stderr)
-	if width > 0 {
-		width -= len("› [x] ")
-	}
 	rows := keptRows(kept)
 	header, lines := table(rows, color, width)
-	picked, err := pick(os.Stdin, os.Stderr, header, lines, color)
+	picked, err := choose(header, lines)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +311,7 @@ func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
 	for i, n := range picked {
 		names[i] = rows[n].name
 	}
-	yes, err := askNo(deleteQuestion(names))
+	yes, err := ask(deleteQuestion(names))
 	if err != nil {
 		return nil, err
 	}
