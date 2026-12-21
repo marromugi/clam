@@ -219,7 +219,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 | フィールド | 型 | 中身 |
 | --- | --- | --- |
 | `baseUrl` | 文字列 | `https://host/path`。ポート・ユーザー・クエリ・フラグメント・エスケープなし、ホストは小文字。`api.anthropic.com` は書けない（`anthropic` を使う） |
-| `header` | 文字列 | トークンを入れるヘッダー。なければ `Authorization: Bearer` |
+| `header` | 文字列 | トークンを入れるヘッダー。なければ `Authorization: Bearer`。`Host` や `Content-Length` のような、HTTP が自分で決めるヘッダーは書けない |
 | `token` | 下の表 | トークンの出どころ。必須 |
 
 | `token` の形 | 出どころ |
@@ -235,13 +235,13 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 エージェント VM の `/etc/claude-code` に置く。フォルダごと読むだけでマウントされ、エージェントはその中を書き換えることも、フォルダを別のものに置き換えることもできない。Claude Code はここの設定をどの設定より優先する。
 
 - `managed-settings.json` の `env` には、clam が Claude Code に決める変数（`ANTHROPIC_BASE_URL` など）を clam が上書きして入れる。上書きしたものは標準エラーに出る
-- 資格情報を取るコマンドの設定（`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`customHeadersHelper`、`gcpAuthRefresh`、`otelHeadersHelper`）と `permissions.disableBypassPermissionsMode` は書けない。Claude Code は VM の中で `--dangerously-skip-permissions` で動く
+- 資格情報を取るコマンドの設定（`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`customHeadersHelper`、`gcpAuthRefresh`、`otelHeadersHelper`）、`env` の資格情報（下の `copyUserConfig` で抜くもの）、`permissions.disableBypassPermissionsMode` は書けない。Claude Code は VM の中で `--dangerously-skip-permissions` で動く
 
 ### copyUserConfig
 
 写すのは `settings.json`、`CLAUDE.md`、`rules`、`commands`、`agents`、`skills`、`output-styles`、`keybindings.json`。リンクはたどり、普通のファイルとフォルダ以外は飛ばす。合わせて 10000 ファイル・64 MiB まで。
 
-`settings.json` からは、この Mac でしか意味がないもの（`hooks`、`statusLine`、`fileSuggestion`、`enabledPlugins`、`extraKnownMarketplaces`、`forceLoginMethod`、`forceLoginOrgUUID`、資格情報を取るコマンド）と、`env` の資格情報（`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS`）と clam が決める変数を抜く。
+`settings.json` からは、この Mac でしか意味がないもの（`hooks`、`statusLine`、`fileSuggestion`、`enabledPlugins`、`extraKnownMarketplaces`、`forceLoginMethod`、`forceLoginOrgUUID`、資格情報を取るコマンド）、`permissions.disableBypassPermissionsMode`、`env` の資格情報（`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS`、`ANTHROPIC_FOUNDRY_API_KEY`、`AWS_BEARER_TOKEN_BEDROCK`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`GOOGLE_APPLICATION_CREDENTIALS`）、clam が決める変数を抜く。`HOME` も `CLAUDE_CONFIG_DIR` も絶対パスでなければ写さず、標準エラーにそう出す。
 
 ## 拒否されるもの
 
@@ -272,7 +272,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - rule と credential の各表の形に合わない値（大文字のホスト、小文字のメソッド、`/` で始まらないパス、種類の合わないフィールドなど）
 - 1 つの資格情報を 2 つの送り主の rule が使う
 - 資格情報の値が、エージェントや MCP サーバーのコマンド・環境変数に含まれている
-- `claude.managedSettings` が JSON のオブジェクトでない、資格情報を取るコマンドの設定か `permissions.disableBypassPermissionsMode` がある、ファイルが無いか 1 MiB を超える（`clam claude` の時）
+- `claude.managedSettings` が JSON のオブジェクトでない、資格情報を取るコマンドの設定、`env` の資格情報か `permissions.disableBypassPermissionsMode` がある、ファイルが無いか 1 MiB を超える（`clam claude` の時）
 - `clam claude` で、`env` に clam が Claude Code に決める変数か鍵の代わりの値の変数がある
 - `~/.claude` から写すものが 10000 ファイルか 64 MiB を超える、リンクが輪になっている、`settings.json` が JSON のオブジェクトでない（`clam claude` の時）
 - `tools` があり、イメージの `clam.tools` ラベルがその tool を名指ししていない（このマシンに無いイメージは先に取ってきてから読む）。VM を始める前に止まる

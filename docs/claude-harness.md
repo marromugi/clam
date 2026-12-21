@@ -236,7 +236,8 @@ type ReadOnlyDir struct {
 | `enabledPlugins`、`extraKnownMarketplaces` | `plugins/` を写さない。marketplace を取りに行けば、ゲートウェイに拒まれるだけ |
 | `forceLoginMethod`、`forceLoginOrgUUID` | VM ではログインしない |
 | `env` の clam の環境変数と `VERTEX_REGION_CLAUDE_*` | 経路は clam が決める。managed settings が上書きするので効かないが、紛らわしいので除く |
-| `env` の `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS` | 資格情報。VM には本物の資格情報を入れない |
+| `env` の資格情報（`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS`、Bedrock・Foundry・AWS・Google のもの。`host/harness/claude` の `hostOnlyEnv`） | 資格情報。VM には本物の資格情報を入れない。managed settings の `env` にあれば拒む |
+| `permissions.disableBypassPermissionsMode` | managed settings と同じ理由。あれば Claude Code が VM の中で止まる |
 
 `env` のほかのキー、`permissions`、`model` などは写す。
 
