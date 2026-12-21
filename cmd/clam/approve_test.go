@@ -54,10 +54,14 @@ func TestApproveCheck(t *testing.T) {
 		t.Errorf("shown %q", shown)
 	}
 
-	// The same content, written otherwise, elsewhere.
+	// The same content, written otherwise, elsewhere, is approved there too.
 	elsewhere := writeConfig(t, `{"rules": [{"pathPrefix": "/", "methods": ["GET"], "host": "a.test"}], "image": "i", "$schema": "./clam.schema.json"}`)
+	elsewhere, _ = filepath.EvalSymlinks(elsewhere)
 	if _, err := quiet.check(elsewhere); err != nil {
 		t.Errorf("elsewhere: %v", err)
+	}
+	if _, ok, err := quiet.store.Load(elsewhere); !ok || err != nil {
+		t.Errorf("elsewhere not recorded: %v", err)
 	}
 
 	// The agent widens its own rules.
@@ -169,13 +173,14 @@ func TestEffective(t *testing.T) {
 func TestSections(t *testing.T) {
 	path := writeConfig(t, `{
 		"image": "alpine", "env": {"LANG": "C"}, "pidsMax": 10,
-		"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x", "credential": "c"}],
+		"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x", "credential": "c"}, {"scheme": "http", "host": "p.test", "methods": ["GET"], "pathPrefix": "/"}, {"host": "q.test", "methods": ["GET"]}],
 		"credentials": [{"name": "c", "host": "a.test", "kind": "bearer", "fromEnv": "C"}],
 		"allow": {"urls": ["https://u.test/a"], "hosts": ["h.test"]},
 		"privateHosts": ["git.corp.test"],
 		"mcpServers": {
 			"docs": {"type": "http", "url": "https://d.test/mcp", "tools": ["s"]},
-			"local": {"type": "stdio", "command": "x", "rules": [{"host": "l.test", "methods": ["POST"], "pathPrefix": "/"}]}
+			"local": {"type": "stdio", "command": "x", "rules": [{"host": "l.test", "methods": ["POST"], "pathPrefix": "/"}],
+				"credentials": [{"name": "inner", "host": "inner.test", "kind": "bearer", "fromEnv": "I"}]}
 		}
 	}`)
 	e, err := readEffective(path)
@@ -184,7 +189,8 @@ func TestSections(t *testing.T) {
 	}
 	got := strings.Join(changes(nil, e), "\n")
 	for _, want := range []string{
-		"+ GET https://a.test/x credential=c", "+ c  fromEnv=C  host=a.test  kind=bearer",
+		"+ GET https://a.test/x credential=c  order=1", "+ GET http://p.test/  order=2", "+ GET host=q.test  order=3",
+		"credentials of MCP server local\n  + inner  fromEnv=I  host=inner.test  kind=bearer", "+ c  fromEnv=C  host=a.test  kind=bearer",
 		"allow.urls\n  + https://u.test/a", "allow.hosts\n  + h.test", "privateHosts\n  + git.corp.test",
 		"+ docs  tools=[s]  type=http  url=https://d.test/mcp", "rules of MCP server local\n  + POST https://l.test/",
 		"+ env.LANG  C", "+ image  alpine", "+ pidsMax  10",
@@ -278,6 +284,14 @@ func TestRepoConfigPath(t *testing.T) {
 	if _, err := repoConfigPath(bare, "acme/app"); err == nil || !strings.Contains(err.Error(), "no git checkout") {
 		t.Errorf("no checkout: %v", err)
 	}
+	// With no git, no folder is a checkout: a clam.json there is not read.
+	t.Setenv("PATH", t.TempDir())
+	if got, err := repoConfigPath(mine, "acme/app"); err == nil || !strings.Contains(err.Error(), "no git checkout") {
+		t.Errorf("no git: %q, %v", got, err)
+	}
+	if got, err := repoConfigPath(t.TempDir(), "acme/app"); got != "" || err != nil {
+		t.Errorf("no git, no clam.json: %q, %v", got, err)
+	}
 }
 
 func TestOriginWhere(t *testing.T) {
@@ -317,6 +331,15 @@ func TestLocate(t *testing.T) {
 	} {
 		if got, err := c.l.path(); err != nil || got != c.want {
 			t.Errorf("%+v: %q, %v; want %q", c.l, got, err, c.want)
+		}
+	}
+}
+
+// Only a yes approves; nothing typed is no.
+func TestSaidYes(t *testing.T) {
+	for answer, want := range map[string]bool{"y": true, " Yes\n": true, "YES": true, "": false, "n": false, "yep": false, " ": false} {
+		if saidYes(answer) != want {
+			t.Errorf("%q: %v", answer, !want)
 		}
 	}
 }

@@ -47,8 +47,9 @@ type Server struct {
 // Stats counts what the server was asked.
 type Stats struct {
 	Authorizations, Refreshes, Registrations int
-	// Revoked are the tokens revoked.
-	Revoked []string
+	// Revoked are the tokens revoked, and RevokedAs the token_type_hint each
+	// came with.
+	Revoked, RevokedAs []string
 	// Calls are the Authorization headers of requests to /mcp.
 	Calls []string
 }
@@ -132,6 +133,7 @@ func (s *Server) Stats() Stats {
 	st := s.stats
 	st.Calls = append([]string(nil), st.Calls...)
 	st.Revoked = append([]string(nil), st.Revoked...)
+	st.RevokedAs = append([]string(nil), st.RevokedAs...)
 	return st
 }
 
@@ -265,6 +267,9 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	case !s.Revocation:
 		http.NotFound(w, r)
 		return
+	case r.Method != http.MethodPost:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
 	case s.RevokeFails:
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -281,4 +286,5 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	delete(s.refresh, token)
 	delete(s.access, token)
 	s.stats.Revoked = append(s.stats.Revoked, token)
+	s.stats.RevokedAs = append(s.stats.RevokedAs, f.Get("token_type_hint"))
 }

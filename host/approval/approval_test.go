@@ -136,6 +136,14 @@ func TestDiff(t *testing.T) {
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
+	// A field added, taken away, or a list's value changed.
+	fields := Diff(
+		[]Section{{Name: "s", Items: []Item{{Key: "x", Fields: []Field{{Name: "a", Values: []string{"1"}}, {Name: "gone", Values: []string{"2"}}, {Name: "l", Values: []string{"p", "q"}, List: true}}}}}},
+		[]Section{{Name: "s", Items: []Item{{Key: "x", Fields: []Field{{Name: "a", Values: []string{"1"}}, {Name: "new", Values: []string{"3"}}, {Name: "l", Values: []string{"p", "q"}}}}}}},
+	)
+	if want := []string{"s", "  ~ x  -gone=2  l: [p q] → pq  +new=3"}; !slices.Equal(fields, want) {
+		t.Errorf("fields: %q, want %q", fields, want)
+	}
 	if d := Diff(after, after); len(d) != 0 {
 		t.Errorf("the same: %q", d)
 	}

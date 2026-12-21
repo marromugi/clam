@@ -337,3 +337,62 @@ func TestKeeperRenewer(t *testing.T) {
 		t.Errorf("said %q", said)
 	}
 }
+
+// Forget revokes the refresh token, or else the access token, as the client
+// that got it, then takes every token out of the store; Kept reads them
+// without asking the server.
+func TestForget(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		confidential          bool // a client of the server's own, with a secret
+		accessOnly            bool
+		revocation, fails     bool
+		revoked, noRevocation bool
+		hint                  string
+	}{
+		{name: "refresh token", revocation: true, revoked: true, hint: "refresh_token"},
+		{name: "access token alone", accessOnly: true, revocation: true, revoked: true, hint: "access_token"},
+		{name: "confidential client", confidential: true, revocation: true, revoked: true, hint: "refresh_token"},
+		{name: "no revocation", noRevocation: true},
+		{name: "revoking fails", revocation: true, fails: true},
+	} {
+		srv := oauthtest.New(t)
+		if c.confidential {
+			srv.ClientID, srv.ClientSecret = "fixed", "fixed-secret"
+		}
+		srv.Revocation, srv.RevokeFails = c.revocation, c.fails
+		h := newHost(t)
+		k := h.keeper(srv, port())
+		tok, err := k.Token(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		refresh := h.store.values[h.store.named(t, "-refresh")]
+		kept, ok, refreshable, err := k.Kept()
+		if err != nil || !ok || !refreshable || kept.Value != tok.Value {
+			t.Errorf("%s: kept %+v, %v, %v, %v", c.name, kept, ok, refreshable, err)
+		}
+		want := refresh
+		if c.accessOnly {
+			h.store.Delete(h.store.named(t, "-refresh"))
+			want = tok.Value
+			if _, _, refreshable, _ := k.Kept(); refreshable {
+				t.Errorf("%s: refreshable with no refresh token", c.name)
+			}
+		}
+		f, err := k.Forget(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := srv.Stats()
+		if f.Revoked != c.revoked || f.NoRevocation != c.noRevocation || (f.RevokeErr != nil) != c.fails || !f.Removed {
+			t.Errorf("%s: %+v", c.name, f)
+		}
+		if c.revoked && (len(st.Revoked) != 1 || st.Revoked[0] != want || st.RevokedAs[0] != c.hint) {
+			t.Errorf("%s: revoked %q as %q, want %q as %s", c.name, st.Revoked, st.RevokedAs, want, c.hint)
+		}
+		if len(h.store.values) != 0 {
+			t.Errorf("%s: still kept %v", c.name, h.store.values)
+		}
+	}
+}

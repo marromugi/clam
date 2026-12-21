@@ -286,11 +286,16 @@ func askNo(question string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return saidYes(answer), nil
+}
+
+// saidYes is whether answer is yes; nothing said is no.
+func saidYes(answer string) bool {
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
-		return true, nil
+		return true
 	}
-	return false, nil
+	return false
 }
 
 // showLines writes lines to stderr, clear of what a command prints.

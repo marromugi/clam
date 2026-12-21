@@ -15,6 +15,7 @@ import (
 	"clam/host/approval"
 	"clam/host/credential"
 	"clam/host/harness/claude"
+	"clam/host/mcp"
 	"clam/host/mcp/oauth/oauthtest"
 	"clam/host/provider/googlecloud"
 )
@@ -150,6 +151,21 @@ func TestKeptCredential(t *testing.T) {
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Value != "secret-1" || spec.Secrets[0].Credential != "tracker" {
 		t.Errorf("secrets %v", spec.Secrets)
 	}
+	// Every kept credential goes in, the agent's and a stdio server's.
+	three := writeConfig(t, `{"image": "i", "credentials": [{"name": "a", "host": "a.example.com", "kind": "bearer"}, {"name": "b", "host": "b.example.com", "kind": "bearer"}],
+		"mcpServers": {"local": {"type": "stdio", "command": "x", "credentials": [{"name": "c", "host": "c.example.com", "kind": "bearer"}]}}}`)
+	all := memStore{"credential a a.example.com": "va", "credential b b.example.com": "vb", "credential c c.example.com": "vc"}
+	spec, _, err = configSpec(fileOf(t, three), "", nil, keysFrom(nil, all, noAsk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	for _, s := range spec.Secrets {
+		values = append(values, s.Value)
+	}
+	if slices.Sort(values); !slices.Equal(values, []string{"va", "vb", "vc"}) {
+		t.Errorf("secrets %q", values)
+	}
 	other := writeConfig(t, `{"image": "i", "credentials": [{"name": "tracker", "host": "evil.example.com", "kind": "bearer"}]}`)
 	if _, _, err := configSpec(fileOf(t, other), "", nil, keysFrom(nil, kept, noAsk)); err == nil {
 		t.Error("another host got the value")
@@ -183,6 +199,20 @@ func TestMCPKeyByHost(t *testing.T) {
 	if err != nil || len(same.Secrets) != 1 {
 		t.Fatalf("%v, %v", same.Secrets, err)
 	}
+	// No two servers, hosts or kinds of key share a name.
+	for _, pair := range [][2]credential.Key{
+		{mcp.ClientSecretKey("docs", "https://a.example.com/mcp", ""), mcp.ClientSecretKey("docs", "https://b.example.com/mcp", "")},
+		{mcp.ClientSecretKey("docs", "https://h.example.com/mcp", ""), mcp.Key("client-docs", "https://h.example.com/mcp", "")},
+		{mcp.Key("a-b", "https://c.example.com/mcp", ""), mcp.Key("a", "https://b-c.example.com/mcp", "")},
+	} {
+		if pair[0].Name == pair[1].Name {
+			t.Errorf("one name for two: %q", pair[0].Name)
+		}
+	}
+	// The host is the URL's, in lower case and without its port.
+	if n := mcp.Key("docs", "https://H.example.com:8443/mcp", "").Name; n != "mcp docs h.example.com" {
+		t.Errorf("by host: %q", n)
+	}
 	evil := writeConfig(t, `{"mcpServers": {"docs": {"type": "http", "url": "https://evil.example.com/mcp", "token": {}}}}`)
 	if _, _, err := configSpec(fileOf(t, evil), "i", nil, keysFrom(nil, kept, noAsk)); err == nil {
 		t.Error("the token went to another host")
@@ -193,7 +223,7 @@ func TestMCPKeyByHost(t *testing.T) {
 // the command that gets one missing, and fails while one is; it asks for
 // nothing, keeps nothing, runs nothing, and shows no value.
 func TestLoginStatus(t *testing.T) {
-	useApprovals(t)
+	store := useApprovals(t)
 	path := writeConfig(t, teamConfig)
 	path, _ = filepath.EvalSymlinks(path)
 	env := map[string]string{"WIKI_TOKEN": "wiki-secret"}
@@ -249,11 +279,34 @@ func TestLoginStatus(t *testing.T) {
 	if err := runLoginStatus([]string{"-config", path, "run"}, &out, k); err != nil || strings.Contains(out.String(), "provider") {
 		t.Errorf("%v\n%s", err, out.String())
 	}
+
+	// The first line says how the clam.json stands.
+	e, err := readEffective(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := approve(store, e); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ write, want string }{
+		{"", "clam.json: " + path + " (approved)"},
+		{teamConfig[:len(teamConfig)-1] + `, "image": "other"}`, "clam.json: " + path + " (changed since it was approved: clam approve -config " + path + ")"},
+	} {
+		if c.write != "" {
+			os.WriteFile(path, []byte(c.write), 0o644)
+		}
+		out.Reset()
+		runLoginStatus([]string{"-config", path, "run"}, &out, k)
+		if first, _, _ := strings.Cut(out.String(), "\n"); first != c.want {
+			t.Errorf("%q, want %q", first, c.want)
+		}
+	}
 }
 
 // Logging out of an MCP server revokes its OAuth tokens where the server
 // offers that, and takes them out of the keychain whether it did or not.
 func TestLogoutRevokes(t *testing.T) {
+	useApprovals(t)
 	for _, c := range []struct {
 		name               string
 		revocation, failed bool
@@ -273,6 +326,10 @@ func TestLogoutRevokes(t *testing.T) {
 			if strings.HasSuffix(n, "-refresh") {
 				refresh = v
 			}
+		}
+		var status bytes.Buffer
+		if err := runLoginStatus([]string{"-config", path, "run"}, &status, k); err != nil || !strings.Contains(status.String(), "OAuth, until ") || !strings.Contains(status.String(), "with a refresh token") {
+			t.Errorf("%s: status %v\n%s", c.name, err, status.String())
 		}
 		if err := logout(context.Background(), "mcp", []string{"docs", "-config", path}, k); err != nil {
 			t.Errorf("%s: %v", c.name, err)
@@ -378,5 +435,35 @@ func TestResumeApproval(t *testing.T) {
 	}
 	if _, err := start(o); !errors.Is(err, errNotApproved) {
 		t.Errorf("unapproved: %v", err)
+	}
+	// `clam run` names its image in clam.json, so it wants one.
+	o, err = record{Verb: "run", Command: []string{"true"}}.options("x", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(o); err == nil || !strings.Contains(err.Error(), "no clam.json") {
+		t.Errorf("run with none: %v", err)
+	}
+}
+
+// clam.json is read for login, status and approval as for a sandbox, but for
+// the values of its credentials.
+func TestParseConfig(t *testing.T) {
+	for name, c := range map[string]string{
+		"an MCP server's name":    `{"mcpServers": {"Bad Name": {"type": "http", "url": "https://d.test/mcp"}}}`,
+		"a tool clam has not":     `{"tools": ["nope"]}`,
+		"a private host":          `{"privateHosts": ["*"]}`,
+		"a repo kind":             `{"repo": {"kind": "svn"}}`,
+		"a preset":                `{"presets": [{"name": "nope"}]}`,
+		"a credential twice":      `{"credentials": [{"name": "a", "host": "a.test", "kind": "bearer"}], "mcpServers": {"l": {"type": "stdio", "command": "x", "credentials": [{"name": "a", "host": "b.test", "kind": "bearer"}]}}}`,
+		"a misspelt field":        `{"rule": []}`,
+		"a key twice in an entry": `{"credentials": [{"name": "a", "NAME": "b", "host": "a.test", "kind": "bearer", "fromEnv": "A"}]}`,
+	} {
+		if _, err := parseConfig([]byte(c)); err == nil {
+			t.Errorf("%s: read", name)
+		}
+	}
+	if _, err := parseConfig([]byte(`{"credentials": [{"name": "a", "host": "a.test", "kind": "bearer", "fromEnv": "UNSET"}]}`)); err != nil {
+		t.Errorf("a variable not set: %v", err)
 	}
 }
