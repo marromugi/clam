@@ -77,8 +77,12 @@ func (s Store) file(path string) string {
 	return filepath.Join(s.Dir, hex.EncodeToString(sum[:])+".json")
 }
 
-// Load is path's record; ok is false when it has none, or one of another
-// Version.
+// ErrUnreadable is a record that does not read as one; saving path's record
+// again replaces it.
+var ErrUnreadable = errors.New("not a record clam can read")
+
+// Load is path's record; ok is false, and r the zero Record, when it has
+// none, or one of another Version or path.
 func (s Store) Load(path string) (r Record, ok bool, err error) {
 	b, err := os.ReadFile(s.file(path))
 	if errors.Is(err, os.ErrNotExist) {
@@ -88,9 +92,12 @@ func (s Store) Load(path string) (r Record, ok bool, err error) {
 		return Record{}, false, err
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
-		return Record{}, false, fmt.Errorf("%s: %w", s.file(path), err)
+		return Record{}, false, fmt.Errorf("%s: %w (%v)", s.file(path), ErrUnreadable, err)
 	}
-	return r, r.Version == Version && r.Path == path, nil
+	if r.Version != Version || r.Path != path {
+		return Record{}, false, nil
+	}
+	return r, true, nil
 }
 
 // Save keeps r as its path's record, replacing the one before whole.
@@ -101,7 +108,7 @@ func (s Store) Save(r Record) error {
 	if err := os.Chmod(s.Dir, 0o700); err != nil {
 		return err
 	}
-	b, err := json.Marshal(r)
+	b, err := Marshal(r)
 	if err != nil {
 		return err
 	}

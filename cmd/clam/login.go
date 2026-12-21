@@ -15,6 +15,7 @@ import (
 
 	"clam/host/credential"
 	"clam/host/harness/claude"
+	"clam/host/keychain"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/gitlab"
 	"clam/host/provider/gitrepo"
@@ -83,6 +84,9 @@ func (k keyring) keep(key credential.Key) error {
 	if key.Env != "" && k.getenv(key.Env) != "" {
 		say.Done(fmt.Sprintf("Uses $%s; nothing is kept", key.Env))
 		return nil
+	}
+	if err := keychain.Name(key.Name); err != nil {
+		return fmt.Errorf("%s cannot be kept: %w", key.What, err)
 	}
 	value, err := k.typeKey(key)
 	if err != nil {
@@ -208,9 +212,6 @@ func login(ctx context.Context, kind string, args []string, k keyring) error {
 	if err != nil {
 		return err
 	}
-	if kind == "repo" && !l.configSet && l.dir == "" && l.repo == "" {
-		l.repo = name
-	}
 	switch kind {
 	case "mcp":
 		return loginMCP(ctx, l, name, k)
@@ -245,7 +246,18 @@ func httpServerOf(l locate, name string) (string, remote, error) {
 		}
 		return path, remote{}, fmt.Errorf("%s: no MCP server %q; it has %s", path, name, strings.Join(names, ", "))
 	case s.Stdio != nil:
-		return path, remote{}, fmt.Errorf("%s: MCP server %s runs in the sandbox; log in to its credentials with `clam login credential <name>`", path, name)
+		var each []string
+		for _, cr := range s.Stdio.Credentials {
+			if cr.FromEnv != "" {
+				each = append(each, fmt.Sprintf("%s from $%s", cr.Name, cr.FromEnv))
+			} else {
+				each = append(each, fmt.Sprintf("%s with `clam login credential %[1]s`", cr.Name))
+			}
+		}
+		if len(each) == 0 {
+			return path, remote{}, fmt.Errorf("%s: MCP server %s runs in the sandbox and has no credentials", path, name)
+		}
+		return path, remote{}, fmt.Errorf("%s: MCP server %s runs in the sandbox; its credentials are %s", path, name, strings.Join(each, ", "))
 	}
 	rs, err := c.remotes()
 	if err != nil {
@@ -286,9 +298,12 @@ func loginMCP(ctx context.Context, l locate, name string, k keyring) error {
 
 // repoOf is -repo name as the config l says: its kind, host and token.
 func repoOf(l locate, name string) (gitrepo.Repo, error) {
-	_, c, err := loginConfig(l)
+	path, c, err := loginConfig(l)
 	if err != nil {
 		return gitrepo.Repo{}, err
+	}
+	if path != "" {
+		say.Note("Reading " + path)
 	}
 	r := gitrepo.Repo{Name: name}
 	if err := c.Repo.apply(&r); err != nil {
@@ -321,15 +336,22 @@ func loginRepo(ctx context.Context, l locate, name string, k keyring) error {
 	return k.keep(r.Key())
 }
 
-// credentialOf is the credential called name in c, the agent's or a stdio
-// MCP server's.
-func credentialOf(c config, name string) (envCredential, bool) {
-	all := c.Credentials
+// allCredentials are c's credentials, the agent's and then the stdio MCP
+// servers'.
+func allCredentials(c config) []envCredential {
+	all := slices.Clone(c.Credentials)
 	for _, s := range slices.Sorted(maps.Keys(c.MCPServers)) {
 		if st := c.MCPServers[s].Stdio; st != nil {
 			all = append(all, st.Credentials...)
 		}
 	}
+	return all
+}
+
+// credentialOf is the credential called name in c, the agent's or a stdio
+// MCP server's.
+func credentialOf(c config, name string) (envCredential, bool) {
+	all := allCredentials(c)
 	i := slices.IndexFunc(all, func(cr envCredential) bool { return cr.Name == name })
 	if i < 0 {
 		return envCredential{}, false
@@ -348,13 +370,28 @@ func loginCredential(l locate, name string, k keyring) error {
 	say.Note("Reading " + path)
 	cr, ok := credentialOf(c, name)
 	if !ok {
-		return fmt.Errorf("%s: no credential %q", path, name)
+		return noCredential(path, c, name)
 	}
 	say.Note(fmt.Sprintf("Credential %s for %s (%s)", cr.Name, cr.Host, cr.Kind))
 	if cr.FromEnv != "" {
 		return k.fromEnvOnly(cr.FromEnv)
 	}
 	return k.keep(credentialKey(cr.Credential))
+}
+
+// noCredential is the error for name, a credential c at path does not have.
+func noCredential(path string, c config, name string) error {
+	if path == "" {
+		return fmt.Errorf("no clam.json here names a credential %q; name one with -config or -dir", name)
+	}
+	var names []string
+	for _, cr := range allCredentials(c) {
+		names = append(names, cr.Name)
+	}
+	if len(names) == 0 {
+		names = []string{"none"}
+	}
+	return fmt.Errorf("%s: no credential %q; it has %s", path, name, strings.Join(names, ", "))
 }
 
 func loginProvider(name string, k keyring) error {
@@ -451,9 +488,6 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 			env = r.key.Env
 		}
 	case "repo":
-		if !l.configSet && l.dir == "" && l.repo == "" {
-			l.repo = name
-		}
 		r, err := repoOf(l, name)
 		if err != nil {
 			return err
@@ -470,13 +504,13 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 			env = r.Key().Env
 		}
 	case "credential":
-		_, c, err := loginConfig(l)
+		path, c, err := loginConfig(l)
 		if err != nil {
 			return err
 		}
 		cr, ok := credentialOf(c, name)
 		if !ok {
-			return fmt.Errorf("no credential %q in clam.json", name)
+			return noCredential(path, c, name)
 		}
 		if env = cr.FromEnv; env == "" {
 			if removed, err = k.forget(credentialKey(cr.Credential).Name); err != nil {
@@ -488,6 +522,11 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 		switch name {
 		case "claude":
 			keys = []credential.Key{anthropic.APIKey, anthropic.PlanToken}
+			if h, err := k.helper(); err != nil {
+				return err
+			} else if h != nil {
+				say.Note("Claude Code's apiKeyHelper gives the key, and clam keeps none of it; it comes before the keychain")
+			}
 		case "antigravity":
 			keys = []credential.Key{google.APIKey}
 		default:
@@ -645,6 +684,8 @@ func approvalLine(path string) (string, error) {
 		return "clam.json: " + path + " (approved)", nil
 	case changed:
 		return "clam.json: " + path + " (changed since it was approved: " + retry + ")", nil
+	case unreadable:
+		return "clam.json: " + path + " (its record of approval does not read: " + retry + ")", nil
 	}
 	return "clam.json: " + path + " (not approved: " + retry + ")", nil
 }
@@ -659,11 +700,15 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 			s.state, s.note = ready, "$"+key.Env
 			return s
 		}
-		if v, err := k.get(key.Name); err == nil && v != "" {
+		v, err := k.get(key.Name)
+		switch {
+		case err != nil:
+			s.state, s.note = missing, "the keychain did not read: "+err.Error()
+		case v != "":
 			s.state, s.note = ready, "keychain "+key.Name
-			return s
+		default:
+			s.state, s.note = missing, fix
 		}
-		s.state, s.note = missing, fix
 		return s
 	}
 	env := func(kind, name, variable string) standing {
@@ -725,11 +770,15 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 				return nil, err
 			}
 			s := standing{"mcp", r.Name, missing, "clam login mcp " + r.Name}
+			refresh := ", no refresh token"
+			if refreshable {
+				refresh = ", with a refresh token"
+			}
 			switch {
 			case ok && !t.Expires.IsZero() && time.Now().Before(t.Expires):
-				s.state, s.note = ready, "OAuth, until "+t.Expires.Local().Format(time.DateTime)
+				s.state, s.note = ready, "OAuth, until "+t.Expires.Local().Format(time.DateTime)+refresh
 			case ok && t.Expires.IsZero():
-				s.state, s.note = ready, "OAuth"
+				s.state, s.note = ready, "OAuth, no end given"+refresh
 			case refreshable:
 				s.state, s.note = ready, "OAuth, refreshed when used"
 			}
@@ -747,13 +796,7 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 			out = append(out, key("mcp", r.Name, *r.key, fix))
 		}
 	}
-	all := slices.Clone(c.Credentials)
-	for _, s := range slices.Sorted(maps.Keys(c.MCPServers)) {
-		if st := c.MCPServers[s].Stdio; st != nil {
-			all = append(all, st.Credentials...)
-		}
-	}
-	for _, cr := range all {
+	for _, cr := range allCredentials(c) {
 		if cr.FromEnv != "" {
 			out = append(out, env("credential", cr.Name, cr.FromEnv))
 		} else {
@@ -786,6 +829,19 @@ func parseConfig(raw []byte) (config, error) {
 	}
 	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
 		return c, err
+	}
+	seen := map[string]bool{}
+	for _, cr := range allCredentials(c) {
+		if seen[cr.Name] {
+			return c, fmt.Errorf("credential %q: named twice; the agent's and the stdio MCP servers' credentials share their names", cr.Name)
+		}
+		seen[cr.Name] = true
+		if cr.FromEnv != "" {
+			continue
+		}
+		if err := keptCredential(cr.Credential); err != nil {
+			return c, err
+		}
 	}
 	if err := c.Repo.apply(&gitrepo.Repo{}); err != nil {
 		return c, fmt.Errorf("repo: %w", err)

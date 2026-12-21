@@ -21,6 +21,7 @@ import (
 // files it points to.
 type effective struct {
 	path    string
+	raw     []byte // clam.json as it was read
 	content []byte // canonical JSON
 	hash    string
 	value   map[string]any
@@ -89,7 +90,7 @@ func effectiveOf(path string, raw []byte, c config, files []string) (effective, 
 	if err != nil {
 		return effective{}, err
 	}
-	return effective{path: path, content: content, hash: approval.Hash(content), value: value}, nil
+	return effective{path: path, raw: raw, content: content, hash: approval.Hash(content), value: value}, nil
 }
 
 func decodeNumbers(b []byte, v any) error {
@@ -109,13 +110,15 @@ const (
 	approvedElsewhere
 	changed
 	neverApproved
+	unreadable // its record does not read
 )
 
 // approvalOf is how e stands in s, with the record of e's path, if it has one.
 func approvalOf(s approval.Store, e effective) (approvalState, approval.Record, error) {
-	r, ok, err := s.Load(e.path)
-	if err != nil {
-		return 0, r, err
+	r, ok, loadErr := s.Load(e.path)
+	broken := errors.Is(loadErr, approval.ErrUnreadable)
+	if loadErr != nil && !broken {
+		return 0, r, loadErr
 	}
 	switch {
 	case ok && r.Hash == e.hash:
@@ -127,8 +130,12 @@ func approvalOf(s approval.Store, e effective) (approvalState, approval.Record, 
 	if err != nil {
 		return 0, r, err
 	}
-	if known {
+	switch {
+	case known:
 		return approvedElsewhere, r, nil
+	case broken:
+		say.Warn(loadErr.Error())
+		return unreadable, r, nil
 	}
 	return neverApproved, r, nil
 }
@@ -136,14 +143,17 @@ func approvalOf(s approval.Store, e effective) (approvalState, approval.Record, 
 // changes are e's sections set against those of before, which may be nil.
 func changes(before json.RawMessage, e effective) []string {
 	var was map[string]any
+	var unread []string
 	if before != nil {
-		decodeNumbers(before, &was)
+		if err := decodeNumbers(before, &was); err != nil {
+			was, unread = nil, []string{"(the record of what was approved does not read, so all of it shows as new: " + err.Error() + ")"}
+		}
 	}
 	lines := approval.Diff(sections(was), sections(e.value))
 	if len(lines) == 0 {
 		lines = []string{"(what it allows reads the same; the file's content changed)"}
 	}
-	return lines
+	return append(unread, lines...)
 }
 
 // approve records e as approved now in s.
@@ -171,36 +181,40 @@ func userApprover(interactive bool) (approver, error) {
 // errNotApproved is a config whose content its user has not approved.
 var errNotApproved = errors.New("not approved")
 
-// check returns nil once the config at path is approved: as it was, as the
-// same content elsewhere, or by the person asked now. An empty path is no
-// config, and needs none.
-func (a approver) check(path string) error {
+// check returns the config at path, as read once, when it is approved: as it
+// was, as the same content elsewhere, or by the person asked now. An empty
+// path is no config, and needs none.
+func (a approver) check(path string) (configFile, error) {
 	if path == "" {
-		return nil
+		return configFile{}, nil
 	}
 	e, err := readEffective(path)
 	if err != nil {
-		return err
+		return configFile{}, err
 	}
 	state, r, err := approvalOf(a.store, e)
 	if err != nil {
-		return err
+		return configFile{}, err
 	}
 	switch state {
-	case approved:
-		return nil
 	case approvedElsewhere:
 		say.Note(path + ": approved as the same content at another path")
-		return approve(a.store, e)
+		err = approve(a.store, e)
+	case changed, neverApproved, unreadable:
+		err = a.confirm(e, state, r)
 	}
-	return a.confirm(e, state, r)
+	if err != nil {
+		return configFile{}, err
+	}
+	return configFile{path: e.path, raw: e.raw}, nil
 }
 
 func (a approver) confirm(e effective, state approvalState, r approval.Record) error {
-	how := "changed since it was approved"
-	if state == neverApproved {
-		how = "was never approved here"
-	}
+	how := map[approvalState]string{
+		changed:       "changed since it was approved",
+		neverApproved: "was never approved here",
+		unreadable:    "has a record here that does not read",
+	}[state]
 	retry := "clam approve -config " + shellQuote(e.path)
 	if a.ask == nil {
 		return fmt.Errorf("%s: %w: it %s; see what it allows and approve it with `%s`", e.path, errNotApproved, how, retry)
@@ -211,7 +225,7 @@ func (a approver) confirm(e effective, state approvalState, r approval.Record) e
 		return err
 	}
 	if !yes {
-		say.Answered("Not approved")
+		say.Warn("Not approved")
 		return fmt.Errorf("%s: %w", e.path, errNotApproved)
 	}
 	if err := approve(a.store, e); err != nil {

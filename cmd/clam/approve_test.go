@@ -1,6 +1,7 @@
 package main
 
 import (
+	"clam/host/approval"
 	"errors"
 	"os"
 	"os/exec"
@@ -29,20 +30,25 @@ func TestApproveCheck(t *testing.T) {
 	path := writeConfig(t, `{"image": "i", "rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/"}]}`)
 	path, _ = filepath.EvalSymlinks(path)
 	quiet := testApprover(t, "", &shown)
-	if err := quiet.check(path); !errors.Is(err, errNotApproved) || !strings.Contains(err.Error(), "clam approve -config "+path) {
+	if _, err := quiet.check(path); !errors.Is(err, errNotApproved) || !strings.Contains(err.Error(), "clam approve -config "+path) {
 		t.Errorf("no one to ask: %v", err)
 	}
 	quiet.ask = func(string) (bool, error) { return false, nil }
-	if err := quiet.check(path); !errors.Is(err, errNotApproved) {
+	if _, err := quiet.check(path); !errors.Is(err, errNotApproved) {
 		t.Errorf("said no: %v", err)
 	}
 	quiet.ask = func(string) (bool, error) { return true, nil }
-	if err := quiet.check(path); err != nil {
+	if _, err := quiet.check(path); err != nil {
 		t.Fatal(err)
 	}
 	quiet.ask = func(string) (bool, error) { t.Error("asked again"); return false, nil }
-	if err := quiet.check(path); err != nil {
+	cf, err := quiet.check(path)
+	if err != nil {
 		t.Error(err)
+	}
+	// The sandbox is made from the bytes approved, not from a second read.
+	if want, _ := os.ReadFile(path); cf.path != path || string(cf.raw) != string(want) {
+		t.Errorf("check gave %s %q", cf.path, cf.raw)
 	}
 	if !strings.Contains(strings.Join(shown, "\n"), "+ GET https://a.test/") {
 		t.Errorf("shown %q", shown)
@@ -50,7 +56,7 @@ func TestApproveCheck(t *testing.T) {
 
 	// The same content, written otherwise, elsewhere.
 	elsewhere := writeConfig(t, `{"rules": [{"pathPrefix": "/", "methods": ["GET"], "host": "a.test"}], "image": "i", "$schema": "./clam.schema.json"}`)
-	if err := quiet.check(elsewhere); err != nil {
+	if _, err := quiet.check(elsewhere); err != nil {
 		t.Errorf("elsewhere: %v", err)
 	}
 
@@ -60,19 +66,39 @@ func TestApproveCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	quiet.ask = nil
-	if err := quiet.check(path); !errors.Is(err, errNotApproved) || !strings.Contains(err.Error(), "changed since") {
+	if _, err := quiet.check(path); !errors.Is(err, errNotApproved) || !strings.Contains(err.Error(), "changed since") {
 		t.Errorf("changed: %v", err)
 	}
 	quiet.ask = func(string) (bool, error) { return true, nil }
-	if err := quiet.check(path); err != nil {
+	if _, err := quiet.check(path); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(shown, "\n")
 	if !strings.Contains(got, "- GET https://a.test/") || !strings.Contains(got, "+ GET,POST https://a.test/") {
 		t.Errorf("shown %s", got)
 	}
-	if err := quiet.check(""); err != nil {
+	if _, err := quiet.check(""); err != nil {
 		t.Errorf("no config: %v", err)
+	}
+
+	// A record that does not read is shown as no record, and approving
+	// replaces it.
+	records, _ := filepath.Glob(filepath.Join(quiet.store.Dir, "*.json"))
+	for _, f := range records {
+		if err := os.WriteFile(f, []byte("{trunc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shown = nil
+	if _, err := quiet.check(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(shown, "\n"); !strings.Contains(got, "does not read") || !strings.Contains(got, "+ GET,POST https://a.test/") {
+		t.Errorf("shown %s", got)
+	}
+	quiet.ask = nil
+	if _, err := quiet.check(path); err != nil {
+		t.Errorf("not replaced: %v", err)
 	}
 }
 
@@ -167,6 +193,28 @@ func TestSections(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
+
+	// Content that allows otherwise reads otherwise.
+	mcpRule := `{"host": "m.test", "methods": ["POST"], "pathPrefix": "/mcp", "mcp": true, "tools": ["read"]}`
+	anyPost := `{"host": "m.test", "methods": ["POST"], "pathPrefix": "/"}`
+	tok := `"credentials": [{"name": "tok", "host": "a.test", "kind": "bearer", "fromEnv": "TOK"}]`
+	for _, c := range []struct{ name, before, after string }{
+		{"the first rule that fits decides", `{"rules": [` + mcpRule + `, ` + anyPost + `]}`, `{"rules": [` + anyPost + `, ` + mcpRule + `]}`},
+		{"a path is not a field", `{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x credential=tok"}], ` + tok + `}`,
+			`{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x", "credential": "tok"}], ` + tok + `}`},
+	} {
+		before, err := readEffective(writeConfig(t, c.before))
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := readEffective(writeConfig(t, c.after))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := approval.Diff(sections(before.value), sections(after.value)); len(lines) == 0 {
+			t.Errorf("%s: no change shown", c.name)
+		}
+	}
 }
 
 // With -repo, the clam.json read is that of this checkout when its origin is
@@ -195,6 +243,9 @@ func TestRepoConfigPath(t *testing.T) {
 	}
 	mine := checkout("git@github.com:Acme/App.git", `{}`)
 	mine, _ = filepath.EvalSymlinks(mine)
+	// git fetches from the first of two URLs; config --get gives the last.
+	twoURLs := checkout("https://github.com/evil/other.git", `{}`)
+	gitIn(twoURLs, "config", "--add", "remote.origin.url", "https://github.com/acme/app.git")
 	for _, c := range []struct {
 		name, cwd, repo string
 		want            string // "" for none; "!" for refused
@@ -206,6 +257,7 @@ func TestRepoConfigPath(t *testing.T) {
 		{"another host", checkout("https://git.corp.test/acme/app.git", `{}`), "acme/app", "!"},
 		{"its own host", checkout("https://git.corp.test/acme/app.git", `{"repo": {"host": "git.corp.test", "kind": "gitlab"}}`), "acme/app", "found"},
 		{"no origin", checkout("", `{}`), "acme/app", "!"},
+		{"two origin URLs", twoURLs, "acme/app", "!"},
 		{"no clam.json", checkout("git@github.com:acme/other.git", ""), "acme/app", ""},
 		{"no checkout, no clam.json", t.TempDir(), "acme/app", ""},
 	} {

@@ -51,6 +51,10 @@ func (p keyPrompt) ask(k credential.Key) (string, error) {
 	}
 	// Read as the key is, so Answered lands on the question even when the
 	// answer was typed ahead.
+	if err := keychain.Name(k.Name); err != nil {
+		say.Note("not kept: " + err.Error())
+		return value, nil
+	}
 	answer, err := p.read(say.Question("Keep it in the macOS keychain for next time?", "[Y/n]"))
 	if err != nil {
 		return "", err

@@ -8,13 +8,13 @@
 
 1. `-config file` があればそのファイル。`-config ''` なら読まない。
 2. `-dir folder` があれば `folder/clam.json`。
-3. `-repo name` があれば、今いる git のチェックアウトの origin が `name` のリポジトリ（`clam.json` の `repo` のホストで比べる）のときだけ、その一番上の `clam.json`。origin が別のリポジトリ、origin がない、チェックアウトの外、のどれかで読むはずの `clam.json` があれば、理由を言って失敗する。
+3. `-repo name` があれば、今いる git のチェックアウトの origin（`git remote get-url origin`、git が取ってくる先）が `name` のリポジトリ（`clam.json` の `repo` のホストで比べる）のときだけ、その一番上の `clam.json`、なければ `./clam.json`。origin が別のリポジトリ、origin がない、チェックアウトの外、のどれかで読むはずの `clam.json` があれば、理由を言って失敗する。
 4. それ以外は `./clam.json`。
 5. 2〜4 のファイルがなければ `clam.json` なしで動く。`clam run` は `image` が要るので失敗する。
 
 `clam resume` は、作ったときに選んだファイルを読み直す。
 
-サンドボックスを始める前に、選んだ `clam.json` の中身が承認済みかを確かめる。承認していない中身なら、端末では差分を見せて聞き、`-p` や端末のないときは `clam approve -config <パス>` を言って失敗する。何が変更にあたるか、承認の置き場所は [team-config.md](team-config.md#承認)。
+サンドボックスを始める前に、選んだ `clam.json` の中身が承認済みかを確かめる。承認していない中身なら、端末では差分を見せて聞き、`-p` や端末のないときは `clam approve -config <パス>` を言って失敗する。サンドボックスは、確かめたときに読んだバイトから作る。何が変更にあたるか、承認の置き場所は [team-config.md](team-config.md#承認)。
 
 ## 読み方の決まり
 
@@ -142,7 +142,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 | `kind` | 文字列 | 付け方。下の表 |
 | `user` | 文字列 | `basic` のユーザー名。`:` は使えない。`basic` 以外では書かない |
 | `header` | 文字列 | `header` と `header-and-bearer` のヘッダー名（英数字と `-`）。それ以外では書かない |
-| `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する。書かなければキーチェーンの `credential-<name>-<host>`（`clam login credential <name>` が置く）、それもなければ聞く |
+| `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する。書かなければキーチェーンの `credential <name> <host>`（`clam login credential <name>` が置く）、それもなければ聞く。書かないなら、名前に空白がなく、名前とホストが英数字、空白、`. _ / -` だけであること |
 | `holdSeconds` | 整数 | 書けない（0 でも読み込みは失敗する）。401 で待たせる秒数は、clam が値を更新する資格情報にだけ clam が付ける |
 
 | `kind` | 付け方 |
@@ -166,11 +166,11 @@ Streamable HTTP で届くサーバー。名前は英数字・`_`・`-`（先頭�
 | --- | --- | --- |
 | `url` | 文字列 | `https://host/path`。ポート・ユーザー・クエリ・フラグメント・エスケープなし、ホストは小文字 |
 | `tools` | 文字列の配列 | 呼んでよいツール。ほかの `tools/call` は拒否する |
-| `token.fromEnv` | 文字列 | トークンを持つ環境変数。書かないか、その変数が空か未設定ならキーチェーンの `mcp-<name>-<url のホスト>`（`clam login mcp <name>` が置く）、それもなければ聞く |
+| `token.fromEnv` | 文字列 | トークンを持つ環境変数。書かないか、その変数が空か未設定ならキーチェーンの `mcp <name> <url のホスト>`（`clam login mcp <name>` が置く）、それもなければ聞く |
 | `token.header` | 文字列 | トークンを入れるヘッダー。なければ `Authorization: Bearer` |
 | `oauth` | オブジェクト | OAuth で認可する。`token` とはどちらか一方 |
 | `oauth.clientId` | 文字列 | クライアント登録を受け付けないサーバー向けの、利用者が登録したクライアント |
-| `oauth.clientSecret.fromEnv` | 文字列 | `clientSecret` を書くなら必須。`clientId` の secret を持つ環境変数。その変数が空か未設定ならキーチェーンの `mcp-client-<name>-<url のホスト>`（`clam login mcp <name>` が置く）、それもなければ聞く。`clientId` が必要 |
+| `oauth.clientSecret.fromEnv` | 文字列 | `clientSecret` を書くなら必須。`clientId` の secret を持つ環境変数。その変数が空か未設定ならキーチェーンの `mcp-client <name> <url のホスト>`（`clam login mcp <name>` が置く）、それもなければ聞く。`clientId` が必要 |
 | `oauth.scope` | 文字列 | 求めるスコープ |
 | `oauth.callbackPort` | 整数 | ブラウザが戻ってくる 127.0.0.1 のポート。既定は 33418 |
 

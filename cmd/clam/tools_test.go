@@ -13,7 +13,7 @@ func TestConfigTools(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"image": "i", "tools": ["glab"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec, _, err := configSpec(path, "", nil, keysFrom(nil, map[string]string{"gitlab": "glpat-kept"}, noAsk))
+	spec, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, map[string]string{"gitlab": "glpat-kept"}, noAsk))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,10 +24,10 @@ func TestConfigTools(t *testing.T) {
 		t.Errorf("secrets %+v", spec.Secrets)
 	}
 	// Without a token there is none to ask for here.
-	if _, _, err := configSpec(path, "", nil, keysFrom(nil, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "GITLAB_TOKEN") {
+	if _, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "GITLAB_TOKEN") {
 		t.Errorf("no token: %v", err)
 	}
-	if _, _, err := configSpec(path, "", nil, keysFrom(map[string]string{"GITLAB_TOKEN": "a b"}, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "tool glab: secret with a space") {
+	if _, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(map[string]string{"GITLAB_TOKEN": "a b"}, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "tool glab: secret with a space") {
 		t.Errorf("a token no header can carry: %v", err)
 	}
 	for c, want := range map[string]string{
@@ -63,7 +63,7 @@ esac
 	if err := os.WriteFile(path, []byte(`{"image": "i", "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec, _, err := configSpec(path, "", nil, keysFrom(nil, nil, noAsk))
+	spec, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, nil, noAsk))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ esac
 		t.Error(err)
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, _, err := configSpec(path, "", nil, keysFrom(nil, nil, noAsk)); err == nil || !strings.HasSuffix(err.Error(), `: tool gcloud: gcloud config get account: exec: "gcloud": executable file not found in $PATH`) {
+	if _, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, nil, noAsk)); err == nil || !strings.HasSuffix(err.Error(), `: tool gcloud: gcloud config get account: exec: "gcloud": executable file not found in $PATH`) {
 		t.Errorf("no gcloud: %v", err)
 	}
 }

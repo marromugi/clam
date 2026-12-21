@@ -7,7 +7,7 @@
 - clam.json が変わったときの承認（`clam approve`）
 - clam が clam.json をどこから読むか
 
-clam.json の各フィールドは `docs/config.md`、資格情報の出どころは `docs/credential-sources.md`、`clam claude` の provider と managed settings は `docs/claude-harness.md` に従う。
+clam.json の各フィールドは `docs/config.md`、資格情報の出どころは `docs/credential-sources.md`、`clam claude` の provider と managed settings は `docs/claude-harness.md`（ブランチ `claude/claude-harness-design-fd994d`。まだ main にない）に従う。
 
 ## 分け方
 
@@ -93,7 +93,7 @@ provider の `vertex` は後に回す（`docs/claude-harness.md`）。入れる�
 2. `mcpServers` に `<server>` の http サーバーがなければ、ある名前を並べて失敗。stdio のサーバーなら、`credentials` の変数の名前を言って失敗。
 3. サーバーの URL を 1 行出す。
 4. `oauth` のとき:
-   1. `oauth.clientSecret` があり、その変数がなければ、キーチェーンにあるかを見る。なければ聞いてキーチェーンに置く（今の `clam key set mcp-client` と同じ）。
+   1. `oauth.clientSecret` があり、その変数がなければ、キーチェーンにあるかを見る。なければ聞いてキーチェーンに置く。
    2. `oauth.Keeper.Login` でブラウザを開き、承認を待つ。トークンはキーチェーンに置く。名前に URL とクライアントが入るので（`oauth.Keeper.key`）、同じ名前の別のサーバーには使われない。
    3. すでに使えるトークンがあっても、承認し直す。別のアカウントに替えるのに使える。
 5. `token` のとき:
@@ -101,7 +101,7 @@ provider の `vertex` は後に回す（`docs/claude-harness.md`）。入れる�
    2. なければ値を聞き、キーチェーンに置く。`fromEnv` があれば、その変数が先に使われることも言う。
 6. どちらもなければ（トークンを取らないサーバー）、要らないと言って終わる。
 
-MCP サーバーの固定のトークンとクライアントの secret のキーチェーンの名前に、URL のホストを入れる（`mcp-<server>-<host>`、`mcp-client-<server>-<host>`）。別のリポジトリの clam.json が同じ名前で別の URL を書いても、そのトークンは渡らない。今の名前（`mcp-<server>`）で置いたものは読まない。`clam login mcp` でもう一度置く。
+MCP サーバーの固定のトークンとクライアントの secret のキーチェーンの名前に、URL のホストを入れる（`mcp <server> <host>`、`mcp-client <server> <host>`）。別のリポジトリの clam.json が同じ名前で別の URL を書いても、そのトークンは渡らない。今の名前（`mcp-<server>`）で置いたものは読まない。`clam login mcp` でもう一度置く。
 
 ### `clam login repo <owner/name>`
 
@@ -120,7 +120,7 @@ MCP サーバーの固定のトークンとクライアントの secret のキ�
 1. clam.json の `credentials` と、stdio の MCP サーバーの `credentials` から `<name>` を探す。なければ、ある名前を並べて失敗。資格情報の名前はサンドボックスの中で重複しないので、1 つに決まる。
 2. 名前、ホスト、付け方を 1 行出す。
 3. `fromEnv` があれば、変数があれば使えると言い、なければ「`export VAR=…` を設定する」と言って失敗。何も置かない。
-4. `fromEnv` がなければ値を聞き、キーチェーンに `credential-<name>-<host>` で置く。ホストが名前に入るので、別のリポジトリの clam.json が同じ名前で別のホストを書いても、値は渡らない。
+4. `fromEnv` がなければ値を聞き、キーチェーンに `credential <name> <host>` で置く。ホストが名前に入るので、別のリポジトリの clam.json が同じ名前で別のホストを書いても、値は渡らない。部分は空白で区切る（リポジトリの名前と同じ、`docs/credential-sources.md`）。名前に空白があるか、キーチェーンが持てない文字（英数字、空白、`. _ / -` 以外）が名前かホストにあれば、clam.json の読み込みで失敗し、`fromEnv` を書くよう言う。値を聞く前に止まる。
 
 サンドボックスを始めるときは、`fromEnv` がなければキーチェーンを見て、なければ今の他の出どころと同じく端末で聞く（`credential.Keys`）。
 
@@ -129,7 +129,7 @@ MCP サーバーの固定のトークンとクライアントの secret のキ�
 clam.json の `claude.provider` で分ける。なければ `anthropic`。
 
 - `anthropic`
-  1. 今の鍵を選ぶ順（`-key-helper` を除く: `ANTHROPIC_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーンの `anthropic` と `claude-subscription`、managed settings と `~/.claude/settings.json` の apiKeyHelper）で探す。
+  1. `clam claude` が鍵を選ぶ順（`-key-helper` を除く: `ANTHROPIC_API_KEY`、managed settings と `~/.claude/settings.json` の apiKeyHelper、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーンの `anthropic` と `claude-subscription`）で探す。
   2. 見つかれば、どれを使うかを言って終わる。apiKeyHelper なら `claude.Helper.First` で 1 度動かし、stderr を見せる。
   3. どれもなければ、API キーか、`claude setup-token` のトークンかを聞く。選んだ方をキーチェーンに置く。
 - `gateway`
@@ -157,7 +157,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | --- | --- |
 | `ready` | 値がある。どこから来るかも出す（`$VAR`、キーチェーン）。OAuth なら期限と refresh token の有無 |
 | `missing` | 値がない。足りなければの欄に、打つコマンドそのものを出す |
-| `not checked` | コマンドで得る出どころ（git-credential、apiKeyHelper、`tool gcloud`、gateway の `command`）。コマンドが `PATH` にあるかだけを見て、なければ `missing`。確かめるには `clam login …` |
+| `not checked` | コマンドで得る出どころ（git-credential、apiKeyHelper、`tool gcloud`、gateway の `command`）。`git` と `gcloud` は `PATH` にあるかだけを見て、なければ `missing`。apiKeyHelper はシェルの 1 行なので見ない。確かめるには `clam login …` |
 
 - `missing` があれば失敗の終了コードで終わる。`not checked` は失敗にしない。
 - 値は出さない。長さも、先頭の数文字も出さない。
@@ -170,7 +170,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | --- | --- |
 | `mcp` | OAuth のトークンとクライアント登録（URL とクライアントで決まる名前のもの）、固定のトークン、クライアントの secret |
 | `repo` | `gitrepo.Repo.Key` の名前のトークン |
-| `credential` | `credential-<name>-<host>` |
+| `credential` | `credential <name> <host>` |
 | `provider claude` | `anthropic` ならキーチェーンの `anthropic` と `claude-subscription`、`gateway` なら `claude-gateway <host>` |
 | `provider antigravity` | キーチェーンの `gemini` |
 | `tool glab` | キーチェーンの `gitlab`。`tool gcloud` は clam が何も持たないので、そう言って失敗 |
@@ -210,11 +210,11 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 
 ## clam.json の場所
 
-`clam run`、`clam claude`、`clam antigravity`、`clam resume`、`clam login`、`clam logout`、`clam approve` のどれも、同じ順で clam.json を選ぶ。
+`clam run`、`clam claude`、`clam antigravity`、`clam login`、`clam logout`、`clam approve` のどれも、同じ順で clam.json を選ぶ。`clam resume` は選ばず、作ったときに記録したパスを読み直す。
 
 1. `-config file` があればそれ。ないと失敗。`-config ''` なら読まない。
 2. `-dir folder` があれば `folder/clam.json`。
-3. `-repo name` があれば、今いるフォルダの git のチェックアウトの origin が `name` のリポジトリ（clam.json の `repo` のホストと kind で比べる）のときだけ、その一番上の `clam.json`（なければ `./clam.json`）。origin が別のリポジトリを指す、origin がない、チェックアウトの外にいる、のどれかで、読むはずの clam.json があれば、読まずに失敗し、理由と、`-config` で名指すか合うチェックアウトに移るよう言う。読むはずの clam.json がなければ、clam.json なしで動く。リモートから取ることはしない。
+3. `-repo name` があれば、今いるフォルダの git のチェックアウトの origin（`git remote get-url origin`、git が取ってくる先）が `name` のリポジトリ（clam.json の `repo` のホストと kind で比べる）のときだけ、その一番上の `clam.json`（なければ `./clam.json`）。origin が別のリポジトリを指す、origin がない、チェックアウトの外にいる、のどれかで、読むはずの clam.json があれば、読まずに失敗し、理由と、`-config` で名指すか合うチェックアウトに移るよう言う。読むはずの clam.json がなければ、clam.json なしで動く。リモートから取ることはしない。
 4. それ以外は `./clam.json`。
 5. 2〜4 のファイルがなければ、clam.json なしで動く。`clam run` は `image` が要るので失敗する（今と同じ）。
 
@@ -240,7 +240,7 @@ clam の外に置くもの: clam.json の変更をチームで見る仕組み。
 | --- | --- |
 | clam.json | 読んだ値。`$schema` は除く。キーの順や空白は変更にしない |
 | preset | 各 preset が展開した rule。`{repo}` は置き換えずに残す。新しい clam で preset の中身が変わればこれが変わる |
-| clam.json が指すファイル | 中身そのもの。今は `claude.managedSettings` のファイル。指すフィールドが増えたら、ここに足す |
+| clam.json が指すファイル | 中身そのもの。今はファイルを指すフィールドがなく、`pointedFiles` は空。`claude.managedSettings` が入るときにここに足す |
 | 形の版 | 効く中身の形を変えたら上げる。上がれば全員に承認し直しを求める |
 
 含まないもの:
@@ -264,6 +264,8 @@ clam の外に置くもの: clam.json の変更をチームで見る仕組み。
 ```
 
 - パスはシンボリックリンクを解いた絶対パス。
+- 記録は書いたバイトのまま読み戻す（`&` や `<` もエスケープしない）。
+- 別の版や別のパスの記録は、ないものとして扱う。読めない記録は、そう言ったうえで記録がないものとして聞き、承認すれば置き換える。
 - `content` を持つのは、次に変わったとき差分を出すため。値は入っていない。
 - エージェント VM からは届かない。ホストのファイルで、VM にマウントしない。
 
@@ -275,6 +277,12 @@ clam の外に置くもの: clam.json の変更をチームで見る仕組み。
 ### 差分の見せ方
 
 JSON の行の差分ではなく、許すことの足し引きで見せる。前の `content` がなければ、すべてを足したものとして見せる。
+
+- rule は先に合ったものが決めるので、各 rule に順番（`order=N`）を付けて見せる。並べ替えも変更として出る。
+- 空白などを含む値は引用符で囲み、別の rule と同じ 1 行に読めないようにする。
+- 同じオブジェクトに同じキー（大文字小文字だけ違うものも）が 2 つある clam.json は読まない。Go は最後の 1 つだけを読むので、残りが差分に出て何もしないことになる。
+
+下の例は意味を日本語で書いたもの。`claude.managedSettings` の行は、そのフィールドが入ってからのもの。
 
 ```
 clam.json: /Users/me/src/app/clam.json が、承認した後に変わった
@@ -325,7 +333,9 @@ clam approve [-config file | -dir folder | -repo name]
 | 端末で対話（`-p` なし、stdin が端末） | 差分を出して聞く。y なら記録してそのまま始める。N なら何もせず失敗 |
 | `-p`、または stdin が端末でない | 聞かずに失敗。`clam approve -config <そのパス>` を出す。選んだファイルそのものを名指すので、どこで打っても同じものを承認する |
 
-`clam resume` は、作ったときに記録した clam.json のパスを読み直すので、同じ確かめをする。
+`clam resume` は、作ったときに記録した clam.json のパスを読み直すので、同じ確かめをする。止まっているサンドボックスの記録を読むために Apple Container を先に用意し、そのあとで確かめる。
+
+確かめた clam.json は、そのとき読んだバイトのままサンドボックスを作るのに使う。確かめた後にファイルが変わっても、承認していない中身では動かない。
 
 `clam login`、`clam logout`、`clam login status` は承認を求めない。サンドボックスを作らず、エージェントに何も許さないため。代わりに、使う clam.json のパスと、相手の URL やホストを出す。
 
@@ -373,7 +383,7 @@ clam approve [-config file | -dir folder | -repo name]
 | `cmd/clam`（承認） | 承認済みなら聞かずに始める。変わっていれば、端末ありで y は始めて記録し、N は始めない。`-p` と端末なしは失敗し、`clam approve -config <パス>` を出す。`clam resume` も確かめる。clam.json なしなら確かめない |
 | `cmd/clam`（場所） | `-config`、`-config ''`、`-dir`、`./clam.json`、ファイルがないときの表。`-repo`: origin が合えばチェックアウトの一番上の clam.json、別のリポジトリやチェックアウトの外なら理由を言って失敗（clam.json があっても）、URL の形の違い（https と ssh、`.git` の有無）を同じリポジトリと読む。`clam run` は clam.json なしで失敗。`clam claude` は読む |
 | `cmd/clam`（読み方） | `fromEnv` の変数がなくても読めて、一覧に変数名が入る。解決は今と同じく失敗する |
-| `cmd/clam`（login） | 種類ごと、出どころごとの表のテスト。偽のキーチェーンと偽の環境で: 環境変数があれば何も置かない、なければ聞いて置く、`fromEnv` だけのものは置かずに失敗。`credential`: `fromEnv` なしは聞いて `credential-<name>-<host>` に置く、`fromEnv` ありは置かずに変数を言う。偽の `git`、apiKeyHelper、gateway の `command` を `PATH` に置き、1 度だけ動くこと、値を置かないこと。OAuth は偽のサーバーで `Login` が呼ばれ、URL とクライアントで決まる名前に置くこと |
+| `cmd/clam`（login） | 種類ごと、出どころごとの表のテスト。偽のキーチェーンと偽の環境で: 環境変数があれば何も置かない、なければ聞いて置く、`fromEnv` だけのものは置かずに失敗。`credential`: `fromEnv` なしは聞いて `credential <name> <host>` に置く、`fromEnv` ありは置かずに変数を言う。偽の `git`、apiKeyHelper、gateway の `command` を `PATH` に置き、1 度だけ動くこと、値を置かないこと。OAuth は偽のサーバーで `Login` が呼ばれ、URL とクライアントで決まる名前に置くこと |
 | `cmd/clam`（status） | 状態の表（`ready`、`missing`、`not checked`）と終了コード。コマンドを動かさない、ブラウザを開かない、キーチェーンに書かない（偽のキーチェーンで書き込みがないこと）。値を出さない。勧めるコマンドを打つとその行が `ready` になること |
 | `cmd/clam`（logout） | 種類ごとに消す名前。何もなければ失敗。環境変数から来るものは名前を言う。OAuth: 偽の認可サーバーが取り消しを受けること、`revocation_endpoint` がなければ言うこと、取り消しが失敗しても手元が消え、失敗を言って成功で終わること |
 | `cmd/clam`（引数） | 素の `clam login` は使い方を出して失敗し、何も読まない。`status` が種類として読まれない。`clam key`、`clam mcp` は新しい形を出す |

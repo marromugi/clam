@@ -120,6 +120,39 @@ var removed = map[string]string{
 	"mcp": "`clam login mcp <server>` authorizes with an MCP server",
 }
 
+// insteadOf is the command that does now what args, a removed command, did;
+// "" when there is no one command.
+func insteadOf(args []string) string {
+	if len(args) >= 3 && args[0] == "mcp" && args[1] == "login" {
+		server := args[len(args)-1]
+		return strings.Join(append([]string{"clam login mcp", server}, args[2:len(args)-1]...), " ")
+	}
+	if len(args) < 3 || args[0] != "key" {
+		return ""
+	}
+	verb := map[string]string{"set": "login", "delete": "logout"}[args[1]]
+	if verb == "" {
+		return ""
+	}
+	name := ""
+	if len(args) > 3 {
+		name = args[3]
+	}
+	switch kind := args[2]; {
+	case (kind == "mcp" || kind == "mcp-client") && name != "":
+		return "clam " + verb + " mcp " + name
+	case (kind == "github" || kind == "gitlab") && name != "":
+		return "clam " + verb + " repo " + name
+	case kind == "gitlab":
+		return "clam " + verb + " tool glab"
+	case kind == "anthropic" || kind == "claude-subscription":
+		return "clam " + verb + " provider claude"
+	case kind == "gemini":
+		return "clam " + verb + " provider antigravity"
+	}
+	return ""
+}
+
 // usage is clam's help: every command, and how to get one's options.
 func usage() string {
 	var b strings.Builder
@@ -179,7 +212,11 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case len(args) == 0 || !slices.ContainsFunc(commands, func(c command) bool { return c.name == args[0] }):
 		if len(args) > 0 && removed[args[0]] != "" {
-			fmt.Fprintf(stderr, "clam %s is gone: %s\n\n", args[0], removed[args[0]])
+			if now := insteadOf(args); now != "" {
+				fmt.Fprintf(stderr, "clam %s is gone: `%s` does this now\n\n", args[0], now)
+			} else {
+				fmt.Fprintf(stderr, "clam %s is gone: %s\n\n", args[0], removed[args[0]])
+			}
 		}
 		fmt.Fprint(stderr, usage())
 		return 2
@@ -366,7 +403,8 @@ func start(o options) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
-	if err := approver.check(o.config); err != nil {
+	cf, err := approver.check(o.config)
+	if err != nil {
 		return failed, err
 	}
 	if err := containerReady(); err != nil {
@@ -390,15 +428,15 @@ func start(o options) (code int, err error) {
 		} else if o.claude.Key, err = claudeKey(userKeys()); err != nil {
 			return failed, err
 		}
-		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
+		spec, err = claudeSpec(cf, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout, plan: o.claude.Key.From == anthropic.Plan}
 		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
-		spec, err = agySpec(o.config, o.repo, *o.agy, userKeys())
+		spec, err = agySpec(cf, o.repo, *o.agy, userKeys())
 		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
 	} else {
-		spec, _, err = configSpec(o.config, "", o.repo, userKeys())
+		spec, _, err = configSpec(cf, "", o.repo, userKeys())
 		spec.Command = o.command
 		if err == nil && o.repo != nil {
 			err = useRepoToken(&spec, o.repo, userKeys())

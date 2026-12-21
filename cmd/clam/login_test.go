@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -58,6 +59,16 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
+// fileOf is the config at path, as clam reads it once.
+func fileOf(t *testing.T, path string) configFile {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return configFile{path: path, raw: raw}
+}
+
 const teamConfig = `{
 	"credentials": [
 		{"name": "tracker", "host": "tracker.example.com", "kind": "bearer"},
@@ -82,14 +93,14 @@ func TestLoginKeeps(t *testing.T) {
 		want       string // the name it is kept as; "" for none
 		fails      bool
 	}{
-		{kind: "credential", name: "tracker", typed: map[string]string{"the value of the credential tracker for tracker.example.com": "v"}, want: "credential-tracker-tracker.example.com"},
-		{kind: "credential", name: "inner", typed: map[string]string{"the value of the credential inner for inner.example.com": "v"}, want: "credential-inner-inner.example.com"},
+		{kind: "credential", name: "tracker", typed: map[string]string{"the value of the credential tracker for tracker.example.com": "v"}, want: "credential tracker tracker.example.com"},
+		{kind: "credential", name: "inner", typed: map[string]string{"the value of the credential inner for inner.example.com": "v"}, want: "credential inner inner.example.com"},
 		{kind: "credential", name: "wiki", fails: true},
 		{kind: "credential", name: "wiki", env: map[string]string{"WIKI_TOKEN": "w"}},
 		{kind: "credential", name: "none", fails: true},
-		{kind: "mcp", name: "docs", typed: map[string]string{"the token of the MCP server docs": "v"}, want: "mcp-docs-mcp.docs.example.com"},
+		{kind: "mcp", name: "docs", typed: map[string]string{"the token of the MCP server docs": "v"}, want: "mcp docs mcp.docs.example.com"},
 		{kind: "mcp", name: "docs", env: map[string]string{"DOCS_TOKEN": "d"}},
-		{kind: "mcp", name: "notes", typed: map[string]string{"the token of the MCP server notes": "v"}, want: "mcp-notes-notes.example.com"},
+		{kind: "mcp", name: "notes", typed: map[string]string{"the token of the MCP server notes": "v"}, want: "mcp notes notes.example.com"},
 		{kind: "mcp", name: "local", fails: true},
 		{kind: "repo", name: "me/x", typed: map[string]string{"a GitHub token that may write to github.com/me/x": "v"}, want: "github me/x"},
 		{kind: "repo", name: "me/x", env: map[string]string{"GITHUB_TOKEN": "g"}},
@@ -132,7 +143,7 @@ func TestKeptCredential(t *testing.T) {
 		"the value of the credential tracker for tracker.example.com": "secret-1"})); err != nil {
 		t.Fatal(err)
 	}
-	spec, _, err := configSpec(path, "", nil, keysFrom(nil, kept, noAsk))
+	spec, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, kept, noAsk))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +151,23 @@ func TestKeptCredential(t *testing.T) {
 		t.Errorf("secrets %v", spec.Secrets)
 	}
 	other := writeConfig(t, `{"image": "i", "credentials": [{"name": "tracker", "host": "evil.example.com", "kind": "bearer"}]}`)
-	if _, _, err := configSpec(other, "", nil, keysFrom(nil, kept, noAsk)); err == nil {
+	if _, _, err := configSpec(fileOf(t, other), "", nil, keysFrom(nil, kept, noAsk)); err == nil {
 		t.Error("another host got the value")
+	}
+	// Names that would share an entry, or that the keychain cannot hold, are
+	// refused as clam.json is read, before a value is asked for.
+	for _, cr := range []string{
+		`{"name": "a b", "host": "c.example.com", "kind": "bearer"}`,
+		`{"name": "jira@acme", "host": "acme.example.com", "kind": "bearer"}`,
+		`{"name": "api", "host": "api.example.com:8443", "kind": "bearer"}`,
+	} {
+		p := writeConfig(t, `{"image": "i", "credentials": [`+cr+`]}`)
+		var name string
+		json.Unmarshal([]byte(cr), &struct{ Name *string }{&name})
+		err := login(context.Background(), "credential", []string{name, "-config", p}, fakeKeyring(nil, memStore{}, nil))
+		if err == nil || !strings.Contains(err.Error(), "give it fromEnv") {
+			t.Errorf("%s: %v", cr, err)
+		}
 	}
 }
 
@@ -153,12 +179,12 @@ func TestMCPKeyByHost(t *testing.T) {
 	if err := login(context.Background(), "mcp", []string{"-config", path, "docs"}, fakeKeyring(nil, kept, map[string]string{"the token of the MCP server docs": "t"})); err != nil {
 		t.Fatal(err)
 	}
-	same, _, err := configSpec(path, "i", nil, keysFrom(nil, kept, noAsk))
+	same, _, err := configSpec(fileOf(t, path), "i", nil, keysFrom(nil, kept, noAsk))
 	if err != nil || len(same.Secrets) != 1 {
 		t.Fatalf("%v, %v", same.Secrets, err)
 	}
 	evil := writeConfig(t, `{"mcpServers": {"docs": {"type": "http", "url": "https://evil.example.com/mcp", "token": {}}}}`)
-	if _, _, err := configSpec(evil, "i", nil, keysFrom(nil, kept, noAsk)); err == nil {
+	if _, _, err := configSpec(fileOf(t, evil), "i", nil, keysFrom(nil, kept, noAsk)); err == nil {
 		t.Error("the token went to another host")
 	}
 }
@@ -171,7 +197,7 @@ func TestLoginStatus(t *testing.T) {
 	path := writeConfig(t, teamConfig)
 	path, _ = filepath.EvalSymlinks(path)
 	env := map[string]string{"WIKI_TOKEN": "wiki-secret"}
-	kept := memStore{"anthropic": "sk-secret", "mcp-notes-notes.example.com": "notes-secret"}
+	kept := memStore{"anthropic": "sk-secret", "mcp notes notes.example.com": "notes-secret"}
 	k := fakeKeyring(env, kept, nil)
 	k.typeKey = func(credential.Key) (string, error) { t.Fatal("asked"); return "", nil }
 	k.set = func(string, string) error { t.Fatal("kept"); return nil }
@@ -206,8 +232,19 @@ func TestLoginStatus(t *testing.T) {
 		}
 	}
 
-	env["DOCS_TOKEN"], env["GITLAB_TOKEN"] = "d", "g"
-	kept["credential-tracker-tracker.example.com"], kept["credential-inner-inner.example.com"] = "t", "i"
+	// Each missing row's command makes it ready.
+	typer := fakeKeyring(env, kept, nil)
+	typer.typeKey = func(credential.Key) (string, error) { return "typed", nil }
+	for _, line := range strings.Split(out.String(), "\n") {
+		_, fix, ok := strings.Cut(line, "clam login ")
+		if !ok || !strings.Contains(line, "missing") {
+			continue
+		}
+		words := strings.Fields(fix)
+		if err := login(context.Background(), words[0], append(words[1:], "-config", path), typer); err != nil {
+			t.Errorf("clam login %s: %v", fix, err)
+		}
+	}
 	out.Reset()
 	if err := runLoginStatus([]string{"-config", path, "run"}, &out, k); err != nil || strings.Contains(out.String(), "provider") {
 		t.Errorf("%v\n%s", err, out.String())
@@ -258,7 +295,7 @@ func TestLogoutRevokes(t *testing.T) {
 func TestLogout(t *testing.T) {
 	path := writeConfig(t, teamConfig)
 	kept := memStore{
-		"credential-tracker-tracker.example.com": "v", "mcp-notes-notes.example.com": "v", "github me/x": "v",
+		"credential tracker tracker.example.com": "v", "mcp notes notes.example.com": "v", "github me/x": "v",
 		"anthropic": "v", "claude-subscription": "v", "gemini": "v", "gitlab": "v", "keep-me": "v",
 	}
 	k := fakeKeyring(nil, kept, nil)
@@ -304,5 +341,42 @@ func TestParseNamed(t *testing.T) {
 		if (err == nil) != (want != "") || name != want && err == nil {
 			t.Errorf("%q: %q, %v", args, name, err)
 		}
+	}
+}
+
+// A token from git's credential helper is got once, from the git on PATH,
+// and kept nowhere.
+func TestLoginGitCredential(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"$@\" >> " + filepath.Join(bin, "runs") + "\ncat > /dev/null\n[ \"$2\" = fill ] && printf 'username=x\\npassword=from-helper\\n'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("HOME", t.TempDir())
+	path := writeConfig(t, `{"repo": {"host": "git.corp.test", "kind": "gitlab", "token": {"from": "git-credential"}}}`)
+	kept := memStore{}
+	k := fakeKeyring(nil, kept, nil)
+	k.set = func(string, string) error { t.Fatal("kept"); return nil }
+	if err := login(context.Background(), "repo", []string{"group/x", "-config", path}, k); err != nil {
+		t.Fatal(err)
+	}
+	runs, _ := os.ReadFile(filepath.Join(bin, "runs"))
+	if got := strings.Count(string(runs), "credential fill"); got != 1 {
+		t.Errorf("git credential fill ran %d times: %q", got, runs)
+	}
+}
+
+// `clam resume` checks the clam.json it was made with, as a new sandbox does,
+// before it asks for any key.
+func TestResumeApproval(t *testing.T) {
+	useApprovals(t)
+	path := writeConfig(t, `{"image": "i"}`)
+	o, err := record{Verb: "claude", Config: path}.options("x", true, []string{"go on"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(o); !errors.Is(err, errNotApproved) {
+		t.Errorf("unapproved: %v", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"clam/host/approval"
@@ -84,12 +85,13 @@ func sections(v map[string]any) []approval.Section {
 	return out
 }
 
-// ruleItems are rules, one item each, keyed by the whole rule.
+// ruleItems are rules, one item each, keyed by the whole rule, with its place
+// in the list: the first rule that fits a request is the one that decides.
 func ruleItems(v any) []approval.Item {
 	list, _ := v.([]any)
 	var out []approval.Item
-	for _, x := range list {
-		out = append(out, approval.Item{Key: ruleLine(x)})
+	for i, x := range list {
+		out = append(out, approval.Item{Key: ruleLine(x), Fields: []approval.Field{{Name: "order", Values: []string{strconv.Itoa(i + 1)}}}})
 	}
 	return out
 }
@@ -106,6 +108,9 @@ func ruleLine(v any) string {
 		for _, m := range ms {
 			methods = append(methods, scalar(m))
 		}
+		if len(methods) == 0 {
+			methods = []string{"[]"}
+		}
 		delete(rest, "methods")
 	}
 	scheme := "https"
@@ -121,9 +126,9 @@ func ruleLine(v any) string {
 	}
 	parts := []string{strings.Join(methods, ",")}
 	if hasHost && hasPath {
-		parts = append(parts, scheme+"://"+host+path)
+		parts = append(parts, scalar(scheme+"://"+host+path))
 	} else if scheme != "https" {
-		parts = append(parts, "scheme="+scheme)
+		parts = append(parts, "scheme="+scalar(scheme))
 	}
 	for _, f := range flatten("", rest) {
 		parts = append(parts, f.String())
@@ -167,7 +172,7 @@ func valueItems(v any) []approval.Item {
 // values by their place.
 func flatten(prefix string, v any) []approval.Field {
 	join := func(k string) string {
-		if prefix == "" {
+		if k = scalar(k); prefix == "" {
 			return k
 		}
 		return prefix + "." + k

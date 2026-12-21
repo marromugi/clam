@@ -58,11 +58,11 @@ func TestOAuthServer(t *testing.T) {
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DOCS_SECRET": "app-secret"}
 	ks := keysFrom(env, nil, noAsk)
-	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	claudeOne, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	agyOne, err := agySpec(fileOf(t, path), nil, antigravity.Agy{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}

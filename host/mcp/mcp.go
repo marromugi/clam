@@ -52,13 +52,13 @@ var name = regexp.MustCompile(NamePattern)
 // for: in env, else kept in the keychain under the server's name and host, so
 // one of the same name elsewhere never gets it.
 func Key(server, endpoint, env string) credential.Key {
-	return credential.Key{Env: env, What: "the token of the MCP server " + server, Name: "mcp-" + server + "-" + hostOf(endpoint)}
+	return credential.Key{Env: env, What: "the token of the MCP server " + server, Name: "mcp " + server + " " + hostOf(endpoint)}
 }
 
 // ClientSecretKey is where the OAuth client secret of the server called name,
 // at endpoint, is looked for, as Key says.
 func ClientSecretKey(server, endpoint, env string) credential.Key {
-	return credential.Key{Env: env, What: "the OAuth client secret of the MCP server " + server, Name: "mcp-client-" + server + "-" + hostOf(endpoint)}
+	return credential.Key{Env: env, What: "the OAuth client secret of the MCP server " + server, Name: "mcp-client " + server + " " + hostOf(endpoint)}
 }
 
 // hostOf is endpoint's host, in lower case; "" when it has none.

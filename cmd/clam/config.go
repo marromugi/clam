@@ -19,6 +19,7 @@ import (
 	"clam/host/credential"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
+	"clam/host/keychain"
 	"clam/host/mcp"
 	"clam/host/mcp/oauth"
 	"clam/host/provider/anthropic"
@@ -101,10 +102,24 @@ type unkeyed struct {
 }
 
 // credentialKey is where the value of c, a credential of clam.json with no
-// fromEnv, is kept: under its name and host, so one of the same name for
-// another host never gets it.
+// fromEnv, is kept: under its name and host, apart by spaces as repositories'
+// are (docs/credential-sources.md), so one of the same name for another host
+// never gets it.
 func credentialKey(c policy.Credential) credential.Key {
-	return credential.Key{What: "the value of the credential " + c.Name + " for " + c.Host, Name: "credential-" + c.Name + "-" + c.Host}
+	return credential.Key{What: "the value of the credential " + c.Name + " for " + c.Host, Name: "credential " + c.Name + " " + c.Host}
+}
+
+// keptCredential returns why the keychain cannot keep c's value apart from
+// every other credential's, or nil.
+func keptCredential(c policy.Credential) error {
+	err := keychain.Name(credentialKey(c).Name)
+	if strings.Contains(c.Name, " ") {
+		err = errors.New("a name with a space is not one the keychain can keep apart")
+	}
+	if err != nil {
+		return fmt.Errorf("credential %q: with no fromEnv its value is kept in the macOS keychain, and %w; give it fromEnv", c.Name, err)
+	}
+	return nil
 }
 
 // tools are the knownTools c names.
@@ -412,7 +427,14 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 // readJSON reads r, one JSON value, into v. A field v lacks is refused, as a
 // misspelt one would otherwise leave a rule or limit out unsaid.
 func readJSON(r io.Reader, v any) error {
-	d := json.NewDecoder(r)
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if err := oneKeyEach(raw); err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		return err
@@ -421,6 +443,58 @@ func readJSON(r io.Reader, v any) error {
 		return errors.New("more than one JSON value")
 	}
 	return nil
+}
+
+// oneKeyEach refuses an object of raw with a key twice, in any case: Go reads
+// the last of them, matching case or not, so the others would show in what
+// is approved and do nothing.
+func oneKeyEach(raw []byte) error {
+	type level struct {
+		object, wantKey bool
+		keys            map[string]string
+	}
+	var stack []*level
+	d := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return nil // the decoding after says what is wrong
+		}
+		var top *level
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			if t == '}' || t == ']' {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			if top != nil && top.object {
+				top.wantKey = true
+			}
+			stack = append(stack, &level{object: t == '{', wantKey: true, keys: map[string]string{}})
+		case string:
+			if top != nil && top.object && top.wantKey {
+				folded := strings.ToLower(t)
+				if was, ok := top.keys[folded]; ok {
+					return fmt.Errorf("%q and %q: one key twice in an object, which reads as the last alone", was, t)
+				}
+				top.keys[folded], top.wantKey = t, false
+				continue
+			}
+			if top != nil && top.object {
+				top.wantKey = true
+			}
+		default:
+			if top != nil && top.object {
+				top.wantKey = true
+			}
+		}
+	}
 }
 
 // union is a value of clam.json whose "type" picks its kind: kinds has a
@@ -470,6 +544,9 @@ func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string)
 			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
 		}
 		if cr.FromEnv == "" {
+			if err := keptCredential(cr.Credential); err != nil {
+				return err
+			}
 			*kept = append(*kept, cr.Credential)
 			continue
 		}
@@ -505,9 +582,9 @@ func envOf(env map[string]string, home string) ([]string, error) {
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
 // empty, with what Claude Code needs. Its key is c's, else one of ks.
-func claudeSpec(path string, repo *gitrepo.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
+func claudeSpec(cf configFile, repo *gitrepo.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
 	c.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
+	return agentSpec(cf, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
 		c.MCP = remotes
 		if c.Key.Value == "" {
 			if c.Key, err = claudeKey(ks); err != nil {
@@ -548,9 +625,9 @@ func claudeKey(ks credential.Keys) (anthropic.Key, error) {
 
 // agySpec is the spec of `clam antigravity`: the config at path, which may be
 // empty, with what agy needs. Its key is one of ks.
-func agySpec(path string, repo *gitrepo.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
+func agySpec(cf configFile, repo *gitrepo.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
 	a.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
+	return agentSpec(cf, antigravity.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
 		a.MCP = remotes
 		if a.Key.Value, err = ks.Get(google.APIKey, true); err != nil {
 			return err
@@ -561,8 +638,8 @@ func agySpec(path string, repo *gitrepo.Repo, a antigravity.Agy, ks credential.K
 
 // agentSpec is configSpec with an agent's command as apply makes it, told of
 // the config's remote MCP servers, and repo's token where the config says.
-func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote) error) (sandbox.Spec, error) {
-	spec, remotes, err := configSpec(path, image, repo, ks)
+func agentSpec(cf configFile, image string, repo *gitrepo.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote) error) (sandbox.Spec, error) {
+	spec, remotes, err := configSpec(cf, image, repo, ks)
 	if err != nil {
 		return spec, err
 	}
@@ -572,44 +649,38 @@ func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply
 	return spec, useRepoToken(&spec, repo, ks)
 }
 
-// configSpec is the config at path, which may be empty, with image as the
-// default, and its remote MCP servers' and tools' keys from ks.
-func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
-	var spec sandbox.Spec
-	var u unkeyed
-	var err error
-	if path == "" {
-		spec, u, err = readConfig(strings.NewReader("{}"), image, repo, ks.Getenv)
-	} else {
-		spec, u, err = openConfig(path, image, repo, ks.Getenv)
-	}
-	if err != nil {
-		return spec, nil, err
-	}
-	remotes, err := useMCP(&spec, u.remotes, ks)
-	if err == nil {
-		err = useTools(&spec, u.tools, ks)
-	}
-	if err == nil {
-		err = useKept(&spec, u.kept, ks)
-	}
-	if err != nil && path != "" {
-		err = fmt.Errorf("%s: %w", path, err)
-	}
-	return spec, remotes, err
+// configFile is a clam.json as it was read, once; the zero one is no
+// config.
+type configFile struct {
+	path string
+	raw  []byte
 }
 
-func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return sandbox.Spec{}, unkeyed{}, err
+// configSpec is the config cf with image as the default, and its remote MCP
+// servers' and tools' keys from ks.
+func configSpec(cf configFile, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
+	raw := cf.raw
+	if cf.path == "" {
+		raw = []byte("{}")
 	}
-	defer f.Close()
-	spec, u, err := readConfig(f, image, repo, getenv)
-	if err != nil {
-		return sandbox.Spec{}, unkeyed{}, fmt.Errorf("%s: %w", path, err)
+	spec, u, err := readConfig(bytes.NewReader(raw), image, repo, ks.Getenv)
+	if err == nil {
+		var remotes []mcp.Remote
+		remotes, err = useMCP(&spec, u.remotes, ks)
+		if err == nil {
+			err = useTools(&spec, u.tools, ks)
+		}
+		if err == nil {
+			err = useKept(&spec, u.kept, ks)
+		}
+		if err == nil {
+			return spec, remotes, nil
+		}
 	}
-	return spec, u, nil
+	if cf.path != "" {
+		err = fmt.Errorf("%s: %w", cf.path, err)
+	}
+	return spec, nil, err
 }
 
 // useKept adds crs to spec, each with its value from the keychain, else asked

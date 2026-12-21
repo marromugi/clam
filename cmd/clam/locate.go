@@ -87,21 +87,27 @@ func existing(path string) (string, error) {
 	return path, err
 }
 
-// git runs git in dir, and gives what it prints, trimmed; ok is false when git
-// says no, or there is no git: then no folder is a checkout.
-var git = func(dir string, args ...string) (out string, ok bool, err error) {
+// git runs git in dir, and gives what it prints, trimmed. ok is false when
+// git says no, its error saying no in it: then dir is not a checkout, or has
+// no such remote. With no git, no folder is a checkout. Any other failure is
+// an error, with what git said.
+var git = func(dir, no string, args ...string) (out string, ok bool, err error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", false, nil
 	}
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	switch {
+	case errors.As(err, &exit) && strings.Contains(stderr.String(), no):
 		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(stdout.String()), err == nil, err
+	return strings.TrimSpace(stdout.String()), true, nil
 }
 
 // repoConfigPath is the clam.json for -repo name, as locate.path says, run in
@@ -111,7 +117,7 @@ func repoConfigPath(cwd, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	top, inCheckout, err := git(cwd, "rev-parse", "--show-toplevel")
+	top, inCheckout, err := git(cwd, "not a git repository", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", err
 	}
@@ -131,7 +137,7 @@ func repoConfigPath(cwd, name string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	origin, hasOrigin, err := git(top, "config", "--get", "remote.origin.url")
+	origin, hasOrigin, err := git(top, "No such remote", "remote", "get-url", "origin")
 	if err != nil {
 		return "", err
 	}

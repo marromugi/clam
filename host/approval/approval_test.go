@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,16 +40,18 @@ func TestCanonical(t *testing.T) {
 // A record is kept for its path alone, read back whole, private to the
 // user, and replaced whole.
 func TestStore(t *testing.T) {
+	// Kept byte for byte, & and < too, so it hashes as it did.
+	const content = `{"url":"https://a.test/x?a=1&b=<2>"}`
 	s := Store{Dir: filepath.Join(t.TempDir(), "approved")}
 	if _, ok, err := s.Load("/a/clam.json"); ok || err != nil {
 		t.Fatalf("%v, %v", ok, err)
 	}
-	r := Record{Version: Version, Path: "/a/clam.json", Approved: time.Unix(1, 0).UTC(), Hash: "sha256:1", Content: []byte(`{"x":1}`)}
+	r := Record{Version: Version, Path: "/a/clam.json", Approved: time.Unix(1, 0).UTC(), Hash: "sha256:1", Content: []byte(content)}
 	if err := s.Save(r); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := s.Load("/a/clam.json")
-	if !ok || err != nil || got.Hash != r.Hash || string(got.Content) != `{"x":1}` || !got.Approved.Equal(r.Approved) {
+	if !ok || err != nil || got.Hash != r.Hash || string(got.Content) != content || !got.Approved.Equal(r.Approved) {
 		t.Errorf("%+v, %v, %v", got, ok, err)
 	}
 	if _, ok, _ := s.Load("/b/clam.json"); ok {
@@ -85,8 +88,22 @@ func TestStore(t *testing.T) {
 	if err := s.Save(r); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.Load("/a/clam.json"); ok {
-		t.Error("a record of another version read")
+	if got, ok, _ := s.Load("/a/clam.json"); ok || got.Hash != "" {
+		t.Errorf("a record of another version read: %+v", got)
+	}
+	r.Version, r.Path = Version, "/elsewhere/clam.json"
+	b, _ := Marshal(r)
+	if err := os.WriteFile(s.file("/a/clam.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, _ := s.Load("/a/clam.json"); ok || got.Hash != "" {
+		t.Errorf("another path's record read: %+v", got)
+	}
+	if err := os.WriteFile(s.file("/a/clam.json"), []byte("{trunc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Load("/a/clam.json"); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("a broken record: %v", err)
 	}
 }
 

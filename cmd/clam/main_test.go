@@ -199,7 +199,7 @@ func TestKeys(t *testing.T) {
 		{"no token needed to fetch", nil, nil, gitrepo.Repo{Name: "me/x"}, "typed", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			spec, err := claudeSpec("", &c.repo, claude.Claude{}, keysFrom(c.env, c.kept, typed))
+			spec, err := claudeSpec(configFile{}, &c.repo, claude.Claude{}, keysFrom(c.env, c.kept, typed))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -214,7 +214,7 @@ func TestKeys(t *testing.T) {
 	}
 	locked := keysFrom(nil, nil, typed)
 	locked.Kept = func(string) (string, error) { return "", errors.New("locked") }
-	if _, err := claudeSpec("", nil, claude.Claude{}, locked); err == nil {
+	if _, err := claudeSpec(configFile{}, nil, claude.Claude{}, locked); err == nil {
 		t.Error("a keychain that cannot be read went unsaid")
 	}
 }
@@ -223,7 +223,7 @@ func TestClaudeSpec(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
 	repo := gitrepo.Repo{Name: "me/x", Branch: "clam/a"}
-	spec, err := claudeSpec("", &repo, claude.Claude{Prompt: "fix it"}, ks)
+	spec, err := claudeSpec(configFile{}, &repo, claude.Claude{Prompt: "fix it"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,14 +247,14 @@ func TestClaudeSpec(t *testing.T) {
 	}
 
 	delete(env, "GITHUB_TOKEN")
-	if _, err := claudeSpec("", &gitrepo.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
+	if _, err := claudeSpec(configFile{}, &gitrepo.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
 		t.Errorf("public repository: %v", err)
 	}
-	if _, err := claudeSpec("", &gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec(configFile{}, &gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("push with no token accepted")
 	}
 	delete(env, "ANTHROPIC_API_KEY")
-	if _, err := claudeSpec("", nil, claude.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec(configFile{}, nil, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }
@@ -263,7 +263,7 @@ func TestAgySpec(t *testing.T) {
 	env := map[string]string{"GEMINI_API_KEY": "AIza-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
 	repo := gitrepo.Repo{Name: "me/x", Branch: "clam/a"}
-	spec, err := agySpec("", &repo, antigravity.Agy{Prompt: "fix it", Print: true}, ks)
+	spec, err := agySpec(configFile{}, &repo, antigravity.Agy{Prompt: "fix it", Print: true}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestAgySpec(t *testing.T) {
 		t.Error(err)
 	}
 	delete(env, "GEMINI_API_KEY")
-	if _, err := agySpec("", nil, antigravity.Agy{Prompt: "p"}, ks); err == nil {
+	if _, err := agySpec(configFile{}, nil, antigravity.Agy{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }
@@ -339,6 +339,9 @@ func TestReadConfigRefuses(t *testing.T) {
 		"misspelt field in rule":       `{"image": "i", "rules": [{"host": "h", "path": "/"}]}`,
 		"no image":                     `{}`,
 		"two values":                   `{"image": "i"} {}`,
+		"a key twice":                  `{"image": "i", "image": "j"}`,
+		"a key twice, in another case": `{"image": "i", "rules": [{"host": "safe.test", "methods": ["GET"], "pathPrefix": "/"}], "RULES": [{"host": "evil.test", "methods": ["POST"], "pathPrefix": "/"}]}`,
+		"a rule's key twice":           `{"image": "i", "rules": [{"host": "safe.test", "HOST": "evil.test", "methods": ["GET"], "pathPrefix": "/"}]}`,
 		"another sender":               `{"image": "i", "rules": [{"sender": "mcp"}]}`,
 		"value in the file":            cred + `, "value": "s3cret"}]}`,
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
@@ -403,7 +406,7 @@ func TestClaudeSpecKeyFrom(t *testing.T) {
 	for from, want := range map[anthropic.Source]policy.Kind{anthropic.Console: policy.Header, anthropic.Helper: policy.HeaderAndBearer, anthropic.Plan: policy.Bearer} {
 		// No place left to take a key from.
 		c := claude.Claude{Key: anthropic.Key{Value: "printed", From: from}}
-		spec, err := claudeSpec("", nil, c, keysFrom(nil, nil, noAsk))
+		spec, err := claudeSpec(configFile{}, nil, c, keysFrom(nil, nil, noAsk))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -465,6 +468,24 @@ func TestHelp(t *testing.T) {
 		code := cli(strings.Fields(args), &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
 			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 2 and the usage on stderr", args, code, stdout.String(), stderr.String())
+		}
+	}
+	// A removed command names the one that does its work now.
+	for args, want := range map[string]string{
+		"key set anthropic":             "`clam login provider claude`",
+		"key set claude-subscription":   "`clam login provider claude`",
+		"key set gemini":                "`clam login provider antigravity`",
+		"key set gitlab":                "`clam login tool glab`",
+		"key set gitlab group/app":      "`clam login repo group/app`",
+		"key delete github me/x":        "`clam logout repo me/x`",
+		"key set mcp docs":              "`clam login mcp docs`",
+		"key delete mcp-client docs":    "`clam logout mcp docs`",
+		"mcp login -config c.json docs": "`clam login mcp docs -config c.json`",
+		"key list":                      "`clam login status` lists",
+	} {
+		var stdout, stderr bytes.Buffer
+		if cli(strings.Fields(args), &stdout, &stderr); !strings.Contains(stderr.String(), want) {
+			t.Errorf("clam %s: %q, want %s", args, stderr.String(), want)
 		}
 	}
 	if _, err := parse("run", []string{"-nope"}); err == nil || !strings.Contains(err.Error(), "clam run -h") {
@@ -630,13 +651,13 @@ func TestMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DOCS_TOKEN": "docs-token"}
-	kept := map[string]string{"mcp-keyed-keyed.test": "keyed-token"}
+	kept := map[string]string{"mcp keyed keyed.test": "keyed-token"}
 	ks := keysFrom(env, kept, noAsk)
-	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	claudeOne, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	agyOne, err := agySpec(fileOf(t, path), nil, antigravity.Agy{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +692,7 @@ func TestMCPServers(t *testing.T) {
 		}
 	}
 	delete(env, "DOCS_TOKEN")
-	if _, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks); err == nil || !strings.Contains(err.Error(), "DOCS_TOKEN") {
+	if _, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks); err == nil || !strings.Contains(err.Error(), "DOCS_TOKEN") {
 		t.Errorf("no token: %v", err)
 	}
 }
@@ -693,11 +714,11 @@ func TestStdioServers(t *testing.T) {
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DB_TOKEN": "db-token"}
 	ks := keysFrom(env, nil, noAsk)
-	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	claudeOne, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	agyOne, err := agySpec(fileOf(t, path), nil, antigravity.Agy{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +802,7 @@ func TestRepoToken(t *testing.T) {
 			}
 			repo := gitrepo.Repo{Name: "group/x", Branch: "clam/a"}
 			ks := keysFrom(c.env, map[string]string{"gitlab group/x": "kept", "gitlab git.corp.test group/x": "kept-corp"}, noAsk)
-			spec, _, err := configSpec(path, "", &repo, ks)
+			spec, _, err := configSpec(fileOf(t, path), "", &repo, ks)
 			spec.Command = []string{"true"}
 			if err == nil {
 				err = useRepoToken(&spec, &repo, ks)
