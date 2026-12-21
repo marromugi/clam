@@ -123,6 +123,30 @@
       ],
       "type": "object"
     },
+    "gcloudConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "apis": {
+          "items": {
+            "not": {
+              "enum": [
+                "iam",
+                "iamcredentials",
+                "oauth2",
+                "secretmanager",
+                "sts"
+              ]
+            },
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "httpServer": {
       "additionalProperties": false,
       "not": {
@@ -303,6 +327,9 @@
       },
       "type": "object"
     },
+    "gcloud": {
+      "$ref": "#/definitions/gcloudConfig"
+    },
     "image": {
       "type": "string"
     },
@@ -388,7 +415,8 @@
     "tools": {
       "items": {
         "enum": [
-          "glab"
+          "glab",
+          "gcloud"
         ],
         "type": "string"
       },

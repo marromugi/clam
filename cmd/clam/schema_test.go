@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"clam/host/mcp"
+	"clam/host/provider/googlecloud"
 	"clam/policy"
 )
 
@@ -157,6 +158,7 @@ func configSchemaOf() obj {
 		"config.mcpServers":     {"propertyNames": obj{"pattern": mcp.NamePattern}},
 		"config.env":            {"propertyNames": obj{"pattern": "^[^=\\x00]+$"}},
 		"presetUse.name":        {"enum": presetNames()},
+		"gcloudConfig.apis":     {"items": obj{"pattern": googlecloud.APIPattern, "not": obj{"enum": googlecloud.MakesSecrets()}}, "uniqueItems": true, "minItems": 1},
 		"config.tools":          {"items": obj{"enum": toolNames()}, "uniqueItems": true},
 		"httpServer.url":        {"pattern": "^https://"},
 		"stdioServer.command":   {"minLength": 1},

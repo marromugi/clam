@@ -34,14 +34,17 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"clam/guest/agent/egress"
+	"clam/guest/agent/metadata"
 	"clam/guest/agent/relay"
 	"clam/guest/confine"
 	fitrim "clam/internal/trim"
@@ -55,6 +58,9 @@ const (
 	// the agent's proxy listener on fd 4, terminalPath's on fd 5, and from fd 6
 	// on those of the senders named after it, in order.
 	relayArg = "--relay"
+	// metadataArg, last of the relay's, has it also answer as a metadata
+	// server, on the fd after the senders', for the policy.Metadata after it.
+	metadataArg = "--metadata="
 	// agentGrace is how long the agent has to end after SIGTERM.
 	agentGrace = 10 * time.Second
 )
@@ -154,6 +160,18 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		servers = append(servers, m)
 		relayFiles = append(relayFiles, l)
 		relayArgs = append(relayArgs, policy.MCPSender(s.Name))
+	}
+	if sb.Metadata != nil {
+		l, err := confine.ListenIn(netns, policy.MetadataAddr)
+		if err != nil {
+			return "", fmt.Errorf("metadata server: %w", err)
+		}
+		m, err := json.Marshal(sb.Metadata)
+		if err != nil {
+			return "", err
+		}
+		relayFiles = append(relayFiles, l)
+		relayArgs = append(relayArgs, metadataArg+string(m))
 	}
 	relay, err := confine.Launch{
 		Command: relayArgs,
@@ -312,6 +330,15 @@ func note(ok bool, name, detail string) {
 }
 
 func runRelay(senders []string) {
+	var m *policy.Metadata
+	if n := len(senders); n > 0 && strings.HasPrefix(senders[n-1], metadataArg) {
+		m = new(policy.Metadata)
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(senders[n-1], metadataArg)), m); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-init: relay: metadata:", err)
+			os.Exit(1)
+		}
+		senders = senders[:n-1]
+	}
 	listener := func(fd uintptr, name string) net.Listener {
 		l, err := net.FileListener(os.NewFile(fd, name))
 		if err != nil {
@@ -328,7 +355,12 @@ func runRelay(senders []string) {
 	for i, sender := range senders {
 		r.Senders[sender] = listener(uintptr(6+i), sender)
 	}
-	err := r.Run(context.Background())
-	fmt.Fprintln(os.Stderr, "agent-init: relay:", err)
+	errs := make(chan error, 2)
+	if m != nil {
+		l := listener(uintptr(6+len(senders)), "metadata")
+		go func() { errs <- http.Serve(l, metadata.Handler(*m)) }()
+	}
+	go func() { errs <- r.Run(context.Background()) }()
+	fmt.Fprintln(os.Stderr, "agent-init: relay:", <-errs)
 	os.Exit(1)
 }

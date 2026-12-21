@@ -169,8 +169,11 @@ A tool is a program the agent runs in its VM, with the service it reaches and th
 | Tool | What the agent may do | Credential |
 | --- | --- | --- |
 | `glab` | call gitlab.com's REST API (`/api/v4/`), with any method; glab's update check and usage statistics are turned off | a GitLab personal access token, from `GITLAB_TOKEN`, the macOS keychain (`clam key set gitlab`), or asked for; what it may do is what its scopes let it |
+| `gcloud` | call the Google Cloud APIs `"gcloud": {"apis": [...]}` names, each `<name>.googleapis.com`, with any method; `iam`, `iamcredentials`, `oauth2`, `secretmanager` and `sts`, whose answers are credentials or secrets, are refused | an access token of the account the gcloud on this Mac is logged in to (`gcloud auth print-access-token`), renewed every 2 minutes; its project is that gcloud's too |
 
 glab sees `GITLAB_TOKEN` set to a stand-in, which the gateway replaces with the token in its `Private-Token` header. Its `git` commands, such as `glab repo clone`, go over SSH, which the VM does not have.
+
+gcloud, and Google's libraries, find a Compute Engine metadata server at `127.0.0.1:8174` in the agent's network namespace (`GCE_METADATA_HOST`), which the relay answers: the account and project of the gcloud on this Mac, and a stand-in for every token, which the gateway replaces with the real one in `Authorization`. So `gcloud auth list` shows that account, and nothing in the VM is worth having. The identity tokens it gives are not signed, and a service that checks one refuses it. `bq` and `gsutil` are not checked.
 
 ## Layout
 
@@ -185,8 +188,9 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `protocol` | what is said over a VM's channel: between the relay and the host, one header naming the sender, then the stream; from the host to a running gateway, the grants and secrets it sends; and on the audit stream, the gateway's entries and the host's answers |
 | `guest/confine` | the Linux mechanisms an init uses to confine the processes it starts: cgroups, a root of their own, PID and network namespaces, dropping privileges, a syscall filter, a socket only one uid may open |
 | `guest/agent/init` | PID 1 of the agent VM: starts the relay, and the agent under its own uid, cgroup limits, PID namespace and network namespace, with no capabilities, no_new_privs, a syscall filter, and user namespaces turned off. The agent has a root of its own: it can write anywhere in it, and the rest of the VM sees only its workspace and `/home`. Trims both, kept volumes, before the agent starts and after it ends; on SIGTERM ends the agent first. Starts each stdio MCP server, confined the same way as a uid of its own, for each connection the agent opens to its socket |
-| `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, leaving any the host set |
+| `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, gcloud's among them, leaving any the host set |
 | `guest/agent/relay` | carries each sender's streams over the channel, naming the sender by the listener the stream arrived on; the agent, and each stdio MCP server, reaches it at `127.0.0.1:3128` in its own network namespace |
+| `guest/agent/metadata` | the Compute Engine metadata server the relay answers as, at `127.0.0.1:8174` in the agent's network namespace, when the sandbox has a Google account: its tokens are stand-ins |
 | `guest/gateway` | the gateway's processes. The channel hands each stream from the host to its sender's front, or, with a grant, a secret or the host's question for refused credentials, to the judge; a front, one per sender, terminates its sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge takes the sender from which front's socket a request came on, never from what the front says, decides it by that sender's rules and grants, has the host keep the decision in the sandbox's audit record, and sends a request rebuilt from what the front read, with the rule's credential, holding it while the host renews a refused one; the connector opens TCP to public addresses only |
 | `guest/gateway/init` | PID 1 of the gateway VM: starts the channel, a front per sender, the judge and the connector, each as its own uid with no privileges; only the connector has a network |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, volumes kept apart from VMs, stop, and an image's labels |
@@ -197,8 +201,10 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
 | `host/provider/google` | the Gemini API's generateContent, the same way |
 | `host/provider/gitlab` | gitlab.com's REST API, with a token that stays in the gateway VM: its rule and its credential |
+| `host/provider/googlecloud` | Google Cloud's APIs as the account of the gcloud on this Mac: a rule and a credential for each API, the account the agent's metadata server gives, and the token's renewal |
 | `host/tool` | what a tool is, and the check of the image's `clam.tools` label |
 | `host/tool/glab` | glab: its `install.sh`, its environment, and the provider it uses |
+| `host/tool/gcloud` | gcloud: its `install.sh` (a pinned release, checked against its SHA-256), its environment, and the provider it uses |
 | `host/harness/claude` | Claude Code as the agent: its command, environment and first state, and the key Claude Code's `apiKeyHelper` prints |
 | `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
 | `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |

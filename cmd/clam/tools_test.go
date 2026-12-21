@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,8 +31,11 @@ func TestConfigTools(t *testing.T) {
 		t.Errorf("a token no header can carry: %v", err)
 	}
 	for c, want := range map[string]string{
-		`{"image": "i", "tools": ["gh"]}`:           `tool "gh": want one of glab`,
-		`{"image": "i", "tools": ["glab", "glab"]}`: `tool "glab": named twice`,
+		`{"image": "i", "tools": ["gh"]}`:                                  `tool "gh": want one of glab, gcloud`,
+		`{"image": "i", "tools": ["glab", "glab"]}`:                        `tool "glab": named twice`,
+		`{"image": "i", "tools": ["gcloud"]}`:                              `tool gcloud: no APIs: name those the agent may call, as in "storage"`,
+		`{"image": "i", "tools": ["gcloud"], "gcloud": {"apis": ["sts"]}}`: `tool gcloud: API "sts": its answers are credentials or secrets, which the agent would have`,
+		`{"image": "i", "gcloud": {"apis": ["storage"]}}`:                  `gcloud.apis: tools names no gcloud`,
 	} {
 		if _, _, err := readConfig(strings.NewReader(c), "", nil, getenv); err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %s", c, err, want)
@@ -39,11 +43,56 @@ func TestConfigTools(t *testing.T) {
 	}
 }
 
+// gcloud takes the account, project and token of the gcloud it finds first in
+// PATH, and asks no key.
+func TestConfigGcloud(t *testing.T) {
+	dir := t.TempDir()
+	fake := `#!/bin/sh
+case "$*" in
+"config get account") echo me@example.com ;;
+"config get project") echo made-up-proj ;;
+"auth print-access-token") echo ya29.made-up ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gcloud"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	path := filepath.Join(dir, "clam.json")
+	if err := os.WriteFile(path, []byte(`{"image": "i", "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec, _, err := configSpec(path, "", nil, keysFrom(nil, nil, noAsk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.CheckImage == nil || spec.Metadata == nil || spec.Metadata.Email != "me@example.com" || spec.Metadata.Project != "made-up-proj" {
+		t.Errorf("check %v, metadata %+v", spec.CheckImage != nil, spec.Metadata)
+	}
+	if len(spec.Secrets) != 1 || spec.Secrets[0].Value != "ya29.made-up" || spec.Secrets[0].Credential != "clam-gcloud-storage" {
+		t.Errorf("secrets %+v", spec.Secrets)
+	}
+	for _, want := range []string{"GCE_METADATA_HOST=127.0.0.1:8174", "GOOGLE_CLOUD_PROJECT=made-up-proj"} {
+		if !slices.Contains(spec.Env, want) {
+			t.Errorf("env %v lacks %s", spec.Env, want)
+		}
+	}
+	spec.Command = []string{"true"}
+	if err := spec.Validate(); err != nil {
+		t.Error(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, _, err := configSpec(path, "", nil, keysFrom(nil, nil, noAsk)); err == nil || !strings.HasSuffix(err.Error(), `: tool gcloud: gcloud config get account: exec: "gcloud": executable file not found in $PATH`) {
+		t.Errorf("no gcloud: %v", err)
+	}
+}
+
 // Each tool clam.json may name has the install.sh the images run.
 func TestKnownToolsInstall(t *testing.T) {
 	for _, tl := range knownTools {
-		if _, err := os.Stat(filepath.Join("..", "..", "host", "tool", tl.Name, "install.sh")); err != nil {
-			t.Errorf("%s: %v", tl.Name, err)
+		if _, err := os.Stat(filepath.Join("..", "..", "host", "tool", tl.name, "install.sh")); err != nil {
+			t.Errorf("%s: %v", tl.name, err)
 		}
 	}
 }

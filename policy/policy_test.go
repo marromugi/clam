@@ -41,6 +41,11 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("valid policy refused: %v", err)
 	}
 	ca, leaf, key := certificate(t, true), certificate(t, false), "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+	withMetadata := valid()
+	withMetadata.Metadata = &Metadata{Email: "agent@made-up-proj.iam.gserviceaccount.com", Project: "made-up-proj"}
+	if err := withMetadata.Validate(); err != nil {
+		t.Errorf("metadata refused: %v", err)
+	}
 	withCA := valid()
 	withCA.CA = ca
 	if err := withCA.Validate(); err != nil {
@@ -62,6 +67,8 @@ func TestValidate(t *testing.T) {
 		{"no pids limit", func(s *Agent) { s.Process.PidsMax = 0 }, "both must be set"},
 		{"no memory limit", func(s *Agent) { s.Process.MemoryMiB = 0 }, "both must be set"},
 		{"no shared folder", func(s *Agent) { s.Process.Shared = nil }, "shared"},
+		{"metadata email", func(s *Agent) { s.Metadata = &Metadata{Email: "me", Project: "p"} }, "metadata: account"},
+		{"metadata project", func(s *Agent) { s.Metadata = &Metadata{Email: "me@example.com", Project: "P q"} }, "metadata: account"},
 		{"empty shared folder", func(s *Agent) { s.Process.Shared = []string{""} }, "shared"},
 		{"second shared folder is a system one", func(s *Agent) { s.Process.Shared = []string{"/workspace", "/etc"} }, "shared"},
 		{"workspace is /", func(s *Agent) { s.Process.Shared = []string{"/"} }, "shared"},
