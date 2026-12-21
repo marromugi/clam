@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -72,11 +73,11 @@ func TestImageLabels(t *testing.T) {
 	// One that is nowhere: why it is not here is kept, with why it was not
 	// fetched.
 	nowhere := fmt.Sprintf("clam-labels-nowhere-%d:1", time.Now().UnixNano())
-	if _, err := b.ImageLabels(ctx, nowhere); err == nil || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), "; fetching it: ") {
+	if _, err := b.ImageLabels(ctx, nowhere); err == nil || !regexp.MustCompile(`^container image inspect .*not found.*; fetching it: container image pull `).MatchString(err.Error()) {
 		t.Errorf("nowhere: %v", err)
 	}
 
-	const absent = "docker.io/library/busybox:1.36.1"
+	const absent = "quay.io/prometheus/busybox:glibc"
 	if _, err := run(ctx, "image", "inspect", absent); err == nil {
 		t.Skipf("%s is here already", absent)
 	}

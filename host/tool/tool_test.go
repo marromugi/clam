@@ -35,6 +35,15 @@ func TestCheckImage(t *testing.T) {
 	if err := spec.CheckImage(nil); err == nil {
 		t.Error("no label, yet both taken as there")
 	}
+	// An earlier check's own error ends the check.
+	other := errors.New("not this image")
+	spec = sandbox.Spec{CheckImage: func(map[string]string) error { return other }}
+	if err := (Tool{Name: "glab", Use: noUse}).Apply(&spec, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.CheckImage(map[string]string{Label: "glab"}); err != other {
+		t.Errorf("earlier error: %v", err)
+	}
 	failing := errors.New("use failed")
 	if err := (Tool{Name: "x", Use: func(*sandbox.Spec, string) error { return failing }}).Apply(&spec, "k"); err != failing {
 		t.Errorf("Use's error: %v", err)

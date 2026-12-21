@@ -61,6 +61,6 @@ type lacks struct {
 
 func (l *lacks) Error() string {
 	names := strings.Join(l.tools, " ")
-	return fmt.Errorf("its %s label names %q, not %s: make it from images/ with --build-arg TOOLS=%q, or name %[3]s in that label of your own Dockerfile",
-		Label, l.label, names, strings.Join(append(strings.Fields(l.label), l.tools...), " ")).Error()
+	return fmt.Sprintf("its %s label names %q, not %s: make it from images/ with --build-arg TOOLS=%q, or name %[3]s in that label of your own Dockerfile",
+		Label, l.label, names, strings.Join(append(strings.Fields(l.label), l.tools...), " "))
 }
