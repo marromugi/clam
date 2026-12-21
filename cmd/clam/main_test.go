@@ -776,6 +776,8 @@ func TestRepoToken(t *testing.T) {
 	}{
 		{"variable", `{"host": "git.corp.test", "kind": "gitlab", "token": {"fromEnv": "MINE"}}`, map[string]string{"MINE": "glpat-v", "GITLAB_TOKEN": "no"}, "glpat-v", false},
 		{"keychain", `{"kind": "gitlab"}`, nil, "kept", false},
+		{"keychain, own host's variable", `{"kind": "gitlab"}`, map[string]string{"GITLAB_TOKEN": "glpat-com"}, "glpat-com", false},
+		{"keychain, another host", `{"host": "git.corp.test", "kind": "gitlab"}`, map[string]string{"GITLAB_TOKEN": "glpat-com"}, "kept-corp", false},
 		{"git, lasts", `{"host": "git.corp.test", "kind": "gitlab", "token": {"from": "git-credential"}}`, nil, "glpat-l", false},
 		{"git, expires", `{"host": "git.corp.test", "kind": "gitlab", "token": {"from": "git-credential"}}`, nil, "glpat-e", true},
 	} {
@@ -795,7 +797,7 @@ func TestRepoToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			repo := gitrepo.Repo{Name: "group/x", Branch: "clam/a"}
-			ks := keysFrom(c.env, map[string]string{"gitlab group/x": "kept"}, noAsk)
+			ks := keysFrom(c.env, map[string]string{"gitlab group/x": "kept", "gitlab git.corp.test group/x": "kept-corp"}, noAsk)
 			spec, _, err := configSpec(path, "", &repo, ks)
 			spec.Command = []string{"true"}
 			if err == nil {
@@ -874,7 +876,7 @@ func TestKinds(t *testing.T) {
 		k         gitrepo.Kind
 		user, env string
 	}{{github.Kind, "x-access-token", "GITHUB_TOKEN"}, {gitlab.Kind, "oauth2", "GITLAB_TOKEN"}} {
-		if c.k.User != c.user || c.k.Env != c.env {
+		if c.k.User != c.user || c.k.Env != c.env || c.k.Credential != "clam-"+c.k.Name && c.k.Credential != "clam-gitlab-git" {
 			t.Errorf("%s: user %q, env %q", c.k.Name, c.k.User, c.k.Env)
 		}
 	}
@@ -891,7 +893,7 @@ func TestGitLabRepoAndAPI(t *testing.T) {
 	if err := (gitlab.Key{Value: "glpat-api"}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
-	if len(spec.Credentials) != 2 || spec.Credentials[0].Name == spec.Credentials[1].Name {
+	if len(spec.Credentials) != 2 || spec.Credentials[0].Name != "clam-gitlab-git" || spec.Credentials[1].Name != "clam-gitlab" {
 		t.Errorf("credentials %+v", spec.Credentials)
 	}
 }

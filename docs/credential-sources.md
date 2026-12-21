@@ -144,12 +144,12 @@ clam.json の `repo`:
 | --- | --- | --- |
 | basic の利用者名 | `x-access-token` | `oauth2` |
 | `-repo` の形 | `owner/name` | `group/name`、`group/sub/name` |
-| 環境変数 | `GITHUB_TOKEN` | `GITLAB_TOKEN` |
+| 環境変数（kind の公開ホストのリポジトリだけ） | `GITHUB_TOKEN` | `GITLAB_TOKEN`（gitlab.com の REST API と同じ変数） |
 | キーチェーンの名前 | `github owner/name` | `gitlab group/name` |
 
-キーチェーンの名前は、ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、名前の前にホストと空白が付く（`gitlab git.corp.example group/name`）。名前には空白がないので、`gitlab.com` の `git.corp.example/group/name` という入れ子のグループとは別の名前になる。リポジトリごとに 1 つ。
+キーチェーンの名前は、ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、名前の前にホストと空白が付く（`gitlab git.corp.example group/name`）。名前には空白がないので、`gitlab.com` の `git.corp.example/group/name` という入れ子のグループとは別の名前になる。リポジトリごとに 1 つ。ほかのホストのリポジトリは環境変数を読まない。`GITHUB_TOKEN` や `GITLAB_TOKEN` は公開ホストのトークンなので、社内のホストに送らない。社内のホストのトークンはキーチェーンか、`token.fromEnv` で名指した変数から取る。
 
-clone と push のスクリプトと rule は `host/provider/gitrepo` が両方の kind に共通で持つ。資格情報の名前は `clam-<kind>-git`（gitlab.com の REST API の `clam-gitlab` とは別）。
+clone と push のスクリプトと rule は `host/provider/gitrepo` が両方の kind に共通で持つ。資格情報の名前は `clam-github` と `clam-gitlab-git`（gitlab.com の REST API の `clam-gitlab` とは別）。
 
 `token` の出どころ:
 

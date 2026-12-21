@@ -54,6 +54,8 @@ func TestGatewayValidate(t *testing.T) {
 		"private host a path":        func(g *Gateway) { g.PrivateHosts = []string{"git.corp.test/x"} },
 		"private host a space":       func(g *Gateway) { g.PrivateHosts = []string{"git .corp.test"} },
 		"private host brackets":      func(g *Gateway) { g.PrivateHosts = []string{"[git.corp.test]"} },
+		"private host digits":        func(g *Gateway) { g.PrivateHosts = []string{"1.2.3.4.5"} },
+		"private host octal-like":    func(g *Gateway) { g.PrivateHosts = []string{"01.2.3.4"} },
 		"unknown credential":         func(g *Gateway) { g.Rules[0].Credential = "other" },
 		"credential of another host": func(g *Gateway) { g.Credentials[0].Host = "example.org" },
 		"credential over http":       func(g *Gateway) { g.Rules[0].Scheme = "http" },

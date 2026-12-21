@@ -13,7 +13,7 @@ import (
 )
 
 // gh is a kind as github.Kind has it.
-var gh = Kind{Name: "github", Host: "github.com", User: "x-access-token", Env: "GITHUB_TOKEN", Token: "a GitHub token"}
+var gh = Kind{Name: "github", Host: "github.com", User: "x-access-token", Env: "GITHUB_TOKEN", Token: "a GitHub token", Credential: "clam-github"}
 
 func TestRepoValidate(t *testing.T) {
 	for _, r := range []Repo{{Kind: gh, Name: "me/a.b-c_d"}, {Kind: gh, Name: "me/x", Ref: "release/1.2"}, {Kind: gh, Name: "me/x", Credential: "c", Branch: "clam/a"}, {Kind: gh, Name: "me/x", Credential: "c", Branch: "main"}} {
@@ -169,7 +169,7 @@ func TestCloneScript(t *testing.T) {
 }
 
 // gl is a kind as gitlab.Kind has it.
-var gl = Kind{Name: "gitlab", Host: "gitlab.com", User: "oauth2", Nested: true, Env: "GITLAB_TOKEN", Token: "a GitLab token"}
+var gl = Kind{Name: "gitlab", Host: "gitlab.com", User: "oauth2", Nested: true, Env: "GITLAB_TOKEN", Token: "a GitLab token", Credential: "clam-gitlab-git"}
 
 // A GitLab repository may be nested, on its own host: its rules, URL,
 // credential and key are for that host and path.
@@ -206,7 +206,7 @@ func TestGitLab(t *testing.T) {
 		{Kind: gh, Host: "ghe.corp.test", Name: "me/x"}:  "github ghe.corp.test me/x",
 		{Kind: gl, Name: "git.corp.test/g/s/x"}:          "gitlab git.corp.test/g/s/x",
 	} {
-		if k := r.Key(); k.Name != want || k.Env != r.Kind.Env {
+		if k := r.Key(); k.Name != want || (k.Env == r.Kind.Env) != (r.Host == "") || k.Env != "" && k.Env != r.Kind.Env {
 			t.Errorf("%+v: key %+v, want %q", r, k, want)
 		}
 	}

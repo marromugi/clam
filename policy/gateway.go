@@ -69,10 +69,10 @@ const HostPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9
 var hostName = regexp.MustCompile(HostPattern)
 
 // HostName reports whether h is a host's name as HostPattern says, and not
-// an IP address.
+// an IP address or digits and dots alone, which some resolvers take as one.
 func HostName(h string) bool {
 	_, err := netip.ParseAddr(h)
-	return err != nil && hostName.MatchString(h)
+	return err != nil && hostName.MatchString(h) && strings.Trim(h, "0123456789.") != ""
 }
 
 // MaxHoldSeconds bounds Credential.HoldSeconds.

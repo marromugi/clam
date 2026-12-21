@@ -30,6 +30,8 @@ type Kind struct {
 	Env string
 	// Token is what its token is called, for the user: "a GitHub token".
 	Token string
+	// Credential names its token among a sandbox's credentials.
+	Credential string
 }
 
 // Repo is a git repository the agent gets a clone of. The clone is made in the
@@ -238,7 +240,7 @@ func (r Repo) Apply(spec *sandbox.Spec) error {
 // UseToken has r cloned, and pushed to, with token, which the gateway adds to
 // the requests; holdSeconds is the credential's, set when the host renews it.
 func (r *Repo) UseToken(spec *sandbox.Spec, token string, holdSeconds int) error {
-	name := "clam-" + r.Kind.Name + "-git"
+	name := r.Kind.Credential
 	cred := policy.Credential{Name: name, Host: r.host(), Kind: policy.Basic, User: r.Kind.User, HoldSeconds: holdSeconds}
 	if err := spec.AddCredential(cred, token); err != nil {
 		return fmt.Errorf("%s: %w", r.Kind.Token, err)
@@ -251,13 +253,14 @@ func (r *Repo) UseToken(spec *sandbox.Spec, token string, holdSeconds int) error
 // made for one is not shown to the sandbox of another. A repository on its
 // kind's own host keeps the name it has always had, "github owner/name"; one
 // on another host has the host before the name, apart by a space, which no
-// name has.
+// name has. The kind's variable is a token for its own host, so a repository
+// elsewhere is never given it.
 func (r Repo) Key() credential.Key {
-	where := strings.ToLower(r.Name)
+	where, env := strings.ToLower(r.Name), r.Kind.Env
 	if r.host() != r.Kind.Host {
-		where = r.host() + " " + where
+		where, env = r.host()+" "+where, ""
 	}
-	return credential.Key{Env: r.Kind.Env, What: r.Kind.Token + " that may write to " + r.Where(), Name: r.Kind.Name + " " + where}
+	return credential.Key{Env: env, What: r.Kind.Token + " that may write to " + r.Where(), Name: r.Kind.Name + " " + where}
 }
 
 // GitCredential is r's token as `git credential fill` on the host gives it,

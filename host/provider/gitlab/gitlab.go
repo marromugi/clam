@@ -14,7 +14,7 @@ import (
 // which every kind of GitLab token is taken as.
 var Kind = gitrepo.Kind{
 	Name: "gitlab", Host: "gitlab.com", User: "oauth2", Nested: true,
-	Env: "GITLAB_TOKEN", Token: "a GitLab token",
+	Env: "GITLAB_TOKEN", Token: "a GitLab token", Credential: credentialName + "-git",
 }
 
 // Token is where a GitLab token is looked for. What it may do is what its

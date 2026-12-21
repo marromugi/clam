@@ -114,7 +114,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 
 | 形 | 出どころ |
 | --- | --- |
-| `{"from": "keychain"}`（書かない時も同じ） | `GITHUB_TOKEN` か `GITLAB_TOKEN`、なければキーチェーン（`clam key set github owner/name`、`clam key set gitlab group/name`。`github.com` と `gitlab.com` 以外ならホストを名前の後に付ける）、それもなく push するなら聞く |
+| `{"from": "keychain"}`（書かない時も同じ） | `GITHUB_TOKEN` か `GITLAB_TOKEN`（`github.com` と `gitlab.com` のリポジトリだけ）、なければキーチェーン（`clam key set github owner/name`、`clam key set gitlab group/name`。`github.com` と `gitlab.com` 以外ならホストを名前の後に付ける）、それもなく push するなら聞く |
 | `{"fromEnv": "VAR"}` | clam 自身の環境変数 `VAR`。空や未設定なら読み込みは失敗する |
 | `{"from": "git-credential"}` | この Mac の git の資格情報ヘルパー（gh、glab、osxkeychain など）が `https://<host>/<name>.git` に返すもの（`git credential fill`）。ヘルパーが期限（`password_expiry_utc`）を返す時だけ、期限の前に取り直し、ホストが 401 を返した fetch と push を新しい値が来るまで最大 240 秒止める。返さなければサンドボックスを始める時に 1 回取るだけ |
 
