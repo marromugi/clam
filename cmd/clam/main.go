@@ -192,6 +192,9 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		say.Fail(err.Error())
+		if tips := (withTips{}); errors.As(err, &tips) {
+			say.Tips(tips.tips)
+		}
 	}
 	return code
 }
@@ -309,6 +312,9 @@ func (o *options) takeArgs(args []string, printing *bool, prompt *string) error 
 func run(verb string, args []string) (code int, err error) {
 	o, err := parse(verb, args)
 	if err != nil {
+		return failed, err
+	}
+	if err := containerReady(); err != nil {
 		return failed, err
 	}
 	return start(o)
