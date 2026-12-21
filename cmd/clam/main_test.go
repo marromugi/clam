@@ -106,7 +106,8 @@ func TestReadConfigRepo(t *testing.T) {
 func TestPromptNoVariable(t *testing.T) {
 	k := gitrepo.Repo{Kind: gitlab.Kind, Host: "git.corp.test", Name: "group/x"}.Key()
 	_, err := keyPrompt{}.ask(k)
-	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam key set") || !strings.Contains(err.Error(), "git.corp.test/group/x") {
+	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam key set") || !strings.Contains(err.Error(), "git.corp.test/group/x") ||
+		!strings.Contains(err.Error(), "clam.json names no variable") || strings.Contains(err.Error(), "gitlab git.corp.test group/x") {
 		t.Errorf("%v", err)
 	}
 }
