@@ -2,32 +2,30 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"clam/host/backend"
 )
 
-func TestHasTools(t *testing.T) {
-	labels := map[string]string{ToolsLabel: "glab  gcloud"}
-	if err := hasTools("i", labels, []string{"gcloud", "glab"}); err != nil {
-		t.Error(err)
+// Start gives CheckImage the image's labels before anything else, and ends
+// with what it returns.
+func TestStartCheckImage(t *testing.T) {
+	b := &volumes{vols: map[string]backend.Volume{}, labels: map[string]string{"a": "b"}}
+	var got map[string]string
+	_, err := Start(context.Background(), b, Spec{Name: "s", Image: "i", Command: []string{"true"}, AuditPath: "a",
+		CheckImage: func(l map[string]string) error { got = l; return errors.New("lacks x") }})
+	if err == nil || err.Error() != "image i: lacks x" || got["a"] != "b" {
+		t.Errorf("got %v, labels %v", err, got)
 	}
-	err := hasTools("i", labels, []string{"glab", "gh"})
-	if err == nil || !strings.Contains(err.Error(), "not gh;") || !strings.Contains(err.Error(), `TOOLS="gcloud gh glab"`) {
-		t.Errorf("lacking gh: %v", err)
+	if len(b.vols) != 0 {
+		t.Errorf("volumes made: %v", b.vols)
 	}
-	// An image made without the label, as `container commit` makes one.
-	if err := hasTools("i", nil, []string{"glab"}); err == nil {
-		t.Error("no label, yet glab taken as there")
-	}
-}
-
-// Start reads the image's labels before anything else.
-func TestStartLacksTools(t *testing.T) {
-	b := &volumes{vols: map[string]backend.Volume{}, labels: map[string]string{ToolsLabel: "gcloud"}}
-	_, err := Start(context.Background(), b, Spec{Name: "s", Image: "i", Command: []string{"true"}, AuditPath: "a", Tools: []string{"glab"}})
-	if err == nil || !strings.Contains(err.Error(), "not glab") {
-		t.Errorf("got %v", err)
+	b.labelsErr = errors.New("image not found")
+	_, err = Start(context.Background(), b, Spec{Name: "s", Image: "i", Command: []string{"true"}, AuditPath: "a",
+		CheckImage: func(map[string]string) error { return nil }})
+	if err == nil || !strings.Contains(err.Error(), "image i: its labels could not be read: image not found") {
+		t.Errorf("unreadable: %v", err)
 	}
 }

@@ -49,3 +49,35 @@ func TestImageSettings(t *testing.T) {
 	}
 	t.Errorf("Init did not run: %v", err)
 }
+
+// TestImageLabels reads the label of an image it builds, and of one this
+// machine does not have yet, which it fetches.
+func TestImageLabels(t *testing.T) {
+	ctx := context.Background()
+	b := New()
+	name := fmt.Sprintf("clam-labels-test-%d:latest", time.Now().UnixNano())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM "+image()+"\nLABEL clam.test=\"a b\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(ctx, "build", "--progress", "plain", "-t", name, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { run(context.Background(), "image", "delete", name) })
+	labels, err := b.ImageLabels(ctx, name)
+	if err != nil || labels["clam.test"] != "a b" {
+		t.Errorf("built: %v, %v", labels, err)
+	}
+
+	const absent = "docker.io/library/busybox:1.36.1"
+	if _, err := run(ctx, "image", "inspect", absent); err == nil {
+		t.Skipf("%s is here already", absent)
+	}
+	t.Cleanup(func() { run(context.Background(), "image", "delete", absent) })
+	if _, err := b.ImageLabels(ctx, absent); err != nil {
+		t.Errorf("absent: %v", err)
+	}
+	if _, err := run(ctx, "image", "inspect", absent); err != nil {
+		t.Errorf("absent, not fetched: %v", err)
+	}
+}

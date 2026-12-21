@@ -190,7 +190,14 @@ func (b *Backend) DeleteVolume(ctx context.Context, name string) error {
 func (b *Backend) ImageLabels(ctx context.Context, image string) (map[string]string, error) {
 	out, err := run(ctx, "image", "inspect", image)
 	if err != nil {
-		return nil, err
+		// `container run` fetches an image this machine does not have; so
+		// does this, before it reads one.
+		if _, err := run(ctx, "image", "pull", "--progress", "none", image); err != nil {
+			return nil, err
+		}
+		if out, err = run(ctx, "image", "inspect", image); err != nil {
+			return nil, err
+		}
 	}
 	return parseLabels(out, runtime.GOARCH)
 }
