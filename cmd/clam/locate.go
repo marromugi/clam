@@ -1,0 +1,194 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"clam/host/provider/gitrepo"
+)
+
+// locate is what says which clam.json a command reads: -config, -dir and
+// -repo, as each command takes them.
+type locate struct {
+	config    string
+	configSet bool // -config was given, maybe as ''
+	dir       string
+	repo      string
+	// cwd is the folder the command runs in.
+	cwd string
+}
+
+const locateHelp = `  -config file	clam.json to read; '' reads none (default: in -dir's folder, or in this checkout of -repo, or here)
+  -dir folder	the folder whose clam.json is read
+  -repo name	the repository whose clam.json, in this checkout of it, is read
+`
+
+// parseLocate reads -config, -dir and -repo from args, and gives the rest.
+func parseLocate(verb string, args []string) (locate, []string, error) {
+	var l locate
+	fs := flag.NewFlagSet("clam "+verb, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&l.config, "config", "", "")
+	fs.StringVar(&l.dir, "dir", "", "")
+	fs.StringVar(&l.repo, "repo", "", "")
+	if err := fs.Parse(args); err != nil {
+		return l, nil, fmt.Errorf("%w; see `clam %s -h`", err, verb)
+	}
+	fs.Visit(func(f *flag.Flag) { l.configSet = l.configSet || f.Name == "config" })
+	if l.dir != "" && l.repo != "" {
+		return l, nil, errors.New("want -dir or -repo, not both")
+	}
+	var err error
+	l.cwd, err = os.Getwd()
+	return l, fs.Args(), err
+}
+
+// path is the clam.json l says, absolute, or "" for none.
+//
+//   - -config: that file; ” is none.
+//   - -dir: clam.json in that folder, if there is one.
+//   - -repo: clam.json at the top of the checkout clam runs in, when its
+//     origin is that repository. One there or here that is not read is
+//     refused, saying why.
+//   - none of these: clam.json here, if there is one.
+func (l locate) path() (string, error) {
+	switch {
+	case l.configSet && l.config == "":
+		return "", nil
+	case l.configSet:
+		return filepath.Abs(l.config)
+	case l.dir != "":
+		dir, err := filepath.Abs(l.dir)
+		if err != nil {
+			return "", err
+		}
+		return existing(filepath.Join(dir, "clam.json"))
+	case l.repo != "":
+		return repoConfigPath(l.cwd, l.repo)
+	}
+	return existing(filepath.Join(l.cwd, "clam.json"))
+}
+
+// existing is path, or "" when there is nothing there.
+func existing(path string) (string, error) {
+	_, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return path, err
+}
+
+// git runs git in dir, and gives what it prints, trimmed; ok is false when git
+// says no.
+var git = func(dir string, args ...string) (out string, ok bool, err error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return "", false, nil
+	}
+	return strings.TrimSpace(stdout.String()), err == nil, err
+}
+
+// repoConfigPath is the clam.json for -repo name, as locate.path says, run in
+// cwd.
+func repoConfigPath(cwd, name string) (string, error) {
+	here, err := existing(filepath.Join(cwd, "clam.json"))
+	if err != nil {
+		return "", err
+	}
+	top, inCheckout, err := git(cwd, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	if !inCheckout {
+		if here != "" {
+			return "", fmt.Errorf("%s: not read: this folder is in no git checkout, so it is not known to be %s's; run in a checkout of %[2]s, or name it with -config", here, name)
+		}
+		return "", nil
+	}
+	path, err := existing(filepath.Join(top, "clam.json"))
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		path = here
+	}
+	if path == "" {
+		return "", nil
+	}
+	origin, hasOrigin, err := git(top, "config", "--get", "remote.origin.url")
+	if err != nil {
+		return "", err
+	}
+	if !hasOrigin {
+		return "", fmt.Errorf("%s: not read: the checkout %s has no origin, so it is not known to be %s's; name it with -config", path, top, name)
+	}
+	want, err := repoWhere(path, name)
+	if err != nil {
+		return "", err
+	}
+	got, ok := originWhere(origin)
+	if !ok || !strings.EqualFold(got, want) {
+		return "", fmt.Errorf("%s: not read: its checkout's origin is %s, not %s; run in a checkout of %[3]s, or name it with -config", path, origin, want)
+	}
+	return path, nil
+}
+
+// repoWhere is host/name of -repo name, on the host the clam.json at path
+// says.
+func repoWhere(path, name string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var c struct {
+		Repo repoConfig `json:"repo"`
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	r := gitrepo.Repo{Name: name}
+	if err := c.Repo.apply(&r); err != nil {
+		return "", fmt.Errorf("%s: repo: %w", path, err)
+	}
+	return r.Where(), nil
+}
+
+// originWhere is host/path of a git remote's URL, without .git: an https or
+// ssh URL, or the scp-like user@host:path.
+func originWhere(remote string) (string, bool) {
+	var host, path string
+	if u, err := url.Parse(remote); err == nil && u.Scheme != "" && u.Host != "" {
+		switch u.Scheme {
+		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
+		default:
+			return "", false
+		}
+		host, path = u.Hostname(), u.Path
+	} else if at, rest, ok := strings.Cut(remote, ":"); ok && !strings.Contains(at, "/") && !strings.HasPrefix(rest, "//") {
+		_, host, _ = strings.Cut(at, "@")
+		if host == "" {
+			host = at
+		}
+		path = rest
+	} else {
+		return "", false
+	}
+	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	if host == "" || path == "" {
+		return "", false
+	}
+	return strings.ToLower(host) + "/" + path, true
+}

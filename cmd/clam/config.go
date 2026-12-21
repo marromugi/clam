@@ -96,6 +96,15 @@ func toolNames() []string {
 type unkeyed struct {
 	remotes []remote
 	tools   []tool.Tool
+	// kept are the credentials whose values are kept in the keychain.
+	kept []policy.Credential
+}
+
+// credentialKey is where the value of c, a credential of clam.json with no
+// fromEnv, is kept: under its name and host, so one of the same name for
+// another host never gets it.
+func credentialKey(c policy.Credential) credential.Key {
+	return credential.Key{What: "the value of the credential " + c.Name + " for " + c.Host, Name: "credential-" + c.Name + "-" + c.Host}
 }
 
 // tools are the knownTools c names.
@@ -179,8 +188,8 @@ type httpServer struct {
 }
 
 type mcpToken struct {
-	// FromEnv is the variable that holds it; else it is kept in the
-	// keychain, by `clam key set mcp <name>`, or asked for.
+	// FromEnv is the variable that holds it; else, or when it is unset, it is
+	// kept in the keychain by `clam login mcp <name>`, or asked for.
 	FromEnv string `json:"fromEnv"`
 	// Header holds it, when set; else Authorization: Bearer does.
 	Header string `json:"header"`
@@ -192,8 +201,8 @@ type oauthServer struct {
 	// server, for one that registers none itself.
 	ClientID string `json:"clientId"`
 	// ClientSecret is ClientID's secret, for a server that wants one: in
-	// FromEnv, else kept in the keychain by `clam key set mcp-client <name>`,
-	// or asked for.
+	// FromEnv, else kept in the keychain by `clam login mcp <name>`, or asked
+	// for.
 	ClientSecret *fromEnv `json:"clientSecret"`
 	Scope        string   `json:"scope"`
 	// CallbackPort is the port on 127.0.0.1 the browser comes back to.
@@ -234,15 +243,12 @@ func (c config) remotes() ([]remote, error) {
 				if o.ClientID == "" || o.ClientSecret.FromEnv == "" {
 					return nil, fmt.Errorf("MCP server %s: oauth: a clientSecret wants a clientId and its fromEnv", name)
 				}
-				k := mcp.ClientSecretKey(name, o.ClientSecret.FromEnv)
+				k := mcp.ClientSecretKey(name, s.URL, o.ClientSecret.FromEnv)
 				r.secret = &k
 			}
 		}
 		if s.Token != nil {
-			if s.Token.FromEnv == "" {
-				return nil, fmt.Errorf("MCP server %s: token: no fromEnv", name)
-			}
-			k := mcp.Key(name, s.Token.FromEnv)
+			k := mcp.Key(name, s.URL, s.Token.FromEnv)
 			r.key, r.Header = &k, s.Token.Header
 		}
 		out = append(out, r)
@@ -331,7 +337,9 @@ type fromEnv struct {
 
 type envCredential struct {
 	policy.Credential
-	// FromEnv is the variable of clam's own environment that holds the value.
+	// FromEnv is the variable of clam's own environment that holds the value;
+	// else it is kept in the keychain, by `clam login credential <name>`, as
+	// credentialKey says.
 	FromEnv string `json:"fromEnv"`
 	// HoldSeconds is refused when present: clam sets it, on a credential it
 	// renews.
@@ -388,16 +396,17 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 		rules = append(rules, more...)
 	}
 	spec.Allow(rules...)
-	if err := addCredentials(&spec, c.Credentials, getenv); err != nil {
+	var kept []policy.Credential
+	if err := addCredentials(&spec, c.Credentials, getenv, &kept); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
 	}
 	if spec.Env, err = envOf(c.Env, sandbox.Home); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
 	}
-	if err := c.addStdio(&spec, getenv); err != nil {
+	if err := c.addStdio(&spec, getenv, &kept); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
 	}
-	return spec, unkeyed{remotes, tools}, nil
+	return spec, unkeyed{remotes, tools, kept}, nil
 }
 
 // readJSON reads r, one JSON value, into v. A field v lacks is refused, as a
@@ -453,14 +462,19 @@ func checkRules(rules []policy.Rule, sender string) error {
 	return nil
 }
 
-// addCredentials adds crs to spec, each value from getenv.
-func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string) string) error {
+// addCredentials adds crs to spec, each value from getenv; one with no
+// fromEnv goes on kept instead, for its value to be looked up in the keychain.
+func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string) string, kept *[]policy.Credential) error {
 	for _, cr := range crs {
 		if cr.HoldSeconds != nil {
 			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
 		}
+		if cr.FromEnv == "" {
+			*kept = append(*kept, cr.Credential)
+			continue
+		}
 		value := getenv(cr.FromEnv)
-		if cr.FromEnv == "" || value == "" {
+		if value == "" {
 			return fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
 		}
 		if err := spec.AddCredential(cr.Credential, value); err != nil {
@@ -576,6 +590,9 @@ func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (san
 	if err == nil {
 		err = useTools(&spec, u.tools, ks)
 	}
+	if err == nil {
+		err = useKept(&spec, u.kept, ks)
+	}
 	if err != nil && path != "" {
 		err = fmt.Errorf("%s: %w", path, err)
 	}
@@ -593,6 +610,21 @@ func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) stri
 		return sandbox.Spec{}, unkeyed{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return spec, u, nil
+}
+
+// useKept adds crs to spec, each with its value from the keychain, else asked
+// for.
+func useKept(spec *sandbox.Spec, crs []policy.Credential, ks credential.Keys) error {
+	for _, c := range crs {
+		value, err := ks.Get(credentialKey(c), true)
+		if err != nil {
+			return fmt.Errorf("credential %q: %w", c.Name, err)
+		}
+		if err := spec.AddCredential(c, value); err != nil {
+			return fmt.Errorf("credential %q: %w", c.Name, err)
+		}
+	}
+	return nil
 }
 
 // useTools lets spec's agent run ts, each with its key from ks.
@@ -613,7 +645,7 @@ func useTools(spec *sandbox.Spec, ts []tool.Tool, ks credential.Keys) error {
 }
 
 // repoConfig is clam.json's repo: where -repo is, and where its token comes
-// from. The keychain is the default: `clam key set <kind> <name> [host]`.
+// from. The keychain is the default: `clam login repo <name>`.
 type repoConfig struct {
 	// Host is github.com unless Kind says otherwise.
 	Host *string `json:"host"`

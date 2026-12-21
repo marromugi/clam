@@ -57,6 +57,7 @@ type metadata struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	RegistrationEndpoint  string `json:"registration_endpoint"`
+	RevocationEndpoint    string `json:"revocation_endpoint"`
 }
 
 // client is how clam is known to an authorization server.
@@ -352,4 +353,29 @@ func randomString() string {
 	b := make([]byte, 32)
 	rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// revoke asks m's revocation endpoint, as cl, to revoke token, of the kind
+// hint names (RFC 7009). A server answers 200 whether it knew the token or
+// not.
+func revoke(ctx context.Context, c *http.Client, m metadata, cl client, token, hint string) error {
+	form := url.Values{"token": {token}, "token_type_hint": {hint}, "client_id": {cl.ID}}
+	if cl.Secret != "" {
+		form.Set("client_secret", cl.Secret)
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", m.RevocationEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswer))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: %s", m.RevocationEndpoint, resp.Status)
+	}
+	return nil
 }

@@ -34,20 +34,20 @@ const stdioHome = "/tmp"
 
 // addStdio puts c's stdio MCP servers in spec, in the order of their names,
 // with their rules and credentials, each value from getenv.
-func (c config) addStdio(spec *sandbox.Spec, getenv func(string) string) error {
+func (c config) addStdio(spec *sandbox.Spec, getenv func(string) string, kept *[]policy.Credential) error {
 	for _, name := range slices.Sorted(maps.Keys(c.MCPServers)) {
 		s := c.MCPServers[name].Stdio
 		if s == nil {
 			continue
 		}
-		if err := s.addTo(spec, name, getenv); err != nil {
+		if err := s.addTo(spec, name, getenv, kept); err != nil {
 			return fmt.Errorf("MCP server %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func (s *stdioServer) addTo(spec *sandbox.Spec, name string, getenv func(string) string) error {
+func (s *stdioServer) addTo(spec *sandbox.Spec, name string, getenv func(string) string, kept *[]policy.Credential) error {
 	switch {
 	case s.Command == "":
 		return fmt.Errorf("no command")
@@ -71,7 +71,7 @@ func (s *stdioServer) addTo(spec *sandbox.Spec, name string, getenv func(string)
 	if server.MemoryMiB == 0 {
 		server.MemoryMiB = 1024
 	}
-	if err := addCredentials(spec, s.Credentials, getenv); err != nil {
+	if err := addCredentials(spec, s.Credentials, getenv, kept); err != nil {
 		return err
 	}
 	spec.AllowServer(name, s.Rules...)

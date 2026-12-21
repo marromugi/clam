@@ -30,6 +30,8 @@ type Server struct {
 	// Base, when set, is the origin the server names itself by in place of
 	// its own, for a client from AnyHost.
 	Base string
+	// Revocation offers a revocation endpoint; RevokeFails has it answer 503.
+	Revocation, RevokeFails bool
 
 	mu      sync.Mutex
 	lies    [2]string // resource and issuer its metadata names, when set
@@ -45,6 +47,8 @@ type Server struct {
 // Stats counts what the server was asked.
 type Stats struct {
 	Authorizations, Refreshes, Registrations int
+	// Revoked are the tokens revoked.
+	Revoked []string
 	// Calls are the Authorization headers of requests to /mcp.
 	Calls []string
 }
@@ -127,6 +131,7 @@ func (s *Server) Stats() Stats {
 	defer s.mu.Unlock()
 	st := s.stats
 	st.Calls = append([]string(nil), st.Calls...)
+	st.Revoked = append([]string(nil), st.Revoked...)
 	return st
 }
 
@@ -149,6 +154,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		m := map[string]any{"issuer": issuer, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token"}
 		if s.ClientID == "" {
 			m["registration_endpoint"] = base + "/register"
+		}
+		if s.Revocation {
+			m["revocation_endpoint"] = base + "/revoke"
 		}
 		writeJSON(w, m)
 	case "/register":
@@ -178,6 +186,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, redirect+"?"+url.Values{"code": {code}, "state": {q.Get("state")}}.Encode(), http.StatusFound)
 	case "/token":
 		s.token(w, r)
+	case "/revoke":
+		s.revoke(w, r)
 	case "/mcp":
 		auth := r.Header.Get("Authorization")
 		s.stats.Calls = append(s.stats.Calls, auth)
@@ -245,4 +255,30 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+// revoke revokes a token and, for a refresh token, the access tokens with it.
+func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	f := r.PostForm
+	switch {
+	case !s.Revocation:
+		http.NotFound(w, r)
+		return
+	case s.RevokeFails:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	case s.ClientID != "" && (f.Get("client_id") != s.ClientID || f.Get("client_secret") != s.ClientSecret) ||
+		s.ClientID == "" && s.clients[f.Get("client_id")] == "":
+		w.WriteHeader(http.StatusUnauthorized)
+		writeJSON(w, map[string]any{"error": "invalid_client"})
+		return
+	}
+	token := f.Get("token")
+	if s.refresh[token] {
+		s.access = map[string]bool{}
+	}
+	delete(s.refresh, token)
+	delete(s.access, token)
+	s.stats.Revoked = append(s.stats.Revoked, token)
 }

@@ -106,7 +106,7 @@ func TestReadConfigRepo(t *testing.T) {
 func TestPromptNoVariable(t *testing.T) {
 	k := gitrepo.Repo{Kind: gitlab.Kind, Host: "git.corp.test", Name: "group/x"}.Key()
 	_, err := keyPrompt{}.ask(k)
-	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam key set") || !strings.Contains(err.Error(), "git.corp.test/group/x") ||
+	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam login status") || !strings.Contains(err.Error(), "git.corp.test/group/x") ||
 		!strings.Contains(err.Error(), "clam.json names no variable") || strings.Contains(err.Error(), "gitlab git.corp.test group/x") {
 		t.Errorf("%v", err)
 	}
@@ -216,36 +216,6 @@ func TestKeys(t *testing.T) {
 	locked.Kept = func(string) (string, error) { return "", errors.New("locked") }
 	if _, err := claudeSpec("", nil, claude.Claude{}, locked); err == nil {
 		t.Error("a keychain that cannot be read went unsaid")
-	}
-}
-
-func TestParseKey(t *testing.T) {
-	for args, want := range map[string]string{
-		"set anthropic":                 "anthropic",
-		"delete github Me/X":            "github me/x",
-		"set":                           "",
-		"get anthropic":                 "",
-		"set anthropic sk-a":            "",
-		"set github":                    "",
-		"set github me":                 "",
-		"set github me/x y":             "",
-		"set other":                     "",
-		"delete github me/x\n":          "",
-		"set mcp linear":                "mcp-linear",
-		"set gitlab g/sub/x":            "gitlab g/sub/x",
-		"set gitlab g/x git.corp.test":  "gitlab git.corp.test g/x",
-		"set github me/x ghe.corp.test": "github ghe.corp.test me/x",
-		"set gitlab g/x Git.corp":       "",
-		"set github me/x/y":             "",
-		"set mcp":                       "",
-		"set mcp -x":                    "",
-		"set mcp a b":                   "",
-		"set gitlab":                    "gitlab",
-	} {
-		_, k, err := parseKey(strings.Split(args, " "))
-		if (err == nil) != (want != "") || err == nil && k.Name != want {
-			t.Errorf("%q: %q, %v, want %q", args, k.Name, err, want)
-		}
 	}
 }
 
@@ -371,7 +341,6 @@ func TestReadConfigRefuses(t *testing.T) {
 		"two values":                   `{"image": "i"} {}`,
 		"another sender":               `{"image": "i", "rules": [{"sender": "mcp"}]}`,
 		"value in the file":            cred + `, "value": "s3cret"}]}`,
-		"no variable named":            cred + `}]}`,
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
 		"value no header holds":        cred + `, "fromEnv": "BAD"}]}`,
 		"held, and not renewed":        cred + `, "fromEnv": "TOKEN", "holdSeconds": 30}]}`,
@@ -387,7 +356,6 @@ func TestReadConfigRefuses(t *testing.T) {
 		"stdio credential not set":     `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "NONE"}]}}}`,
 		"stdio server's env":           `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "env": {"A=B": "c"}}}}`,
 		"MCP server name":              `{"image": "i", "mcpServers": {"-s": {"type": "http", "url": "https://m.test/mcp"}}}`,
-		"MCP token from nowhere":       `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {}}}}`,
 		"MCP misspelt field":           `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "tool": ["a"]}}}`,
 		"MCP token and oauth":          `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {"fromEnv": "TOKEN"}, "oauth": {}}}}`,
 		"MCP client secret, no client": `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "oauth": {"clientSecret": {"fromEnv": "TOKEN"}}}}}`,
@@ -468,9 +436,9 @@ func TestClaudeKey(t *testing.T) {
 
 func TestHelp(t *testing.T) {
 	for args, want := range map[string]string{
-		"-h":               "clam key set",
-		"--help":           "clam key set",
-		"help":             "clam key set",
+		"-h":               "clam login status",
+		"--help":           "clam login status",
+		"help":             "clam login status",
 		"run -h":           "-config",
 		"run -dir . -help": "-config",
 		"resume -h":        "clam resume name [-- command...]",
@@ -481,9 +449,10 @@ func TestHelp(t *testing.T) {
 		"help claude":      "-key-helper",
 		"antigravity -h":   "Gemini",
 		"help antigravity": "Gemini",
-		"key -h":           "clam key set",
-		"key set -h":       "clam key set",
-		"help key":         "clam key set",
+		"login -h":         "clam login mcp server",
+		"login mcp -h":     "-config",
+		"help logout":      "clam logout mcp",
+		"approve -h":       "-repo",
 	} {
 		var stdout, stderr bytes.Buffer
 		code := cli(strings.Fields(args), &stdout, &stderr)
@@ -491,7 +460,7 @@ func TestHelp(t *testing.T) {
 			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 0 and %q on stdout alone", args, code, stdout.String(), stderr.String(), want)
 		}
 	}
-	for _, args := range []string{"", "bogus", "help bogus", "help run extra"} {
+	for _, args := range []string{"", "bogus", "help bogus", "help run extra", "key set anthropic", "mcp login docs"} {
 		var stdout, stderr bytes.Buffer
 		code := cli(strings.Fields(args), &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
@@ -528,7 +497,7 @@ func TestRecord(t *testing.T) {
 		{verb: "antigravity", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return reflect.DeepEqual(*o.agy, antigravity.Agy{Model: "g"}) }},
 		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"},
 			want: func(o options) bool {
-				return slices.Equal(o.command, []string{"make", "test"}) && filepath.Base(o.config) == "clam.json"
+				return slices.Equal(o.command, []string{"make", "test"}) && o.config == ""
 			}},
 		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"}, resume: []string{"sh"},
 			want: func(o options) bool { return slices.Equal(o.command, []string{"sh"}) }},
@@ -661,7 +630,7 @@ func TestMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DOCS_TOKEN": "docs-token"}
-	kept := map[string]string{"mcp-keyed": "keyed-token"}
+	kept := map[string]string{"mcp-keyed-keyed.test": "keyed-token"}
 	ks := keysFrom(env, kept, noAsk)
 	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {

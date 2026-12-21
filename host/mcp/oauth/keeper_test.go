@@ -49,6 +49,14 @@ func (s *store) Set(name, value string) error {
 	return nil
 }
 
+func (s *store) Delete(name string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, there := s.values[name]
+	delete(s.values, name)
+	return there, nil
+}
+
 // host is what clam's processes on one host share: the keychain and the lock
 // files' folder.
 type host struct {

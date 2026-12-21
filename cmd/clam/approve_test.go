@@ -1,0 +1,270 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// testApprover asks with answer, or asks nobody when answer is "", and
+// records what it shows.
+func testApprover(t *testing.T, answer string, shown *[]string) approver {
+	a := approver{store: useApprovals(t), show: func(lines []string) { *shown = append(*shown, lines...) }}
+	if answer != "" {
+		a.ask = func(string) (bool, error) { return answer == "y", nil }
+	}
+	return a
+}
+
+// A sandbox starts from a config only once its content is approved: asked
+// when there is a person to ask, refused with the command that approves it
+// when there is not, and not asked again for content approved before, here
+// or at another path.
+func TestApproveCheck(t *testing.T) {
+	var shown []string
+	path := writeConfig(t, `{"image": "i", "rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/"}]}`)
+	path, _ = filepath.EvalSymlinks(path)
+	quiet := testApprover(t, "", &shown)
+	if err := quiet.check(path); !errors.Is(err, errNotApproved) || !strings.Contains(err.Error(), "clam approve -config "+path) {
+		t.Errorf("no one to ask: %v", err)
+	}
+	quiet.ask = func(string) (bool, error) { return false, nil }
+	if err := quiet.check(path); !errors.Is(err, errNotApproved) {
+		t.Errorf("said no: %v", err)
+	}
+	quiet.ask = func(string) (bool, error) { return true, nil }
+	if err := quiet.check(path); err != nil {
+		t.Fatal(err)
+	}
+	quiet.ask = func(string) (bool, error) { t.Error("asked again"); return false, nil }
+	if err := quiet.check(path); err != nil {
+		t.Error(err)
+	}
+	if !strings.Contains(strings.Join(shown, "\n"), "+ GET https://a.test/") {
+		t.Errorf("shown %q", shown)
+	}
+
+	// The same content, written otherwise, elsewhere.
+	elsewhere := writeConfig(t, `{"rules": [{"pathPrefix": "/", "methods": ["GET"], "host": "a.test"}], "image": "i", "$schema": "./clam.schema.json"}`)
+	if err := quiet.check(elsewhere); err != nil {
+		t.Errorf("elsewhere: %v", err)
+	}
+
+	// The agent widens its own rules.
+	shown = nil
+	if err := os.WriteFile(path, []byte(`{"image": "i", "rules": [{"host": "a.test", "methods": ["GET", "POST"], "pathPrefix": "/"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	quiet.ask = nil
+	if err := quiet.check(path); !errors.Is(err, errNotApproved) || !strings.Contains(err.Error(), "changed since") {
+		t.Errorf("changed: %v", err)
+	}
+	quiet.ask = func(string) (bool, error) { return true, nil }
+	if err := quiet.check(path); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(shown, "\n")
+	if !strings.Contains(got, "- GET https://a.test/") || !strings.Contains(got, "+ GET,POST https://a.test/") {
+		t.Errorf("shown %s", got)
+	}
+	if err := quiet.check(""); err != nil {
+		t.Errorf("no config: %v", err)
+	}
+}
+
+// What counts as a change: any value but $schema, a preset's rules as clam
+// has them, and a file the config points to; not how the file is written.
+func TestEffective(t *testing.T) {
+	path := writeConfig(t, `{"image": "i", "presets": [{"name": "github-read"}]}`)
+	raw, _ := os.ReadFile(path)
+	c, err := parseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := effectiveOf(path, raw, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(base.content), "{repo}") {
+		t.Errorf("preset not in %s", base.content)
+	}
+
+	before := presets
+	t.Cleanup(func() { presets = before })
+	presets = fstest.MapFS{"presets/github-read.json": {Data: []byte(`{"rules": [{"host": "api.github.com", "methods": ["GET", "POST"], "pathPrefix": "/"}]}`)}}
+	widened, err := effectiveOf(path, raw, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if widened.hash == base.hash {
+		t.Error("a preset that lets more is the same")
+	}
+	lines := strings.Join(changes(base.content, widened), "\n")
+	if !strings.Contains(lines, "rules of preset github-read") || !strings.Contains(lines, "+ GET,POST https://api.github.com/") {
+		t.Errorf("%s", lines)
+	}
+	presets = before
+
+	dir := filepath.Dir(path)
+	settings := filepath.Join(dir, "team.json")
+	os.WriteFile(settings, []byte(`{"permissions": {"allow": ["Bash(ls)"]}}`), 0o644)
+	one, err := effectiveOf(path, raw, c, []string{"team.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(settings, []byte(`{"permissions": {"allow": ["Bash(ls)", "Bash(npm publish:*)"]}}`), 0o644)
+	two, err := effectiveOf(path, raw, c, []string{"team.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.hash == two.hash || one.hash == base.hash {
+		t.Error("the file pointed to does not count")
+	}
+	if lines := strings.Join(changes(one.content, two), "\n"); !strings.Contains(lines, "file team.json") || !strings.Contains(lines, `+ "Bash(npm publish:*)"`) {
+		t.Errorf("%s", lines)
+	}
+	if _, err := effectiveOf(path, raw, c, []string{"gone.json"}); err == nil {
+		t.Error("a missing file pointed to read")
+	}
+
+	reformatted := writeConfig(t, "{\n  \"presets\": [ {\"name\": \"github-read\"} ],\n  \"image\": \"i\",\n  \"$schema\": \"x\"\n}")
+	raw, _ = os.ReadFile(reformatted)
+	if e, _ := effectiveOf(path, raw, c, nil); e.hash != base.hash {
+		t.Error("written otherwise, it changed")
+	}
+}
+
+// Every value of a config shows in what it allows, so two that differ never
+// read the same.
+func TestSections(t *testing.T) {
+	path := writeConfig(t, `{
+		"image": "alpine", "env": {"LANG": "C"}, "pidsMax": 10,
+		"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x", "credential": "c"}],
+		"credentials": [{"name": "c", "host": "a.test", "kind": "bearer", "fromEnv": "C"}],
+		"allow": {"urls": ["https://u.test/a"], "hosts": ["h.test"]},
+		"privateHosts": ["git.corp.test"],
+		"mcpServers": {
+			"docs": {"type": "http", "url": "https://d.test/mcp", "tools": ["s"]},
+			"local": {"type": "stdio", "command": "x", "rules": [{"host": "l.test", "methods": ["POST"], "pathPrefix": "/"}]}
+		}
+	}`)
+	e, err := readEffective(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(changes(nil, e), "\n")
+	for _, want := range []string{
+		"+ GET https://a.test/x credential=c", "+ c  fromEnv=C  host=a.test  kind=bearer",
+		"allow.urls\n  + https://u.test/a", "allow.hosts\n  + h.test", "privateHosts\n  + git.corp.test",
+		"+ docs  tools=[s]  type=http  url=https://d.test/mcp", "rules of MCP server local\n  + POST https://l.test/",
+		"+ env.LANG  C", "+ image  alpine", "+ pidsMax  10",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
+// With -repo, the clam.json read is that of this checkout when its origin is
+// that repository; one that is not read is refused, saying why.
+func TestRepoConfigPath(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	gitIn := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+	}
+	checkout := func(origin, config string) string {
+		dir := t.TempDir()
+		gitIn(dir, "init", "-q")
+		if origin != "" {
+			gitIn(dir, "remote", "add", "origin", origin)
+		}
+		if config != "" {
+			os.WriteFile(filepath.Join(dir, "clam.json"), []byte(config), 0o644)
+		}
+		os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+		return dir
+	}
+	mine := checkout("git@github.com:Acme/App.git", `{}`)
+	mine, _ = filepath.EvalSymlinks(mine)
+	for _, c := range []struct {
+		name, cwd, repo string
+		want            string // "" for none; "!" for refused
+	}{
+		{"origin matches", mine, "acme/app", filepath.Join(mine, "clam.json")},
+		{"from a folder of it", filepath.Join(mine, "sub"), "acme/app", filepath.Join(mine, "clam.json")},
+		{"https origin", checkout("https://github.com/acme/app", `{}`), "acme/app", "found"},
+		{"another repository", mine, "acme/other", "!"},
+		{"another host", checkout("https://git.corp.test/acme/app.git", `{}`), "acme/app", "!"},
+		{"its own host", checkout("https://git.corp.test/acme/app.git", `{"repo": {"host": "git.corp.test", "kind": "gitlab"}}`), "acme/app", "found"},
+		{"no origin", checkout("", `{}`), "acme/app", "!"},
+		{"no clam.json", checkout("git@github.com:acme/other.git", ""), "acme/app", ""},
+		{"no checkout, no clam.json", t.TempDir(), "acme/app", ""},
+	} {
+		got, err := repoConfigPath(c.cwd, c.repo)
+		switch {
+		case c.want == "!":
+			if err == nil || !strings.Contains(err.Error(), "not read") {
+				t.Errorf("%s: %q, %v", c.name, got, err)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.want == "found" && got == "", c.want != "found" && got != c.want:
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	bare := t.TempDir()
+	os.WriteFile(filepath.Join(bare, "clam.json"), []byte(`{}`), 0o644)
+	if _, err := repoConfigPath(bare, "acme/app"); err == nil || !strings.Contains(err.Error(), "no git checkout") {
+		t.Errorf("no checkout: %v", err)
+	}
+}
+
+func TestOriginWhere(t *testing.T) {
+	for remote, want := range map[string]string{
+		"git@github.com:acme/app.git":           "github.com/acme/app",
+		"github.com:acme/app":                   "github.com/acme/app",
+		"https://github.com/acme/app.git":       "github.com/acme/app",
+		"https://user@GitHub.com/acme/app/":     "github.com/acme/app",
+		"ssh://git@gitlab.com:22/g/sub/app.git": "gitlab.com/g/sub/app",
+		"/srv/git/app.git":                      "",
+		"file:///srv/git/app.git":               "",
+		"./app":                                 "",
+		"https://github.com/":                   "",
+	} {
+		got, ok := originWhere(remote)
+		if ok != (want != "") || got != want {
+			t.Errorf("%q: %q, %v; want %q", remote, got, ok, want)
+		}
+	}
+}
+
+// Where each command reads clam.json from, by its options.
+func TestLocate(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "clam.json"), []byte(`{}`), 0o644)
+	empty := t.TempDir()
+	for _, c := range []struct {
+		l    locate
+		want string
+	}{
+		{locate{cwd: empty}, ""},
+		{locate{cwd: dir}, filepath.Join(dir, "clam.json")},
+		{locate{cwd: empty, dir: dir}, filepath.Join(dir, "clam.json")},
+		{locate{cwd: dir, dir: empty}, ""},
+		{locate{cwd: dir, configSet: true}, ""},
+		{locate{cwd: empty, configSet: true, config: filepath.Join(dir, "clam.json")}, filepath.Join(dir, "clam.json")},
+	} {
+		if got, err := c.l.path(); err != nil || got != c.want {
+			t.Errorf("%+v: %q, %v; want %q", c.l, got, err, c.want)
+		}
+	}
+}

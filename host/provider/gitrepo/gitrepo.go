@@ -17,7 +17,7 @@ import (
 
 // Kind is what a kind of git host, GitHub or GitLab, has of its own.
 type Kind struct {
-	// Name is how clam.json and `clam key` name it: "github", "gitlab".
+	// Name is how clam.json and the keychain name it: "github", "gitlab".
 	Name string
 	// Host is its public host, where a repository is unless set.
 	Host string

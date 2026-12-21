@@ -1,12 +1,26 @@
 # clam.json の構造
 
-`clam.json` は、サンドボックスが何で、どこへ届いてよいかを書くファイル。`clam run` と `clam mcp login` は `-config`（既定は `clam.json`）で、`clam claude` と `clam antigravity` は `-config` を付けた時だけ読む。読み手は `cmd/clam/config.go` と `cmd/clam/stdio.go`。
+`clam.json` は、サンドボックスが何で、どこへ届いてよいかを書くファイル。読み手は `cmd/clam/config.go` と `cmd/clam/stdio.go`。
+
+## どの clam.json を読むか
+
+`clam run`、`clam claude`、`clam antigravity`、`clam login`、`clam logout`、`clam approve` は同じ順で選ぶ（`cmd/clam/locate.go`）。
+
+1. `-config file` があればそのファイル。`-config ''` なら読まない。
+2. `-dir folder` があれば `folder/clam.json`。
+3. `-repo name` があれば、今いる git のチェックアウトの origin が `name` のリポジトリ（`clam.json` の `repo` のホストで比べる）のときだけ、その一番上の `clam.json`。origin が別のリポジトリ、origin がない、チェックアウトの外、のどれかで読むはずの `clam.json` があれば、理由を言って失敗する。
+4. それ以外は `./clam.json`。
+5. 2〜4 のファイルがなければ `clam.json` なしで動く。`clam run` は `image` が要るので失敗する。
+
+`clam resume` は、作ったときに選んだファイルを読み直す。
+
+サンドボックスを始める前に、選んだ `clam.json` の中身が承認済みかを確かめる。承認していない中身なら、端末では差分を見せて聞き、`-p` や端末のないときは `clam approve -config <パス>` を言って失敗する。何が変更にあたるか、承認の置き場所は [team-config.md](team-config.md#承認)。
 
 ## 読み方の決まり
 
 - JSON の値は 1 つだけ。知らないフィールドがあると読み込みは失敗する（綴り間違いで rule や上限が黙って抜けないように）。
 - 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam antigravity` ではそれも既定のイメージがある。
-- 資格情報の値はファイルに書かない。`fromEnv` が名指す clam 自身の環境変数から読み、値はゲートウェイ VM にだけ渡る。エージェントにも MCP サーバーにも見えない。
+- 資格情報の値はファイルに書かない。`fromEnv` が名指す clam 自身の環境変数か、各自のキーチェーン（`clam login`）から読み、値はゲートウェイ VM にだけ渡る。エージェントにも MCP サーバーにも見えない。
 
 ## エディタで使う
 
@@ -115,7 +129,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 
 | 形 | 出どころ |
 | --- | --- |
-| `{"from": "keychain"}`（書かない時も同じ） | `GITHUB_TOKEN` か `GITLAB_TOKEN`（`github.com` と `gitlab.com` のリポジトリだけ）、なければキーチェーン（`clam key set github owner/name`、`clam key set gitlab group/name`。`github.com` と `gitlab.com` 以外ならホストを名前の後に付ける）、それもなく push するなら聞く |
+| `{"from": "keychain"}`（書かない時も同じ） | `GITHUB_TOKEN` か `GITLAB_TOKEN`（`github.com` と `gitlab.com` のリポジトリだけ）、なければキーチェーン（`clam login repo owner/name` が置く。名前は `github owner/name`、`gitlab group/name`。`github.com` と `gitlab.com` 以外ならホストが名前の前に付く）、それもなく push するなら聞く |
 | `{"fromEnv": "VAR"}` | clam 自身の環境変数 `VAR`。空や未設定なら読み込みは失敗する |
 | `{"from": "git-credential"}` | この Mac の git の資格情報ヘルパー（gh、glab、osxkeychain など）が `https://<host>/<name>.git` に返すもの（`git credential fill`）。ヘルパーが期限（`password_expiry_utc`）を返す時だけ、期限の前に取り直し、ホストが 401 を返した fetch と push を新しい値が来るまで最大 240 秒止める。返さなければサンドボックスを始める時に 1 回取るだけ |
 
@@ -128,7 +142,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 | `kind` | 文字列 | 付け方。下の表 |
 | `user` | 文字列 | `basic` のユーザー名。`:` は使えない。`basic` 以外では書かない |
 | `header` | 文字列 | `header` と `header-and-bearer` のヘッダー名（英数字と `-`）。それ以外では書かない |
-| `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する |
+| `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する。書かなければキーチェーンの `credential-<name>-<host>`（`clam login credential <name>` が置く）、それもなければ聞く |
 | `holdSeconds` | 整数 | 書けない（0 でも読み込みは失敗する）。401 で待たせる秒数は、clam が値を更新する資格情報にだけ clam が付ける |
 
 | `kind` | 付け方 |
@@ -152,11 +166,11 @@ Streamable HTTP で届くサーバー。名前は英数字・`_`・`-`（先頭�
 | --- | --- | --- |
 | `url` | 文字列 | `https://host/path`。ポート・ユーザー・クエリ・フラグメント・エスケープなし、ホストは小文字 |
 | `tools` | 文字列の配列 | 呼んでよいツール。ほかの `tools/call` は拒否する |
-| `token.fromEnv` | 文字列 | `token` を書くなら必須。トークンを持つ環境変数。その変数が空か未設定ならキーチェーン（`clam key set mcp <name>`）、それもなければ聞く |
+| `token.fromEnv` | 文字列 | トークンを持つ環境変数。書かないか、その変数が空か未設定ならキーチェーンの `mcp-<name>-<url のホスト>`（`clam login mcp <name>` が置く）、それもなければ聞く |
 | `token.header` | 文字列 | トークンを入れるヘッダー。なければ `Authorization: Bearer` |
 | `oauth` | オブジェクト | OAuth で認可する。`token` とはどちらか一方 |
 | `oauth.clientId` | 文字列 | クライアント登録を受け付けないサーバー向けの、利用者が登録したクライアント |
-| `oauth.clientSecret.fromEnv` | 文字列 | `clientSecret` を書くなら必須。`clientId` の secret を持つ環境変数。その変数が空か未設定ならキーチェーン（`clam key set mcp-client <name>`）、それもなければ聞く。`clientId` が必要 |
+| `oauth.clientSecret.fromEnv` | 文字列 | `clientSecret` を書くなら必須。`clientId` の secret を持つ環境変数。その変数が空か未設定ならキーチェーンの `mcp-client-<name>-<url のホスト>`（`clam login mcp <name>` が置く）、それもなければ聞く。`clientId` が必要 |
 | `oauth.scope` | 文字列 | 求めるスコープ |
 | `oauth.callbackPort` | 整数 | ブラウザが戻ってくる 127.0.0.1 のポート。既定は 33418 |
 
@@ -196,11 +210,11 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
 - `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
 
-`clam mcp login` がファイルを読む時に見るのは、知らないフィールド、2 つ目の JSON 値、リモートの MCP サーバーの形だけ。`presets` や `credentials` は展開も確認もしないので、`-repo` を使う preset があってもよい。
+`clam login`、`clam logout`、`clam approve` がファイルを読む時は、資格情報の値を探さない。見るのは、知らないフィールド、2 つ目の JSON 値、MCP サーバー・`tools`・`privateHosts`・`repo` の形、`presets` の名前。preset は展開しないので、`-repo` を使う preset があってもよい。
 
-リモートの MCP サーバーの `url` は、トークンを手に入れた後（環境変数・キーチェーン・入力、OAuth ならブラウザでの認可の後）、サンドボックスを始める前に確かめる。`clam mcp login` はこれを見ない。
+リモートの MCP サーバーの `url` は、トークンを手に入れた後（環境変数・キーチェーン・入力、OAuth ならブラウザでの認可の後）、サンドボックスを始める前に確かめる。`clam login` はこれを見ない。
 
-サンドボックスを始める時に拒否されるもの。ほかの rule が足された後に確かめるので、エラーの `rule <n>` は `-repo` の rule、ハーネスの rule、MCP サーバーの rule を前に数えた番号で、`clam.json` の中の位置とは一致しないことがある。`clam mcp login` はファイルを読むだけなので、これらは見ない:
+サンドボックスを始める時に拒否されるもの。ほかの rule が足された後に確かめるので、エラーの `rule <n>` は `-repo` の rule、ハーネスの rule、MCP サーバーの rule を前に数えた番号で、`clam.json` の中の位置とは一致しないことがある。`clam login` はファイルを読むだけなので、これらは見ない:
 
 - rule と credential の各表の形に合わない値（大文字のホスト、小文字のメソッド、`/` で始まらないパス、種類の合わないフィールドなど）
 - 1 つの資格情報を 2 つの送り主の rule が使う
