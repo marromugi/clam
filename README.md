@@ -16,9 +16,9 @@ bin/clam run -dir ./project -- ./agent.sh
 
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
-| | `-repo owner/name` | `-dir folder` |
+| | `-repo owner/name` (or `group/sub/name` on GitLab) | `-dir folder` |
 | --- | --- | --- |
-| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there — what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your excludes file name — even if git tracks it; where git's settings would leave out less, more is left out. No `.git` goes in, nor any other git folder, so the command has the files but no history, remotes or credentials of the repository. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
+| The workspace is | a clone of the repository, on GitHub, GitLab or a host of either kind that `clam.json`'s `repo` names, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there — what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your excludes file name — even if git tracks it; where git's settings would leave out less, more is left out. No `.git` goes in, nor any other git folder, so the command has the files but no history, remotes or credentials of the repository. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
 | It may reach | that repository, to fetch; with `-push`, to push to whatever the token may write | what `clam.json` says |
 | Its work goes | with `-push`, to a new branch `clam/<time>-<number>` when the command ends, what it did not commit included; it also stays in the kept sandbox | to the kept sandbox; the folder it came from is not touched |
 
@@ -48,6 +48,12 @@ container build -t clam-git:latest images/git
 bin/clam run -config examples/github.json -repo owner/name -push -- /bin/sh -c 'date > clam-test.txt'
 ```
 
+`examples/gitlab.json` does the same for a GitLab of your company's, with the token the git on this Mac already uses for it (`glab auth login`, or any credential helper):
+
+```bash
+bin/clam run -config examples/gitlab.json -repo group/sub/name -push -- /bin/sh -c 'date > clam-test.txt'
+```
+
 `images/git` makes `clam-git:latest`, an Alpine with `git`. `--build-arg PACKAGES="nodejs npm"` adds other Alpine packages.
 
 Before using `-push`:
@@ -69,10 +75,10 @@ bin/clam claude -repo owner/name -push -p "fix the failing test"
 
 With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
 
-- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. Both stay in the gateway VM.
+- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` (`GITLAB_TOKEN` on GitLab) a token for the repository, needed for `-push` and private ones, unless `clam.json`'s `repo` says where else it comes from. Both stay in the gateway VM.
 - With no API key in the environment, clam uses Claude Code's `apiKeyHelper` setting: a shell command that prints a key or a token. clam runs it on this Mac, gives what it prints to the gateway VM, and runs it again every five minutes, or as `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` says. `-key-helper "command"` names one for this run alone, and comes before the environment. The setting is read from `~/.claude/settings.json` and the organization's `managed-settings.json`, never from the repository or folder, which could otherwise run commands here.
 - A Claude plan (Pro, Max and the like) is used in place of an API key with a token `claude setup-token` prints, in `CLAUDE_CODE_OAUTH_TOKEN` or kept by `clam key set claude-subscription`. It stays in the gateway VM too, and comes after an API key from the same place, and after an `apiKeyHelper`, as in Claude Code. What Claude Code asks the model, with `-p` too, counts toward the plan's usage limits, so `-p` prints no price.
-- A key that is in none of these is taken from the macOS keychain. One that is not there either is asked for, and kept if you say so. `clam key set anthropic` and `clam key set github owner/name` put one there or replace it, and `clam key delete` takes it out. A GitHub token is kept for one repository and used for no other. Any program you run on this Mac can read what is kept, as it can read the environment.
+- A key that is in none of these is taken from the macOS keychain. One that is not there either is asked for, and kept if you say so. `clam key set anthropic` and `clam key set github owner/name` (or `gitlab group/name`) put one there or replace it, and `clam key delete` takes it out. A repository's token is kept for that repository and used for no other. Any program you run on this Mac can read what is kept, as it can read the environment.
 - No `clam.json` is needed. One given with `-config` adds to what the sandbox may reach: a package registry, for example. Without it that is the model, the key's organization settings for Claude Code, and the repository.
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none. With a plan's token, what that code asks counts toward the plan's limits too, under the plan's terms: the gateway cannot tell which program in the VM sent a request.
 - Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.
@@ -120,12 +126,12 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   "memoryMiB": 4096,
   "pidsMax": 1024,
   "env": {"LANG": "C.UTF-8"},
-  "repo": {"credential": "github"},
+  "repo": {"host": "github.com", "kind": "github", "token": {"fromEnv": "GITHUB_TOKEN"}},
   "rules": [
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
   "credentials": [
-    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"}
+    {"name": "search", "host": "search.example.com", "kind": "bearer", "fromEnv": "SEARCH_TOKEN"}
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
   "mcpServers": {
@@ -140,7 +146,17 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 }
 ```
 
-`repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+`repo` says where `-repo` is and where its token comes from; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+
+#### repo
+
+- `host` is the repository's host: `github.com` unless set, or `gitlab.com` for `"kind": "gitlab"`.
+- `kind` is `github` or `gitlab`. It may be left out for `github.com` and `gitlab.com`, and is needed for any other host. It says how a token is sent (Basic, as `x-access-token` or `oauth2`), whether `-repo` may be nested (`group/sub/name`, GitLab only), and how the keychain names the token.
+- `token` is where the token comes from:
+  - nothing, or `{"from": "keychain"}`: `GITHUB_TOKEN` or `GITLAB_TOKEN`, else the keychain, one token for each repository (`clam key set github owner/name`, `clam key set gitlab group/name`, with the host after the name when it is not `github.com` or `gitlab.com`), else asked for when the command pushes;
+  - `{"fromEnv": "VAR"}`: the variable `VAR` of clam's own environment;
+  - `{"from": "git-credential"}`: what `git credential fill` gives on this Mac for `https://<host>/<name>.git`, from whatever credential helpers your git uses (gh, glab, osxkeychain, your company's). It runs outside any repository, with no prompt in the terminal; a helper may open the browser. Such a token is often good for more than this repository, but the gateway adds it only to this repository's fetches and pushes. When the helper says when the token expires (`password_expiry_utc`), clam asks again ahead of that, and a fetch or push the host refuses with 401 is held for up to 240 seconds while clam asks for a new one; otherwise the token is taken once, when the sandbox starts.
+- A `host` other than `github.com` and `gitlab.com` may be on a private network this Mac reaches, such as over a VPN: the gateway reaches that host, and only it, at a private address (10/8, 172.16/12, 192.168/16, fc00::/7) its name resolves to. Loopback, link-local and other addresses stay refused, and every other host stays public only. The audit record keeps which host this is.
 
 `mcpServers` are remote MCP servers, reached over Streamable HTTP (`"type": "http"`), named as the agent sees them. Each gets a rule for its URL's path alone, not the rest of its host, which lets the agent call the `tools` listed and no other. `clam claude` and `clam antigravity` tell the agent's harness of each server's URL, and nothing of its token: that stays in the gateway VM, which adds it as `Authorization: Bearer`, or in the header `token.header` names. The token comes from the variable `token.fromEnv` names, else from the macOS keychain (`clam key set mcp docs`), else it is asked for. A server that takes no token has no `token`. The URL is https, with no port, query or fragment.
 

@@ -32,7 +32,9 @@ CONSTANTS
     GatewaySplit,        \* the gateway runs as three processes: a front per sender that parses
                          \* the agent's bytes (no credentials, no network), a judge that applies
                          \* the rules and adds credentials (no network), and a connector that
-                         \* dials (no credentials, private addresses refused)
+                         \* dials (no credentials, private addresses refused but for the repo's host)
+    PrivateForRepoOnly,  \* the connector reaches a private address only for the repository's
+                         \* own host, a name the host's policy gives it
     SearchGranularity,   \* "url" | "domain": what a search-result link allows
     PromptGranularity,   \* "url" | "domain": what a link in the user's prompt allows
     PromptFromHost,      \* prompt links reach the gateway from the host, not through the VM
@@ -82,7 +84,9 @@ PathsOf(h) ==
 
 Links == UNION {{<<h, p>> : p \in PathsOf(h)} : h \in Hosts}
 
-\* Private services, reachable only through the host's network.
+\* Private services, reachable only through the host's network. The
+\* repository's host, github here, may be at a private address too; the
+\* connector reaches it there, and only it.
 PrivateHosts == {"internal"}
 
 \* Hosts that, asked in a request, act for its sender: fetch a URL, call an
@@ -307,13 +311,14 @@ TakeGateway(s) ==
     /\ UNCHANGED <<dyn, given, recorderUp>>
 
 \* With the credential-holding part taken, the agent sends what it likes. Split,
-\* it still goes out only through the connector, which refuses private addresses.
+\* it still goes out only through the connector, which refuses private addresses
+\* but for the repository's host.
 \* Data rides in the body only: once credentials are known every leak is already
 \* open, and what is checked under this breach is where requests reach and which
 \* credentials they carry.
 GatewaySend(s) ==
     /\ s \in broken
-    /\ \E h \in (IF GatewaySplit THEN Hosts \ PrivateHosts ELSE Hosts),
+    /\ \E h \in (IF GatewaySplit /\ PrivateForRepoOnly THEN Hosts \ PrivateHosts ELSE Hosts),
           m \in {"GET", "POST"}, d \in {"src", None},
           c \in (known[s] \cap Creds) \cup {None} :
        \E p \in PathsOf(h) :

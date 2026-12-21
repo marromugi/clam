@@ -1,26 +1,30 @@
-package github
+package gitrepo
 
 import (
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"clam/host/sandbox"
 )
 
+// gh is a kind as github.Kind has it.
+var gh = Kind{Name: "github", Host: "github.com", User: "x-access-token", Env: "GITHUB_TOKEN", Token: "a GitHub token"}
+
 func TestRepoValidate(t *testing.T) {
-	for _, r := range []Repo{{Name: "me/a.b-c_d"}, {Name: "me/x", Ref: "release/1.2"}, {Name: "me/x", Credential: "c", Branch: "clam/a"}, {Name: "me/x", Credential: "c", Branch: "main"}} {
+	for _, r := range []Repo{{Kind: gh, Name: "me/a.b-c_d"}, {Kind: gh, Name: "me/x", Ref: "release/1.2"}, {Kind: gh, Name: "me/x", Credential: "c", Branch: "clam/a"}, {Kind: gh, Name: "me/x", Credential: "c", Branch: "main"}} {
 		if err := r.Validate(); err != nil {
 			t.Errorf("%+v: %v", r, err)
 		}
 	}
 	for _, r := range []Repo{
-		{}, {Name: "me"}, {Name: "me/x/y"}, {Name: "me/.."}, {Name: "../x"}, {Name: "me/x.git"}, {Name: "me/x?y"}, {Name: "https://github.com/me/x"},
-		{Name: "me/x", Ref: "--upload-pack=x"}, {Name: "me/x", Ref: "a b"},
-		{Name: "me/x", Credential: "c", Branch: "clam/a b"}, {Name: "me/x", Branch: "clam/a"},
+		{Kind: gh}, {Kind: gh, Name: "me"}, {Kind: gh, Name: "me/x/y"}, {Kind: gh, Name: "me/.."}, {Kind: gh, Name: "../x"}, {Kind: gh, Name: "me/x.git"}, {Kind: gh, Name: "me/x?y"}, {Kind: gh, Name: "https://github.com/me/x"},
+		{Kind: gh, Name: "me/x", Ref: "--upload-pack=x"}, {Kind: gh, Name: "me/x", Ref: "a b"},
+		{Kind: gh, Name: "me/x", Credential: "c", Branch: "clam/a b"}, {Kind: gh, Name: "me/x", Branch: "clam/a"},
 	} {
 		if r.Validate() == nil {
 			t.Errorf("%+v: accepted", r)
@@ -38,10 +42,10 @@ func TestRepoApply(t *testing.T) {
 	for _, c := range []struct {
 		repo  Repo
 		token string
-	}{{Repo{Name: "me/x"}, ""}, {Repo{Name: "me/x", Branch: "clam/a"}, "t0ken"}} {
+	}{{Repo{Kind: gh, Name: "me/x"}, ""}, {Repo{Kind: gh, Name: "me/x", Branch: "clam/a"}, "t0ken"}} {
 		spec := base()
 		if c.token != "" {
-			if err := c.repo.UseToken(&spec, c.token); err != nil {
+			if err := c.repo.UseToken(&spec, c.token, 0); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -64,8 +68,8 @@ func TestRepoApply(t *testing.T) {
 		t.Errorf("%d rules allow a push, want one, for the repository with a branch", pushes)
 	}
 
-	spec, r := base(), Repo{Name: "me/x"}
-	if r.UseToken(&spec, "a b") == nil || r.Credential != "" || len(spec.Credentials)+len(spec.Secrets) != 0 {
+	spec, r := base(), Repo{Kind: gh, Name: "me/x"}
+	if r.UseToken(&spec, "a b", 0) == nil || r.Credential != "" || len(spec.Credentials)+len(spec.Secrets) != 0 {
 		t.Errorf("a token no header can carry: %+v, %+v", r, spec)
 	}
 }
@@ -161,5 +165,61 @@ func TestCloneScript(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// gl is a kind as gitlab.Kind has it.
+var gl = Kind{Name: "gitlab", Host: "gitlab.com", User: "oauth2", Nested: true, Env: "GITLAB_TOKEN", Token: "a GitLab token"}
+
+// A GitLab repository may be nested, on its own host: its rules, URL,
+// credential and key are for that host and path.
+func TestGitLab(t *testing.T) {
+	r := Repo{Kind: gl, Host: "git.corp.test", Name: "group/sub/x", Branch: "clam/a"}
+	spec := base()
+	if err := r.UseToken(&spec, "glpat-x", HoldSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Validate(); err != nil {
+		t.Error(err)
+	}
+	if c := spec.Credentials[0]; c.Name != "clam-gitlab" || c.Host != "git.corp.test" || c.User != "oauth2" || c.HoldSeconds != HoldSeconds {
+		t.Errorf("credential %+v", c)
+	}
+	for _, rule := range spec.Rules {
+		if rule.Host != "git.corp.test" || !strings.HasPrefix(rule.PathPrefix, "/group/sub/x.git/") || rule.Credential != "clam-gitlab" {
+			t.Errorf("rule %+v", rule)
+		}
+	}
+	if spec.PrivateHost != "git.corp.test" {
+		t.Errorf("private host %q", spec.PrivateHost)
+	}
+	public := base()
+	if err := (Repo{Kind: gl, Name: "group/x"}).Apply(&public); err != nil || public.PrivateHost != "" {
+		t.Errorf("gitlab.com: private host %q, %v", public.PrivateHost, err)
+	}
+	if !slices.Contains(spec.Command, "https://git.corp.test/group/sub/x.git") {
+		t.Errorf("command %q", spec.Command)
+	}
+	for r, want := range map[Repo]string{
+		{Kind: gl, Name: "Group/X"}:                      "gitlab group/x",
+		{Kind: gl, Host: "git.corp.test", Name: "g/s/x"}: "gitlab git.corp.test/g/s/x",
+		{Kind: gh, Name: "Me/X"}:                         "github me/x",
+		{Kind: gh, Host: "ghe.corp.test", Name: "me/x"}:  "github ghe.corp.test/me/x",
+	} {
+		if k := r.Key(); k.Name != want || k.Env != r.Kind.Env {
+			t.Errorf("%+v: key %+v, want %q", r, k, want)
+		}
+	}
+	for _, r := range []Repo{
+		{Kind: gl, Name: "x"}, {Kind: gl, Name: "g/../x"}, {Kind: gl, Name: "g//x"}, {Kind: gl, Name: "g/x.git"}, {Kind: gl, Name: "-g/x"},
+		{Kind: gl, Host: "Git.corp", Name: "g/x"}, {Kind: gl, Host: "git.corp:8443", Name: "g/x"}, {Kind: gl, Host: "10.0.0.1", Name: "g/x"},
+		{Kind: gh, Name: "g/s/x"}, {Name: "g/x"},
+	} {
+		if r.ValidName() == nil {
+			t.Errorf("%+v: accepted", r)
+		}
 	}
 }

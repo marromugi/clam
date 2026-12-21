@@ -82,6 +82,8 @@ type Spec struct {
 	Rules       []policy.Rule
 	Credentials []policy.Credential
 	Secrets     []protocol.Secret
+	// PrivateHost is the one host the gateway may reach at a private address.
+	PrivateHost string
 	// Grant is in effect before the agent starts. Its sender is the agent.
 	Grant protocol.Grant
 
@@ -178,6 +180,7 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 		Connector:   policy.Identity{UID: 803, GID: 803},
 		Rules:       s.Rules,
 		Credentials: s.Credentials,
+		PrivateHost: s.PrivateHost,
 	}
 	var servers []policy.Server
 	for i, m := range s.Servers {

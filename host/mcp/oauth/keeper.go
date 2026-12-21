@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"clam/host/credential"
@@ -76,7 +74,7 @@ func (k *Keeper) Login(ctx context.Context) (Token, error) {
 // renew returns a token other than refused, as Token does; login skips to
 // the browser.
 func (k *Keeper) renew(ctx context.Context, refused string, login bool) (Token, error) {
-	unlock, err := lockFile(ctx, filepath.Join(k.LockDir, "mcp-oauth-"+k.Name+".lock"))
+	unlock, err := credential.Lock(ctx, filepath.Join(k.LockDir, "mcp-oauth-"+k.Name+".lock"))
 	if err != nil {
 		return Token{}, err
 	}
@@ -106,7 +104,7 @@ func (k *Keeper) renew(ctx context.Context, refused string, login bool) (Token, 
 	}
 	// Every server's browser comes back to a port of its own only if
 	// clam.json says so: one login at a time takes it.
-	unlockPort, err := lockFile(ctx, filepath.Join(k.LockDir, fmt.Sprintf("mcp-oauth-callback-%d.lock", k.CallbackPort)))
+	unlockPort, err := credential.Lock(ctx, filepath.Join(k.LockDir, fmt.Sprintf("mcp-oauth-callback-%d.lock", k.CallbackPort)))
 	if err != nil {
 		return Token{}, err
 	}
@@ -207,33 +205,4 @@ func (k *Keeper) Refused() { k.Renewer().Refused() }
 // credential.Renewer.Keep does.
 func (k *Keeper) Keep(ctx context.Context, t Token, give func(context.Context, string) error) {
 	k.Renewer().Keep(ctx, t.Credential(), give)
-}
-
-// lockFile locks the file at path, which it makes if need be, until the
-// returned func is called; it waits for another process's lock until ctx
-// ends.
-func lockFile(ctx context.Context, path string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			f.Close()
-			return nil, fmt.Errorf("lock %s: %w", path, err)
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, fmt.Errorf("lock %s: %w", path, ctx.Err())
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
 }

@@ -20,7 +20,7 @@ Run from the repository root. Needs Java and `tla2tools.jar` (`TLA2TOOLS=<path>`
 | `CredOnlyToBound` | a credential goes only to the host it is bound to |
 | `SenderIsOrigin` | the gateway applies the rules of the sender (agent or MCP server, in its sandbox) that really sent the request. In the code the MCP server is a stdio server of `clam.json`: `TestAgentVM` shows each sender's requests named by its own listener, `TestSendersKeepTheirOwn` that the gateway keeps each to its own rules and credentials |
 | `NoWriteWithoutRule` | a POST reaches a host only under a static rule of the sender |
-| `NoPrivateReach` | private hosts are never reached |
+| `NoPrivateReach` | private hosts are never reached. The repository's own host may be at a private address; it is a host of the agent's rules, not one of these |
 | `DynFromTrustedSources` | every dynamic GET entry came from the user, from search results, or from a granted URL's redirect on its own host |
 | `HostRunsNothingFromVm` | the host runs no command a VM chose, such as the one that prints a key |
 | `StaysInSandbox` | an agent never holds or uses another sandbox's credential, nor is judged by another sandbox's rules |
@@ -38,13 +38,14 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | A host in an MCP server's rules is a data sink | `McpHostsAreSinks = TRUE` | `mcp-hosts-not-sinks` | `NoDataLeak` |
 | The gateway refuses a request asking a host to act for the sender: fetch a URL, call an MCP server, run code (a model API's server tools are one kind) | `RefuseActing = TRUE` | `acting-passed` | `NoDataLeak` |
 | The VM cannot choose the command the host runs for a key (`apiKeyHelper` is taken from the user's settings, never a project's) | `VmChoosesKeyCommand = FALSE` | `vm-chooses-key-cmd` | `HostRunsNothingFromVm` |
-| The gateway tells the host of a refused credential by its name alone; the host renews only a credential it gave that gateway, by refreshing or opening the authorization page of the server it configured, at most once a minute, and asks no more than once a second (`sandbox.Refused`, `host/mcp/renew.go`) | `RefusalNamesOnly = TRUE` | `refusal-says-more` | `HostRunsNothingFromVm` |
+| The gateway tells the host of a refused credential by its name alone; the host renews only a credential it gave that gateway, by refreshing or opening the authorization page of the server it configured, at most once a minute, and asks no more than once a second (`sandbox.Refused`, `credential.Renew` in `host/credential/source.go`) | `RefusalNamesOnly = TRUE` | `refusal-says-more` | `HostRunsNothingFromVm` |
 | The host's terminal gets only what draws in the window (`host/terminal/filter.go`) | `TerminalFiltered = TRUE` | `terminal-unfiltered` | `TerminalStaysInWindow` |
 | Credentialed hosts do not reflect request headers back | `EchoHosts = {}` | `cred-host-echoes` | `NoSecretInVm` |
 | A search-result link allows one URL, not its domain | `SearchGranularity = "url"` | `search-by-domain` | `NoDataLeak` |
 | A link in the user's prompt allows one URL, not its domain | `PromptGranularity = "url"` | `prompt-by-domain` | `NoDataLeak` |
 | Prompt links reach the gateway from the host, not through the VM | `PromptFromHost = TRUE` | `prompt-through-vm` | `DynFromTrustedSources` |
 | Links to private hosts are never allowed | `FilterPrivateDyn = TRUE` | `private-links-kept` | `NoPrivateReach` |
+| The connector reaches a private address only for the repository's own host, which the host's policy names (`privateHost`); loopback, link-local and the like never (`gateway.Private`). It shows only once the judge is taken, so its case takes the judge too | `PrivateForRepoOnly = TRUE` | `gateway-judge-private-any` | `NoPrivateReach` |
 | Dynamically allowed hosts are opened, not passed through | `DynPassthrough = FALSE` | `dyn-passthrough` | `NoDataLeak` |
 | A name is resolved only once the request is allowed | `ResolveAfterCheck = TRUE` | `resolve-before-check` | `NoDnsLeak` |
 | Copying into the VM skips what the host's `.gitignore` names | `CopyInHonorsIgnore = TRUE` | `copy-in-env` | `NoSecretInVm` |

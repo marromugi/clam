@@ -122,19 +122,25 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 	}
 	loopback := netip.MustParseAddr("127.0.0.1")
 	conn := &gateway.Connector{
+		// A GitLab of its own on a private network, as clam.json's repo may
+		// name.
+		PrivateHost: "git.corp.test",
 		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
 			switch host {
 			case "example.com", "docs.test", "www.docs.test", "evil.test", "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com":
 				return []netip.Addr{loopback}, nil
 			case "internal.test":
 				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+			case "git.corp.test":
+				return []netip.Addr{netip.MustParseAddr("10.20.0.5")}, nil
 			}
 			return nil, &net.DNSError{Err: "no such host", Name: host}
 		},
 		Reachable: func(a netip.Addr) bool { return a == loopback || gateway.Public(a) },
 		DialAddr: func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "tcp", netip.AddrPortFrom(a.Addr(), upAddr.Port()).String())
+			// Every address the connector lets through is the upstream's.
+			return d.DialContext(ctx, "tcp", netip.AddrPortFrom(loopback, upAddr.Port()).String())
 		},
 	}
 	go conn.Serve(listen("connector.sock"))

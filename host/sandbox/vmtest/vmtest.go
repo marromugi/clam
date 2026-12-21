@@ -26,6 +26,7 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/gitrepo"
 	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/internal/linuxbuild"
@@ -157,7 +158,7 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 		Env:     []string{"PATH=/usr/bin:/bin", "HOME=" + sandbox.Home},
 		PidsMax: 128, MemoryMiB: 512,
 	}
-	if err := (github.Repo{Name: "octocat/Hello-World"}).Apply(&spec); err != nil {
+	if err := (gitrepo.Repo{Kind: github.Kind, Name: "octocat/Hello-World"}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	prepare(t, ctx, b, dir, &spec)
@@ -184,7 +185,7 @@ func TestRepo(t *testing.T, b backend.Backend, image string) {
 	// Resumed, the clone and what the command left are there.
 	again := spec
 	again.Command = []string{"/bin/sh", "-c", `cat mine.txt; git log --oneline | wc -l`}
-	if err := (github.Repo{Name: "octocat/Hello-World"}).Apply(&again); err != nil {
+	if err := (gitrepo.Repo{Kind: github.Kind, Name: "octocat/Hello-World"}).Apply(&again); err != nil {
 		t.Fatal(err)
 	}
 	s, err = sandbox.Start(ctx, b, again)

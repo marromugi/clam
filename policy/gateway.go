@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -26,6 +27,10 @@ type Gateway struct {
 	// it is sent.
 	Rules       []Rule       `json:"rules"`
 	Credentials []Credential `json:"credentials,omitempty"`
+	// PrivateHost is the one host the connector may reach at a private
+	// address, one of those the name resolves to: the repository's, on a
+	// network only the host's reaches.
+	PrivateHost string `json:"privateHost,omitempty"`
 }
 
 // Credential is something the gateway adds to a sender's requests that the
@@ -151,6 +156,10 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("%s: uid %d is %s's", name, id.UID, other)
 		}
 		uids[id.UID] = name
+	}
+	if _, err := netip.ParseAddr(g.PrivateHost); err == nil || g.PrivateHost != strings.ToLower(g.PrivateHost) ||
+		strings.ContainsAny(g.PrivateHost, ":/[]") {
+		return fmt.Errorf("privateHost %q: want a host name in lower case", g.PrivateHost)
 	}
 	credentialHost := map[string]string{}
 	for i, c := range g.Credentials {

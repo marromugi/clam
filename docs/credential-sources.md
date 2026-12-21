@@ -46,7 +46,7 @@ type Source interface {
 | --- | --- | --- | --- |
 | 固定 | clam の環境変数、なければキーチェーン（`credential.Keys`） | しない | `credential.Static` |
 | clam の OAuth | キーチェーンに置いたトークン。refresh token で更新し、だめならブラウザで承認 | する | `oauth.Keeper` |
-| ホストのコマンド | ホストで動かすコマンドの出力 | する | Claude Code の apiKeyHelper（`claude.Helper`）。手順 2 の `git-credential` |
+| ホストのコマンド | ホストで動かすコマンドの出力 | する | Claude Code の apiKeyHelper（`claude.Helper`）、`git credential fill`（`credential.GitCredential`） |
 
 固定の値は拒まれても新しくならないので、`Get` に `refused` として自分の値を渡されたらエラーを返す。
 
@@ -55,7 +55,7 @@ type Source interface {
 更新する出どころを持つ資格情報は、サンドボックスが動いている間 `credential.Renewer` が新しく保つ。
 
 - 期限のある値は `RenewAt` に更新する。期限の `Ahead` 前、または発行から期限までの半分のうち、早い方。`Ahead` が 0 なら期限ちょうど。
-- 決まった時間ごとに更新する出どころ（apiKeyHelper）は、`Get` が返す値の期限を「今 + その時間」にし、`Ahead` を 0 にする。出どころが期限を知っていれば（OAuth、`password_expiry_utc`）それを使う。
+- 決まった時間ごとに更新する出どころ（apiKeyHelper）は、`Get` が返す値の期限を「今 + その時間」にし、`Ahead` を 0 にする。出どころが期限を知っていれば（OAuth、git の `password_expiry_utc`）それを使う。
 - ゲートウェイから「拒まれた」と聞いたら、すぐ `Get(ctx, 拒まれた値)` で更新する。続けて聞いたら、前の更新から `Apart` 空ける。
 - 更新に失敗したら、`Retry`（0 なら `Apart`）後にもう一度試す。それまでは前の値のまま。拒まれて始めた更新は、`Apart` 後に、成功するまで拒まれたものとして試す。
 - 値を得たら、毎回ゲートウェイに渡す。渡せなかったら、更新の失敗として扱う。
@@ -76,7 +76,7 @@ type Source interface {
 
 - 待たせる間に、資格情報の名前をホストに伝え、新しい値が来たら送り直す。送るたびに `decision` を記録する。送り主が先に去れば送り直さない。
 - `holdSeconds` はホストだけが付ける。付けるのは、更新する出どころを持ち、`credential.Renew` に渡す資格情報のうち、拒まれたら更新すると決めたものだけ。clam.json の `credentials` には書けない（書けば設定の読み込みで拒む）。直らない値でリクエストを待たせても、時間が過ぎるだけだから。
-- 長さは出どころが更新にかかる時間で決める。ユーザーがブラウザで承認する OAuth は 240 秒（`mcp.HoldSeconds`）。
+- 長さは出どころが更新にかかる時間で決める。ユーザーがブラウザで承認する OAuth は 240 秒（`mcp.HoldSeconds`）。git の helper もブラウザを開くことがあるので 240 秒（`gitrepo.HoldSeconds`）。
 - grant で通るリクエストには資格情報が付かないので、待たない。
 
 時間内に新しい値が来なかったときの答え:
@@ -123,28 +123,72 @@ apiKeyHelper の鍵（`clam-anthropic`）には `holdSeconds` を付けない。
 
 コマンドを選ぶ順（`-key-helper`、`ANTHROPIC_API_KEY` があればなし、managed-settings.json、`~/.claude/settings.json`。プロジェクトの設定は読まない）は `claude.KeyHelper` のまま。
 
-## 手順 2: `git-credential` の出どころ
+## `repo` と `git-credential` の出どころ
 
-`repo` が GitLab や社内の git ホストに届くように、ホストの `git credential fill` を出どころにする。glab、gh、osxkeychain、社内の helper のどれでも、ユーザーが git に設定したものがそのまま使える。
+`repo` は GitHub と GitLab のどちらのリポジトリにも、社内のホストにも届く。
 
-手順 2 で足すのは次だけで、枠組みは変えない。
+### `repo` の形
 
-- `Source` の実装 1 つ。
-- clam.json の `repo` から、それを作る設定。`repo` の形はユーザーが作り直している最中なので、そちらに合わせる。
+clam.json の `repo`:
 
-出どころの動き:
+| 項目 | 意味 |
+| --- | --- |
+| `host` | リポジトリのホスト。既定は `github.com`。`kind` が `gitlab` なら `gitlab.com` |
+| `kind` | `github` か `gitlab`。ホストが `github.com` か `gitlab.com` なら省ける。それ以外のホストでは要る |
+| `token` | トークンの出どころ。下の表 |
 
-- `Get(ctx, "")`: ホストで `git credential fill` を動かす。入力は `protocol=https` と `host=<repo のホスト>`（helper が `useHttpPath` を見るなら `path` も）。出力の `password` が値、`username` が basic の利用者名、`password_expiry_utc` があれば期限。期限がなければ、拒まれたときだけ更新する。
-- `Get(ctx, refused)`: 拒まれた値を `git credential reject` で helper に伝えてから、もう一度 `fill` する。`fill` が同じ値を返したらエラー。
-- `approve` は呼ばない。ホストは送った結果を知らず、`fill` が返した値を保存し直す必要もない。
+`kind` が決めること（`gitrepo.Kind`。`host/provider/github` と `host/provider/gitlab` が持つ）:
+
+| | github | gitlab |
+| --- | --- | --- |
+| basic の利用者名 | `x-access-token` | `oauth2` |
+| `-repo` の形 | `owner/name` | `group/name`、`group/sub/name` |
+| 環境変数 | `GITHUB_TOKEN` | `GITLAB_TOKEN` |
+| キーチェーンの名前 | `github owner/name` | `gitlab group/name` |
+
+キーチェーンの名前は、ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、名前の前にホストが付く（`gitlab git.corp.example/group/name`）。リポジトリごとに 1 つ。
+
+clone と push のスクリプトと rule は `host/provider/gitrepo` が両方の kind に共通で持つ。資格情報の名前は `clam-<kind>`。
+
+`token` の出どころ:
+
+| `token` | 出どころ | 更新 |
+| --- | --- | --- |
+| なし、または `{"from": "keychain"}` | kind の環境変数、なければキーチェーン、なければ push するときだけ聞く（`credential.Keys`） | しない |
+| `{"fromEnv": "VAR"}` | clam の環境変数 `VAR` | しない |
+| `{"from": "git-credential"}` | ホストの `git credential fill` | 期限があればする |
+
+`clam run`、`clam claude`、`clam antigravity` のどれも同じ順で探す。
+
+### `git-credential` の出どころ
+
+`credential.GitCredential`。ホストの `git credential fill` が返すトークンを使う。gh、glab、osxkeychain、社内の helper など、ユーザーが git に設定したものがそのまま使える。明示して選んだときだけ使う。
+
+- 入力は `protocol=https`、`host=<host>`、`path=<name>.git`。git は `credential.useHttpPath` がなければ `path` を helper に渡さない。
+- 出力の `password` が値、`password_expiry_utc` があれば期限。`username` は `reject` のときに渡すだけで、付け方は kind の利用者名。
+- `/` で動かす。リポジトリの中で動かさないので、リポジトリ自身の設定が helper を足すことはない。ユーザーとシステムの git 設定は読む。
 - `GIT_TERMINAL_PROMPT=0` で動かし、端末でパスワードを聞かせない。helper がブラウザを開くのは構わない。
+- 最初の `fill` はサンドボックスを作る前に動かし、stderr をユーザーに見せる。後の `fill` と `reject` は自分のセッション（Setsid）で動かし、1 分で切る。サンドボックスの端末に触れない。
+- `Get(ctx, refused)` は、拒まれた値を `git credential reject` で helper に伝えてから、もう一度 `fill` する。同じ値が返ればエラー。
+- `approve` は呼ばない。ホストは送った結果を知らない。
 - ホストごとにファイルロックを取り、同じホストの `fill` と `reject` を clam のプロセス間で 1 つずつにする。
-- 付け方は basic（git が使う形）。
-- `holdSeconds` は、helper がブラウザで承認を待つことがあるので、OAuth と同じ程度にする。
 
-決まっていないこと:
+更新するかは、最初の `fill` で決める。
 
-- 社内の GitLab が私的アドレスにある場合。ゲートウェイのコネクタは公開アドレスにしかつながない（`guest/gateway/connector.go` の `Public`）。`repo` のホストだけ私的アドレスを許すかは、ユーザーが決める。許さなければ、手順 2 で届くのは公開アドレスのホストだけ。
+- `password_expiry_utc` があれば、`Renewer`（`Ahead` 5 分、`Apart` 1 分）で期限の前に新しくし、資格情報に `holdSeconds` 240（`gitrepo.HoldSeconds`）を付ける。401 は他の更新する資格情報と同じく待たせ、その間に `reject` と `fill` をする。
+- なければ、サンドボックスの始めに 1 度取るだけ。更新も、401 で待たせることもしない。
+
+helper が返すトークンは、このリポジトリより広く使えることが多い（gh や glab のトークンはアカウントのすべてのリポジトリに届く）。それでもゲートウェイは、このリポジトリの fetch と push の rule にしか付けない。
+
+### 私的アドレスにあるホスト
+
+社内の GitLab は、Mac から VPN などでしか届かない私的アドレスにあることがある。ゲートウェイの connector は、`repo` のホストにだけ私的アドレスを許す。
+
+- ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、`gitrepo.Repo.Apply` がそのホストをゲートウェイの policy の `privateHost` にする。rule やエージェントは広げられない。
+- connector は、そのホスト名への接続に限り、その名前が引けた私的アドレス（`gateway.Private`: 10/8、172.16/12、192.168/16、fc00::/7）にもつなぐ。IP アドレスを直に名指しした接続には許さない。
+- ループバック、リンクローカル（169.254.0.0/16、クラウドのメタデータのアドレスを含む）、マルチキャスト、未指定のアドレス、100.64.0.0/10 などは、このホストでも拒む。
+- 他のホストは今までどおり公開アドレスだけ。
+- judge は起動時に記録する rule の記録（`audit.Rules`）に `privateHost` を入れる。記録できなければ何も送らないので、許しが記録より先に効くことはない。
 
 ## 対象外
 

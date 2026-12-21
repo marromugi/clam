@@ -51,6 +51,8 @@ type End struct {
 type Rules struct {
 	Rules       []policy.Rule `json:"rules"`
 	Credentials []string      `json:"credentials"`
+	// PrivateHost is the host the gateway may reach at a private address.
+	PrivateHost string `json:"privateHost,omitempty"`
 }
 
 // Grant is what a sender was let GET beyond its rules.

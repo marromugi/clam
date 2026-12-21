@@ -26,6 +26,8 @@ import (
 type Judge struct {
 	Rules       []policy.Rule
 	Credentials []policy.Credential
+	// PrivateHost is the connector's, which the record keeps with the rules.
+	PrivateHost string
 	// Dial opens a connection through Connector.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// TLS is the client TLS config for upstreams; nil is the system's.
@@ -337,7 +339,7 @@ func (j *Judge) record(ctx context.Context, e audit.Entry) (uint64, error) {
 	}
 	j.rulesMu.Lock()
 	if !j.rulesKept {
-		rules := audit.Rules{Rules: j.Rules, Credentials: []string{}}
+		rules := audit.Rules{Rules: j.Rules, Credentials: []string{}, PrivateHost: j.PrivateHost}
 		for _, c := range j.Credentials {
 			rules.Credentials = append(rules.Credentials, c.Name)
 		}

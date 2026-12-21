@@ -131,3 +131,74 @@ func TestRetried(t *testing.T) {
 		t.Errorf("cancelled: %v after %d calls", err, calls)
 	}
 }
+
+// The repository's host alone is dialed at a private address, one its name
+// resolves to; loopback, link-local and the rest stay refused even for it,
+// and every other host stays public only.
+func TestConnectorPrivateHost(t *testing.T) {
+	names := map[string][]string{
+		"git.corp.test":   {"10.20.0.5"},
+		"other.corp.test": {"10.20.0.6"},
+		"v6.corp.test":    {"fd12::5"},
+	}
+	var dialed []string
+	c := &Connector{
+		PrivateHost: "git.corp.test",
+		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			var out []netip.Addr
+			for _, a := range names[host] {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
+		},
+		DialAddr: func(_ context.Context, a netip.AddrPort) (net.Conn, error) {
+			dialed = append(dialed, a.String())
+			c, _ := net.Pipe()
+			return c, nil
+		},
+	}
+	conn, err := c.dial(t.Context(), "git.corp.test:443")
+	if err != nil {
+		t.Fatalf("the repository's host: %v", err)
+	}
+	conn.Close()
+	if !slices.Equal(dialed, []string{"10.20.0.5:443"}) {
+		t.Errorf("dialed %q", dialed)
+	}
+	c.PrivateHost = "v6.corp.test"
+	if conn, err := c.dial(t.Context(), "v6.corp.test:443"); err != nil {
+		t.Errorf("fc00::/7: %v", err)
+	} else {
+		conn.Close()
+	}
+
+	c.PrivateHost = "git.corp.test"
+	dialed = nil
+	refused := []string{"other.corp.test:443", "10.20.0.5:443", "v6.corp.test:443"}
+	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "0.0.0.0", "224.0.0.1", "100.64.0.1", "::ffff:127.0.0.1"} {
+		names["git.corp.test"] = []string{"10.20.0.5", a}
+		if _, err := c.dial(t.Context(), "git.corp.test:443"); err == nil {
+			t.Errorf("the repository's host at %s: dialed", a)
+		}
+	}
+	for _, hostport := range refused {
+		if _, err := c.dial(t.Context(), hostport); err == nil {
+			t.Errorf("%s: dialed", hostport)
+		}
+	}
+	if len(dialed) != 0 {
+		t.Errorf("dialed %q", dialed)
+	}
+}
+
+func TestPrivate(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"10.1.2.3": true, "172.16.0.1": true, "192.168.65.1": true, "fd00::1": true, "::ffff:10.0.0.1": true,
+		"127.0.0.1": false, "169.254.169.254": false, "fe80::1": false, "0.0.0.0": false, "224.0.0.1": false,
+		"100.64.0.1": false, "93.184.215.14": false, "::": false,
+	} {
+		if got := Private(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("Private(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}
