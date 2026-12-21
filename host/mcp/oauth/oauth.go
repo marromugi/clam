@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"clam/host/credential"
 )
 
 // Server is a remote MCP server whose credential is OAuth's.
@@ -72,13 +74,12 @@ type Token struct {
 	Expires time.Time `json:"expires"`
 }
 
-// renewAt is when t is renewed: ahead before it expires, or halfway through
-// its life when that is shorter; zero when it does not expire.
-func (t Token) renewAt(ahead time.Duration) time.Time {
-	if t.Expires.IsZero() {
-		return time.Time{}
-	}
-	return t.Expires.Add(-min(ahead, t.Expires.Sub(t.Issued)/2))
+// renewAt is when t is renewed, as credential.Value.RenewAt says.
+func (t Token) renewAt(ahead time.Duration) time.Time { return t.Credential().RenewAt(ahead) }
+
+// Credential is t as a credential.Source gives it.
+func (t Token) Credential() credential.Value {
+	return credential.Value{Secret: t.Value, Issued: t.Issued, Expires: t.Expires}
 }
 
 // tokens are what a token endpoint answers.

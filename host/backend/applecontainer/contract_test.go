@@ -39,6 +39,10 @@ func TestTools(t *testing.T) {
 	sandboxvm.TestTools(t, New(), image())
 }
 
+func TestGoogleCloud(t *testing.T) {
+	sandboxvm.TestGoogleCloud(t, New(), image())
+}
+
 func TestMCP(t *testing.T) {
 	sandboxvm.TestMCP(t, New(), image())
 }

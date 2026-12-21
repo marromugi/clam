@@ -1,0 +1,6 @@
+# Only host/tool, which images/ mounts, goes to the builder. The builder
+# takes a folder back only once its parent is.
+*
+!host/
+host/*
+!host/tool/

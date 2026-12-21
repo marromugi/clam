@@ -17,6 +17,8 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/gitlab"
+	"clam/host/provider/gitrepo"
 	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/policy"
@@ -183,7 +185,7 @@ func TestGit(t *testing.T) {
 		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"}}).ServeHTTP(w, r)
 	})
 	spec := sandbox.Spec{Command: []string{"true"}}
-	if err := (github.Repo{Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}).Apply(&spec); err != nil {
+	if err := (gitrepo.Repo{Kind: github.Kind, Host: "example.com", Name: "me/mine", Credential: "git", Branch: "clam/work"}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	p := startBefore(t, upstream, spec.Rules,
@@ -445,5 +447,94 @@ func TestGeminiAPI(t *testing.T) {
 	}
 	if n := len(p.seen.list()); n != 1 {
 		t.Errorf("upstream got %d requests, want 1", n)
+	}
+}
+
+// TestGitLabGit has the real git clone and push a nested repository on a
+// GitLab of its own host through the gateway, with the token as GitLab takes
+// it, Basic as oauth2.
+func TestGitLabGit(t *testing.T) {
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
+	if _, serr := os.Stat(backend); err != nil || serr != nil {
+		t.Skip("no git-http-backend")
+	}
+	root, work := t.TempDir(), t.TempDir()
+	git := func(dir string, args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+			"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com"}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	must := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := git(dir, args...)
+		if err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	must(root, "init", "-q", "--bare", "-b", "main", "group/sub/x.git")
+	must(filepath.Join(root, "group/sub/x.git"), "config", "http.receivepack", "true")
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, _ := r.BasicAuth(); user != "oauth2" || pass != "glpat-s3cret" {
+			w.Header().Set("WWW-Authenticate", "Basic")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"}}).ServeHTTP(w, r)
+	})
+	spec := sandbox.Spec{Command: []string{"true"}}
+	repo := gitrepo.Repo{Kind: gitlab.Kind, Host: "git.corp.test", Name: "group/sub/x", Branch: "clam/work"}
+	if err := repo.UseToken(&spec, "glpat-s3cret", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	p := startBefore(t, upstream, spec.Rules, spec.Credentials...)
+	p.give(t, spec.Secrets[0].Credential, spec.Secrets[0].Value)
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			s, err := p.dial(t.Context(), "agent")
+			if err != nil {
+				c.Close()
+				return
+			}
+			go protocol.Pipe(c, s)
+		}
+	}()
+	caFile := filepath.Join(work, "ca.pem")
+	if err := os.WriteFile(caFile, p.caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must(work, "config", "--global", "http.proxy", "http://"+l.Addr().String())
+	must(work, "config", "--global", "http.sslCAInfo", caFile)
+
+	must(work, "clone", "-q", "https://git.corp.test/group/sub/x.git", "x")
+	clone := filepath.Join(work, "x")
+	if err := os.WriteFile(filepath.Join(clone, "f"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must(clone, "add", "f")
+	must(clone, "commit", "-q", "-m", "work")
+	must(clone, "push", "-q", "origin", "HEAD:clam/work")
+	if got := must(root, "-C", "group/sub/x.git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/clam/work\n" {
+		t.Errorf("refs after the push: %q", got)
+	}
+	if out, _ := exec.Command("grep", "-rlE", "glpat-s3cret|oauth2", work).Output(); len(out) > 0 {
+		t.Errorf("the token reached %s", out)
 	}
 }

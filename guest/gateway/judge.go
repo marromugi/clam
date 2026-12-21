@@ -26,6 +26,8 @@ import (
 type Judge struct {
 	Rules       []policy.Rule
 	Credentials []policy.Credential
+	// PrivateHosts are the connector's, which the record keeps with the rules.
+	PrivateHosts []string
 	// Dial opens a connection through Connector.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// TLS is the client TLS config for upstreams; nil is the system's.
@@ -175,7 +177,9 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 
 	started := time.Now()
 	resp, seq, err := j.sendKept(out, d)
-	if err == nil && rule.MCP && resp.StatusCode == http.StatusUnauthorized {
+	// A 401 is held for whatever rule adds a credential the host renews
+	// (docs/credential-sources.md).
+	if err == nil && rule.Credential != "" && resp.StatusCode == http.StatusUnauthorized {
 		if c, ok := j.credential(rule.Credential); ok && c.HoldSeconds > 0 {
 			resp.Body.Close()
 			j.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
@@ -269,7 +273,8 @@ func (j *Judge) sendKept(out *http.Request, d audit.Decision) (*http.Response, u
 	return resp, seq, err
 }
 
-// hold has the host renew c, which the upstream refused as used, and sends
+// hold has the host renew c, which the upstream refused as used, unless it
+// has already replaced used, and sends
 // req again with each new value until the upstream takes one, each time kept
 // as d. It returns the last response, the seq of the decision it answers, and
 // when that was sent; seq is 0 when the response is the gateway's own. A
@@ -280,12 +285,24 @@ func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c polic
 	defer cancel()
 	for {
 		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
-		j.refused.add(c.Name)
-		if err := j.secrets.await(wait, c.Name, used); err != nil {
+		// A refusal of a value already replaced is not the new one's: the
+		// request is sent again with that one at once.
+		given, ok := j.secrets.givenAs(c.Name, used)
+		if ok {
+			j.refused.add(c.Name, given)
+		} else {
+			given = 0
+		}
+		if err := j.secrets.await(wait, c.Name, given); err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("its sender left while it was held; not sent again")
 			}
 			log.Printf("judge: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
+			if !rule.MCP {
+				return gatewayResponse(http.StatusServiceUnavailable, fmt.Sprintf("clam: %s refused the credential clam adds for it (HTTP 401), "+
+					"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
+					"the user may have to approve it there. Try again once they have.", req.Host, c.HoldSeconds)), 0, time.Time{}, nil
+			}
 			return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401), "+
 				"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
 				"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), 0, time.Time{}, nil
@@ -330,7 +347,7 @@ func (j *Judge) record(ctx context.Context, e audit.Entry) (uint64, error) {
 	}
 	j.rulesMu.Lock()
 	if !j.rulesKept {
-		rules := audit.Rules{Rules: j.Rules, Credentials: []string{}}
+		rules := audit.Rules{Rules: j.Rules, Credentials: []string{}, PrivateHosts: j.PrivateHosts}
 		for _, c := range j.Credentials {
 			rules.Credentials = append(rules.Credentials, c.Name)
 		}

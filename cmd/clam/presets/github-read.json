@@ -1,0 +1,10 @@
+{
+  "$schema": "../schema/preset.schema.json",
+  "rules": [
+    {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/issues"},
+    {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/pulls"},
+    {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/commits"},
+    {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/check-runs"},
+    {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/actions/runs"}
+  ]
+}

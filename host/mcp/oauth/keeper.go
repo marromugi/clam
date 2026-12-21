@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
+
+	"clam/host/credential"
 )
 
 // Store keeps values by name, as the keychain does.
@@ -42,8 +42,8 @@ type Keeper struct {
 	LoginWait time.Duration
 
 	meta        *metadata
-	refusedOnce sync.Once
-	refused     chan struct{}
+	renewerOnce sync.Once
+	r           *credential.Renewer
 }
 
 // Defaults for Keeper.
@@ -74,7 +74,7 @@ func (k *Keeper) Login(ctx context.Context) (Token, error) {
 // renew returns a token other than refused, as Token does; login skips to
 // the browser.
 func (k *Keeper) renew(ctx context.Context, refused string, login bool) (Token, error) {
-	unlock, err := lockFile(ctx, filepath.Join(k.LockDir, "mcp-oauth-"+k.Name+".lock"))
+	unlock, err := credential.Lock(ctx, filepath.Join(k.LockDir, "mcp-oauth-"+k.Name+".lock"))
 	if err != nil {
 		return Token{}, err
 	}
@@ -104,7 +104,7 @@ func (k *Keeper) renew(ctx context.Context, refused string, login bool) (Token, 
 	}
 	// Every server's browser comes back to a port of its own only if
 	// clam.json says so: one login at a time takes it.
-	unlockPort, err := lockFile(ctx, filepath.Join(k.LockDir, fmt.Sprintf("mcp-oauth-callback-%d.lock", k.CallbackPort)))
+	unlockPort, err := credential.Lock(ctx, filepath.Join(k.LockDir, fmt.Sprintf("mcp-oauth-callback-%d.lock", k.CallbackPort)))
 	if err != nil {
 		return Token{}, err
 	}
@@ -179,99 +179,21 @@ func (k *Keeper) keep(t tokens) error {
 	return k.Store.Set(k.key("access"), string(b))
 }
 
-// Refused tells k that the server refused its token. It never waits.
-func (k *Keeper) Refused() {
-	select {
-	case k.refusedChan() <- struct{}{}:
-	default:
-	}
+// Get returns a token not yet due for renewal other than refused, as Token
+// does: k is the credential.Source of the server's token.
+func (k *Keeper) Get(ctx context.Context, refused string) (credential.Value, error) {
+	t, err := k.renew(ctx, refused, false)
+	return t.Credential(), err
 }
 
-func (k *Keeper) refusedChan() chan struct{} {
-	k.refusedOnce.Do(func() { k.refused = make(chan struct{}, 1) })
-	return k.refused
-}
-
-// Keep gives each new token to give until ctx ends: one renewed ahead of t's
-// expiry, and one renewed when Refused says t was refused, no sooner than
-// Apart after the last such renewal.
-func (k *Keeper) Keep(ctx context.Context, t Token, give func(context.Context, string) error) {
-	refused := k.refusedChan()
-	var last time.Time // of the last renewal a refusal asked for
-	pending := false   // a refusal waits for Apart to pass
-	for {
-		var wake <-chan time.Time
-		switch {
-		case pending:
-			wake = time.After(time.Until(last.Add(k.Apart)))
-		case !t.Expires.IsZero():
-			wake = time.After(time.Until(t.renewAt(k.Ahead)))
+// Renewer keeps the server's token current while a sandbox runs; k's Ahead,
+// Apart and Say are read the first time it is asked for.
+func (k *Keeper) Renewer() *credential.Renewer {
+	k.renewerOnce.Do(func() {
+		k.r = &credential.Renewer{
+			Source: k, Ahead: k.Ahead, Apart: k.Apart,
+			Failed: func(err error, _ bool) { k.Say(fmt.Sprintf("MCP server %s: %v", k.Name, err)) },
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-refused:
-			pending = true
-			if time.Since(last) < k.Apart {
-				continue
-			}
-		case <-wake:
-		}
-		var next Token
-		var err error
-		if pending {
-			last = time.Now()
-			next, err = k.renew(ctx, t.Value, false)
-		} else {
-			next, err = k.renew(ctx, "", false)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			k.Say(fmt.Sprintf("MCP server %s: %v", k.Name, err))
-			// Tried again after Apart: a refusal stays pending, and an
-			// expiry is put off.
-			if !pending {
-				t.Issued, t.Expires = time.Now(), time.Now().Add(2*k.Apart)
-			}
-			continue
-		}
-		pending = false
-		if next.Value != t.Value {
-			if err := give(ctx, next.Value); err != nil {
-				k.Say(fmt.Sprintf("MCP server %s: give the gateway its new token: %v", k.Name, err))
-			}
-		}
-		t = next
-	}
-}
-
-// lockFile locks the file at path, which it makes if need be, until the
-// returned func is called; it waits for another process's lock until ctx
-// ends.
-func lockFile(ctx context.Context, path string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			f.Close()
-			return nil, fmt.Errorf("lock %s: %w", path, err)
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, fmt.Errorf("lock %s: %w", path, ctx.Err())
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
+	})
+	return k.r
 }

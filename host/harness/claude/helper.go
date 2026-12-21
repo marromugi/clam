@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"clam/host/credential"
 	"clam/host/provider/anthropic"
 	"clam/protocol"
 )
@@ -139,41 +140,44 @@ func (h *Helper) run(ctx context.Context, show io.Writer, attr *syscall.SysProcA
 	return key, nil
 }
 
-// Refresh gives a new key each time the last has had its time, until ctx ends.
-// While the command fails the last key stays, and it is tried more often.
-func (h *Helper) Refresh(ctx context.Context, give func(context.Context, string) error) {
+// Get runs the command for a key that lasts the helper's time: h is the
+// credential.Source of the API key.
+func (h *Helper) Get(ctx context.Context, refused string) (credential.Value, error) {
+	key, err := h.next(ctx)
+	if err != nil {
+		return credential.Value{}, err
+	}
+	if key == refused {
+		return credential.Value{}, errors.New("apiKeyHelper printed the key that was refused")
+	}
+	return h.value(key), nil
+}
+
+// value is key, got now.
+func (h *Helper) value(key string) credential.Value {
+	now := time.Now().Round(0)
+	return credential.Value{Secret: key, Issued: now, Expires: now.Add(h.ttl)}
+}
+
+// renewer asks for a new key each time the last has had its time. While the
+// command fails the last key stays, it is tried more often, and the log is
+// told once.
+func (h *Helper) renewer() *credential.Renewer {
 	const retry = 30 * time.Second
-	// By the clock on the wall, which goes on while the Mac sleeps.
-	due := time.Now().Round(0).Add(h.ttl)
-	tick := time.NewTicker(min(h.ttl, 2*time.Second))
-	defer tick.Stop()
-	failing := false
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-		if time.Now().Round(0).Before(due) {
-			continue
-		}
-		key, err := h.next(ctx)
-		if err == nil {
-			err = give(ctx, key)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		wait := h.ttl
-		if err != nil {
-			wait = min(wait, retry)
-			if !failing {
+	return &credential.Renewer{
+		Source: h, Apart: min(h.ttl, retry), Retry: min(h.ttl, retry),
+		Failed: func(err error, again bool) {
+			if !again {
 				log.Printf("clam: no new API key, going on with the last: %v", err)
 			}
-		}
-		failing = err != nil
-		due = time.Now().Round(0).Add(wait)
+		},
 	}
+}
+
+// Renewed is the API key as credential.Renew keeps it current, from key,
+// which the helper printed last.
+func (h *Helper) Renewed(key string) credential.Renewed {
+	return anthropic.Renewed(h.renewer(), h.value(key))
 }
 
 // KeyHelper is where the API key comes from, or nil when that is the

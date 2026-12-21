@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,7 +58,7 @@ func TestTakeSecretUnkept(t *testing.T) {
 		Credentials: []policy.Credential{{Name: "token", Host: "example.com", Kind: policy.Bearer}},
 		Audit:       &audit.Memory{Fail: errFull},
 	}
-	if err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: "v"}); err == nil {
+	if _, err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: "v"}); err == nil {
 		t.Error("a secret was taken that could not be kept")
 	}
 	if _, ok := j.secrets.values["token"]; ok {
@@ -91,13 +92,16 @@ func TestDecideKeepsFirst(t *testing.T) {
 		}
 	}
 	kept := &audit.Memory{}
-	j := &Judge{Audit: kept}
+	j := &Judge{Audit: kept, PrivateHosts: []string{"git.corp.test"}}
 	j.Decide(context.Background(), req)
 	j.Decide(context.Background(), req)
 	var kinds []string
 	for _, e := range kept.Entries() {
 		switch {
 		case e.Rules != nil:
+			if !slices.Equal(e.Rules.PrivateHosts, []string{"git.corp.test"}) {
+				t.Errorf("rules kept without the private host: %+v", e.Rules)
+			}
 			kinds = append(kinds, "rules")
 		case e.Decision != nil:
 			kinds = append(kinds, "decision")

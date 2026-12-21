@@ -2,6 +2,9 @@ package anthropic
 
 import (
 	"testing"
+	"time"
+
+	"clam/host/credential"
 
 	"clam/host/sandbox"
 	"clam/policy"
@@ -27,5 +30,15 @@ func TestApply(t *testing.T) {
 	}
 	if (Key{Value: "a b"}).Apply(&sandbox.Spec{}) == nil {
 		t.Error("a key no header can carry accepted")
+	}
+}
+
+// The key is renewed under the credential its rules add, from first, and it
+// does not hold.
+func TestRenewed(t *testing.T) {
+	first := credential.Value{Secret: "k", Expires: time.Now().Add(time.Minute)}
+	r := Renewed(&credential.Renewer{}, first)
+	if r.Name != Rule("POST", "/v1/messages").Credential || r.First != first || r.Holds || r.Renewer == nil {
+		t.Errorf("%+v", r)
 	}
 }

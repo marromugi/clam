@@ -27,7 +27,7 @@ type Agy struct {
 	Model string
 	// Key is what agy calls the Gemini API with. It stays in the gateway VM.
 	Key google.Key
-	// Push tells agy that its work is pushed once it ends, as github.Repo does
+	// Push tells agy that its work is pushed once it ends, as gitrepo.Repo does
 	// with a Branch.
 	Push bool
 	// MCP are remote MCP servers agy is told of, as the spec's agent reaches

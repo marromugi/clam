@@ -25,6 +25,7 @@ import (
 	"clam/audit"
 	hostaudit "clam/host/audit"
 	"clam/host/backend"
+	"clam/host/credential"
 	"clam/host/workspace"
 	"clam/policy"
 	"clam/protocol"
@@ -77,10 +78,18 @@ type Spec struct {
 	// Servers are MCP servers that run in the agent VM, each a sender of its
 	// own, with rules of its own from AllowServer.
 	Servers []Server
+	// CheckImage, when set, is given the image's labels before anything
+	// starts; what it returns ends Start.
+	CheckImage func(labels map[string]string) error
+	// GoogleCloud, when set, is the Google account gcloud and Google's
+	// libraries in the agent find at policy.GoogleCloudAddr.
+	GoogleCloud *policy.GoogleCloud
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
 	Secrets     []protocol.Secret
+	// PrivateHosts are the hosts the gateway may reach at a private address.
+	PrivateHosts []string
 	// Grant is in effect before the agent starts. Its sender is the agent.
 	Grant protocol.Grant
 
@@ -89,9 +98,13 @@ type Spec struct {
 	// lets out, before it does. Start opens it once the sandbox is in its
 	// hands.
 	AuditPath string
-	// Renew keep Secrets current on the host: each runs once the sandbox has
+	// Renew are the Secrets the host keeps current while the sandbox runs,
+	// as the caller of Start has credential.Renew do.
+	Renew []credential.Renewed
+	// Keep keep other Secrets current on the host, each on its own with
+	// give, which hands the gateway a secret: each runs once the sandbox has
 	// started, until its ctx ends, as the caller of Start runs it.
-	Renew []func(ctx context.Context, s *Sandbox)
+	Keep []func(ctx context.Context, give func(context.Context, protocol.Secret) error)
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).
@@ -171,12 +184,13 @@ func (s Spec) secretShown() error {
 // trusting ca.
 func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 	gateway = policy.Gateway{
-		Channel:     policy.Identity{UID: 800, GID: 800},
-		Fronts:      map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
-		Judge:       policy.Identity{UID: 802, GID: 802},
-		Connector:   policy.Identity{UID: 803, GID: 803},
-		Rules:       s.Rules,
-		Credentials: s.Credentials,
+		Channel:      policy.Identity{UID: 800, GID: 800},
+		Fronts:       map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
+		Judge:        policy.Identity{UID: 802, GID: 802},
+		Connector:    policy.Identity{UID: 803, GID: 803},
+		Rules:        s.Rules,
+		Credentials:  s.Credentials,
+		PrivateHosts: s.PrivateHosts,
 	}
 	var servers []policy.Server
 	for i, m := range s.Servers {
@@ -195,7 +209,8 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 		CA:    ca,
 		MCP:   servers,
 
-		Terminal: s.Terminal != nil,
+		Terminal:    s.Terminal != nil,
+		GoogleCloud: s.GoogleCloud,
 	}
 	return gateway, agent
 }
@@ -222,6 +237,15 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 	if spec.AuditPath == "" {
 		return nil, audit.ErrNoRecorder
+	}
+	if spec.CheckImage != nil {
+		labels, err := b.ImageLabels(ctx, spec.Image)
+		if err != nil {
+			return nil, fmt.Errorf("image %s: its labels could not be read: %w", spec.Image, err)
+		}
+		if err := spec.CheckImage(labels); err != nil {
+			return nil, fmt.Errorf("image %s: %w", spec.Image, err)
+		}
 	}
 	s := &Sandbox{}
 	defer func() {
