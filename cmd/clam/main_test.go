@@ -963,3 +963,27 @@ func TestGitLabRepoAndAPI(t *testing.T) {
 		t.Errorf("credentials %+v", spec.Credentials)
 	}
 }
+
+func TestWriteListNone(t *testing.T) {
+	var out strings.Builder
+	if err := writeList(&out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, "No kept sandboxes.") {
+		t.Errorf("writeList(nil) = %q, want it to say there are none", got)
+	}
+}
+
+func TestWriteListSome(t *testing.T) {
+	var out strings.Builder
+	kept := []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"run","dir":"/tmp/p"}`, Bytes: 2048}}
+	if err := writeList(&out, kept); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"NAME", "clam-1a2b3c4d", "2.0 KiB", "run", "/tmp/p"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
