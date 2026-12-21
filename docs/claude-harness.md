@@ -6,19 +6,20 @@
 - 読み取り専用で渡す managed settings
 - ホストの `~/.claude` のうち、何を写すか
 
-資格情報の出どころと更新は `docs/credential-sources.md`、clam.json の各フィールドは `docs/config.md`、監査の記録は `docs/audit-log.md` に従う。
+資格情報の出どころと更新は `docs/credential-sources.md`、clam.json の各フィールドは `docs/config.md`、clam.json の場所と承認は `docs/team-config.md`、監査の記録は `docs/audit-log.md` に従う。
 
 ## clam.json の `claude`
 
 | フィールド | 型 | 既定 | 中身 |
 | --- | --- | --- | --- |
-| `claude.provider` | `type` で種類が決まるオブジェクト | `{"type": "anthropic"}` | モデルの提供元。下の 3 種類 |
+| `claude.provider` | `type` で種類が決まるオブジェクト | `{"type": "anthropic"}` | モデルの提供元。`anthropic` か `gateway` |
 | `claude.managedSettings` | 文字列 | なし | チームの managed settings のファイル。clam.json からの相対パス |
+| `claude.managedClaudeMd` | 文字列 | なし | チームの `CLAUDE.md`。clam.json からの相対パス |
 | `claude.copyUserConfig` | 真偽 | `true` | ホストの `~/.claude` の一部を写すか（「`~/.claude` の写し」） |
 
 `claude.provider` は `cmd/clam/config.go` の `union` と `readKind` で読む。種類のフィールドしか書けず、スキーマ（`cmd/clam/schema/clam.schema.json`）にも `type` ごとに出る。
 
-`clam claude` が clam.json を読むのは、今と同じく `-config` を付けた時だけ。
+`clam claude` が読む clam.json は `docs/team-config.md` の「clam.json の場所」の順で選ぶ（`-config`、`-dir` なら `<folder>/clam.json`、それ以外は `./clam.json`）。読んだ clam.json は承認（`clam approve`）を通る。
 
 ### `"type": "anthropic"`
 
@@ -27,26 +28,6 @@
 ```json
 {"claude": {"provider": {"type": "anthropic"}}}
 ```
-
-### `"type": "vertex"`
-
-Vertex AI の Claude に届く。
-
-| フィールド | 必須 | 中身 |
-| --- | --- | --- |
-| `project` | はい | Google Cloud のプロジェクト ID |
-| `region` | はい | `global`、`us`、`eu`、または `us-east5` のようなリージョン |
-
-```json
-{
-  "claude": {
-    "provider": {"type": "vertex", "project": "acme-ai", "region": "global"},
-    "managedSettings": "claude-managed-settings.json"
-  }
-}
-```
-
-トークンは、ホストで動かす `gcloud auth print-access-token` の出力。ユーザーが gcloud にログインしていることが前提。
 
 ### `"type": "gateway"`
 
@@ -76,12 +57,16 @@ Vertex AI の Claude に届く。
       "baseUrl": "https://llm.corp.example/anthropic",
       "token": {"from": "command", "command": "corp-llm-token"},
       "header": "x-api-key"
-    }
+    },
+    "managedSettings": "claude/managed-settings.json",
+    "managedClaudeMd": "claude/CLAUDE.md"
   }
 }
 ```
 
 ゲートウェイのホストが私的アドレスにあるなら、clam.json の最上位の私的アドレスのホストの一覧（`claude/token-sources-bd6ec9` で作っている。上の例では `privateHosts` と仮に書いた）に入れる。`gateway` は何も足さない。
+
+`baseUrl` が `api.anthropic.com` やモデル API のホスト（`guest/gateway/acting.go` の `modelAPIs`、`modelAPIHosts`）なら、読み込みで拒む。
 
 ## モデルへの経路
 
@@ -89,13 +74,13 @@ Vertex AI の Claude に届く。
 
 ### エージェント VM に入るもの
 
-| | anthropic | vertex | gateway |
-| --- | --- | --- | --- |
-| 代わりの値 | `ANTHROPIC_API_KEY`、プランなら `CLAUDE_CODE_OAUTH_TOKEN` | なし | `header` が `Authorization` なら `ANTHROPIC_AUTH_TOKEN`、`x-api-key` なら `ANTHROPIC_API_KEY`、ほかの名前なら `ANTHROPIC_AUTH_TOKEN` |
-| 経路の環境変数 | なし | `CLAUDE_CODE_USE_VERTEX=1`、`CLAUDE_CODE_SKIP_VERTEX_AUTH=1`、`ANTHROPIC_VERTEX_PROJECT_ID`、`CLOUD_ML_REGION` | `ANTHROPIC_BASE_URL` |
-| 空にする経路の環境変数 | `CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_FOUNDRY`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_VERTEX_BASE_URL` | anthropic の列から `CLAUDE_CODE_USE_VERTEX` を除いたもの | anthropic の列から `ANTHROPIC_BASE_URL` を除いたもの |
-| ゲートウェイが足すもの | 今のまま（x-api-key、Bearer、または両方） | `Authorization: Bearer <gcloud のトークン>` | `header` に本物の値 |
-| rule | 今のまま | 下の「vertex の rule」 | 下の「gateway の rule」 |
+| | anthropic | gateway |
+| --- | --- | --- |
+| 代わりの値 | `ANTHROPIC_API_KEY`、プランなら `CLAUDE_CODE_OAUTH_TOKEN` | `header` が `x-api-key` なら `ANTHROPIC_API_KEY`、それ以外は `ANTHROPIC_AUTH_TOKEN` |
+| 経路の環境変数 | なし | `ANTHROPIC_BASE_URL` |
+| 空にする経路の環境変数 | `ANTHROPIC_BASE_URL`、`CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_FOUNDRY`、`ANTHROPIC_VERTEX_BASE_URL` | anthropic の列から `ANTHROPIC_BASE_URL` を除いたもの |
+| ゲートウェイが足すもの | 今のまま（x-api-key、Bearer、または両方） | `header` に本物の値 |
+| rule | 今のまま | 下の「gateway の rule」 |
 
 どの種類でも次も入れる。今の `spec.Env` にあるもの。
 
@@ -105,66 +90,9 @@ Vertex AI の Claude に届く。
 
 経路の環境変数と上の 3 つ（あわせて「clam の環境変数」と呼ぶ）は、VM のプロセスの環境と、managed settings の `env` の両方に入れる。Claude Code は settings の `env` をプロセスの環境より優先し、managed settings はどの settings よりも優先する。だから、プロジェクトの `.claude/settings.json` やユーザーの settings が経路を変えることはない。空にするものは `""` を入れる（Claude Code の文書が、シェルの値を消す方法として示している）。
 
-`ANTHROPIC_API_KEY` を使う種類では、今と同じく `~/.claude.json` の `customApiKeyResponses` で代わりの値を承認済みにしておく。`ANTHROPIC_AUTH_TOKEN` には承認の確認がない。
+`ANTHROPIC_API_KEY` を使うときは、今と同じく `~/.claude.json` の `customApiKeyResponses` で代わりの値を承認済みにしておく。`ANTHROPIC_AUTH_TOKEN` には承認の確認がない。
 
-`--disallowedTools WebSearch,WebFetch` は今のまま全種類に付ける。
-
-### vertex の rule
-
-ホストはリージョンで決まる。
-
-| `region` | ホスト |
-| --- | --- |
-| `global` | `aiplatform.googleapis.com` |
-| `us`、`eu` | `aiplatform.us.rep.googleapis.com`、`aiplatform.eu.rep.googleapis.com` |
-| それ以外 | `<region>-aiplatform.googleapis.com` |
-
-`region` は `^[a-z]+(-[a-z]+[0-9]+)?$` に合うものだけ受け付ける。
-
-rule は 1 つ。
-
-```go
-policy.Rule{
-	Host:       host,
-	Methods:    []string{"POST"},
-	PathPrefix: "/v1/projects/" + project + "/locations/" + region + "/publishers/anthropic/models",
-	Credential: "clam-vertex",
-}
-```
-
-資格情報 `clam-vertex` は `policy.Bearer`。`project` は `[a-z][a-z0-9-]{4,28}[a-z0-9]`（Google Cloud のプロジェクト ID の形）に合うものだけ受け付ける。`/` や `%` は入らないので、パスの前方一致を越えない。
-
-Claude Code が使う per-model のリージョン（`VERTEX_REGION_CLAUDE_*`）は使わない。clam はそれらを空にし、すべてのモデルが `region` の 1 つのホストに行く。
-
-### vertex のトークン
-
-`host/provider/vertex` の `Source` は、`credential-sources.md` の「ホストのコマンド」の出どころ。
-
-- `gcloud auth print-access-token` を `/` で動かす。出力の前後の空白を除いたものが値。空ならエラー。
-- 最初の 1 回はサンドボックスを作る前に動かし、stderr をユーザーに見せる（再ログインの案内が届くように）。後の更新は自分のセッション（Setsid）で動かし、1 分で切る。
-- gcloud は期限を出力しない。また、手元にあるまだ使えるトークンを返すことがあるので、得た値の残りは 1 時間より短いことがある。そこで期限は「得た時刻 + 10 分」とし（apiKeyHelper と同じ決まった時間ごとの更新）、`Ahead` は 0 にする。拒まれたら、すぐ取り直す。
-- `holdSeconds` は付けない。Claude API の鍵と同じく、401 は Claude Code に返り、Claude Code が送り直す。
-- 更新の失敗（gcloud の再ログインが要る、など）は、続けての最初の 1 回だけユーザーに見せる。
-
-### ゲートウェイの Vertex の検査
-
-今、ゲートウェイは `*aiplatform.googleapis.com` をすべて拒む（`guest/gateway/acting.go` の `modelAPIHosts`）。これを次のように変える。
-
-- `modelAPIHosts` から Vertex のホストを外し、Vertex のホストの正規表現 `vertexHosts` を別に持つ。`^(([a-z0-9-]+-)?aiplatform\.googleapis\.com|aiplatform\.[a-z]+\.rep\.googleapis\.com)$`。今の正規表現は `aiplatform.us.rep.googleapis.com` の形に合わず、拒んでいないので、それもここで塞ぐ。
-- `actingCheck` は、ホストが `vertexHosts` に合えば、どの rule や grant で通るかに関わらず `checkVertexEndpoint` を返す。`api.anthropic.com` と同じ扱いで、clam.json の rule が先に合っても検査は飛ばせない。
-
-`checkVertexEndpoint(host)` が通すもの:
-
-- メソッドは POST、クエリはなし。
-- パスは `^/v1/projects/([^/]+)/locations/([^/]+)/publishers/anthropic/models/([^/:]+):(rawPredict|streamRawPredict)$`。モデル名が `count-tokens` なら `rawPredict` だけ。
-- パスの location がホストと合う。`aiplatform.googleapis.com` なら `global`、`aiplatform.<r>.rep.googleapis.com` なら `<r>`、`<r>-aiplatform.googleapis.com` なら `<r>`。
-- 本文は Messages API の検査（`checkMessages`）と同じ読み方で読む。違うのは許すフィールドだけで、`model` を除き、`anthropic_version` を足す。Vertex ではモデルをパスで名指しする。
-
-ほかのパス（Gemini などほかの publisher、エンドポイント、Agent Engine など）は拒む。server-side のツール（`web_search` など、`type` が `custom` でないツール）と `mcp_servers` などのフィールドは、`checkMessages` が今と同じく拒む。
-
-`checkMessages` は、許すフィールドの一覧を引数に取る `checkMessagesBody(req, fields)` に分け、Messages API と Vertex がそれぞれの一覧で呼ぶ。
-
-どのプロジェクトに届くかを決めるのは rule と資格情報で、検査はパスの形とホストとの一致だけを見る。
+`--disallowedTools WebSearch,WebFetch` は今のまま両方の種類に付ける。
 
 ### gateway の rule
 
@@ -178,9 +106,18 @@ Claude Code が使う per-model のリージョン（`VERTEX_REGION_CLAUDE_*`）
 
 どれにも資格情報 `clam-claude-gateway` を付ける。付け方は `header` が `Authorization` なら `policy.Bearer`、それ以外は `policy.Header`。
 
-`ANTHROPIC_CUSTOM_HEADERS` は使わない。`header` がほかの名前のとき、Claude Code は `Authorization: Bearer in-the-gateway` も送る。代わりの値なので、会社のゲートウェイに届いても害はない。
+`header` が `Authorization` でないとき、Claude Code は `Authorization: Bearer in-the-gateway` も送る。ゲートウェイ VM はこれを取り除いてから送る。
 
-`baseUrl` が `api.anthropic.com` や Vertex のホストなら読み込みで拒む。それらは別の種類で扱う。
+- `policy.Credential` に `Drop []string` を足す。この資格情報を付けるリクエストから、ゲートウェイが取り除くヘッダ。
+- `Drop` はホストだけが付ける。clam.json の `credentials` には書けない（書けば読み込みで拒む。`holdSeconds` と同じ）。
+- `anthropic.Gateway.Apply` は、`header` が `Authorization` でなければ `Drop: ["Authorization"]` を付ける。
+- 取り除くのは値によらない。代わりの値でない `Authorization` が来ても、それはエージェントが作ったものなので、送らない方が正しい。
+
+`ANTHROPIC_CUSTOM_HEADERS` は使わない。
+
+### モデル API のホストの漏れ
+
+今の `modelAPIHosts` の正規表現は、Vertex のマルチリージョンのホスト（`aiplatform.us.rep.googleapis.com`、`aiplatform.eu.rep.googleapis.com`）に合わず、検査なしで拒んでいない。`aiplatform\.[a-z]+\.rep\.googleapis\.com` を `modelAPIHosts` に足し、ほかの Vertex のホストと同じく拒む。Vertex を作るかとは関わらず、今直す。
 
 ## managed settings
 
@@ -191,20 +128,25 @@ Claude Code が使う per-model のリージョン（`VERTEX_REGION_CLAUDE_*`）
 `host/harness/claude` がサンドボックスを始めるたびに、1 つの `managed-settings.json` を作る。
 
 1. `claude.managedSettings` のファイルを JSON のオブジェクトとして読む。なければ `{}`。
-2. 次のキーがあれば、読み込みで拒む。ホストで動くはずのコマンドや、別の経路の資格情報を VM で動かすことになるため。
-   - `apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`gcpAuthRefresh`、`customHeadersHelper`、`otelHeadersHelper`
-   - `permissions.disableBypassPermissionsMode`。clam は `--dangerously-skip-permissions` で動かす（VM が境界）。これがあると Claude Code はそのフラグを無視し、`-p` では止まる。
-3. `env` に clam の環境変数を入れる。同じキーがファイルにあれば clam の値で上書きし、上書きしたキーを 1 度ユーザーに知らせる。`VERTEX_REGION_CLAUDE_` で始まるキーも同じく `""` にする。
+2. 次のキーがあれば、読み込みで拒む。
+   - `apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`gcpAuthRefresh`、`customHeadersHelper`、`otelHeadersHelper`。ホストで動くはずのコマンドや、別の経路の資格情報を VM で動かすことになるため。
+   - `permissions.disableBypassPermissionsMode`。clam は `--dangerously-skip-permissions` で動かす（VM が境界）。これがあると Claude Code はそのフラグを無視し、`-p` では止まる。許可を聞く動きは作らない。
+3. `env` に clam の環境変数を入れる。同じキーがファイルにあれば clam の値で上書きし、上書きしたキーを 1 度ユーザーに知らせる。
 
-これで、managed settings と ゲートウェイの rule が別の場所を指すことはない。
+これで、managed settings とゲートウェイの rule が別の場所を指すことはない。
 
 clam.json の `env`（エージェントのプロセスの環境）に clam の環境変数と同じキーがあれば、読み込みで拒む。
 
 ### 置き場所
 
-エージェントの root の `/etc/claude-code/` に、読み取り専用で置く。中身は `managed-settings.json` だけ。
+エージェントの root の `/etc/claude-code/` に、読み取り専用で置く。
 
-ファイル 1 つではなくフォルダごと読み取り専用にする。Claude Code は同じフォルダの `managed-settings.d/*.json`、`managed-mcp.json`、`CLAUDE.md` も managed として読むので、エージェントがそこに書けてはいけない。
+| ファイル | 中身 |
+| --- | --- |
+| `managed-settings.json` | 上で作ったもの。いつも置く |
+| `CLAUDE.md` | `claude.managedClaudeMd` のファイルそのまま。なければ置かない |
+
+ファイルごとではなくフォルダごと読み取り専用にする。Claude Code は同じフォルダの `managed-settings.d/*.json` と `managed-mcp.json` も managed として読むので、エージェントがそこに書けてはいけない。
 
 ### 読み取り専用の入れ子のマウント
 
@@ -253,7 +195,7 @@ type Spec struct {
 
 守るもの:
 
-- エージェントと、プロンプトインジェクションを受けた Claude Code が、managed settings を書き換えたり、別の managed settings を足したりすること。
+- エージェントと、プロンプトインジェクションを受けた Claude Code が、managed settings や managed の `CLAUDE.md` を書き換えたり、別の managed settings を足したりすること。
 - プロジェクトやユーザーの settings で、managed の設定（経路の環境変数を含む）を上書きすること。
 
 守らないもの:
@@ -271,9 +213,12 @@ type Spec struct {
 | --- | --- |
 | `settings.json` | 下の「settings.json から除くキー」を除いて写す |
 | `CLAUDE.md` | そのまま |
+| `rules/` | そのまま |
 | `commands/` | そのまま |
 | `agents/` | そのまま |
 | `skills/` | そのまま |
+| `output-styles/` | そのまま |
+| `keybindings.json` | そのまま |
 
 写さないもの:
 
@@ -285,8 +230,7 @@ type Spec struct {
 | `.credentials.json` | ログインの資格情報。VM には本物の資格情報を入れない |
 | `~/.claude.json` | アカウントの情報とプロジェクトごとの状態。ユーザースコープの MCP サーバー（stdio）は、VM で動けばエージェントの uid で動き、送り主として分かれない。VM の `~/.claude.json` は今と同じく `startScript` が作る |
 | `plugins/` | 入れたプラグインは marketplace から取り直すもので、ネットワークが要る |
-
-上の表にないもの（`rules/`、`output-styles/`、`keybindings.json` など）も写さない。足すかは未決。
+| 上の表にないもの | 写すものは名前で選ぶ。Claude Code に増えたものは、ここに足すまで写さない |
 
 ### 写し方
 
@@ -298,7 +242,7 @@ type Spec struct {
 
 ### settings.json から除くキー
 
-ホストでしか意味がないキーを除き、残りはそのまま写す。Claude Code にキーが増えても、そのまま渡る。
+ホストでしか意味がないキーを除き、残りはそのまま写す。Claude Code に settings のキーが増えても、そのまま渡る。
 
 | キー | 理由 |
 | --- | --- |
@@ -308,7 +252,7 @@ type Spec struct {
 | `statusLine`、`fileSuggestion` | ホストのスクリプトを指すコマンド。写さないファイルを指していることが多い |
 | `enabledPlugins`、`extraKnownMarketplaces` | `plugins/` を写さない。marketplace を取りに行けば、ゲートウェイに拒まれるだけ |
 | `forceLoginMethod`、`forceLoginOrgUUID` | VM ではログインしない |
-| `env` の clam の環境変数、`VERTEX_REGION_CLAUDE_*` | 経路は clam が決める。managed settings が上書きするので効かないが、紛らわしいので除く |
+| `env` の clam の環境変数と `VERTEX_REGION_CLAUDE_*` | 経路は clam が決める。managed settings が上書きするので効かないが、紛らわしいので除く |
 
 `env` のほかのキー、`permissions`、`model` などは写す。
 
@@ -326,11 +270,11 @@ type Spec struct {
 | 置き場所 | 1 つの仕事 |
 | --- | --- |
 | `host/provider/anthropic` | Claude API と、Messages API の形で話す会社のゲートウェイへの rule と資格情報。今の `Key` と、新しい `Gateway{BaseURL, Header}` |
-| `host/provider/vertex`（新） | Vertex の rule と資格情報、region からホストを決めること、gcloud のトークンの `Source` |
 | `host/harness/claude` | Claude Code を動かすこと。provider から VM の環境変数と代わりの値を決める、managed settings を作る、`~/.claude` の写しを作る、コマンドを組む |
 | `cmd/clam` | clam.json の `claude` を読み、`union` で provider を選び、スキーマに出す |
 | `host/sandbox` | `Spec.ReadOnlyDirs` を VM に渡す |
-| `guest/gateway/acting.go`、`messages.go` | Vertex のホストを検査する。`checkMessagesBody` を Messages API と Vertex で分け合う |
+| `policy` | `Credential.Drop`、`Agent` の `Binds` |
+| `guest/gateway` | `Drop` のヘッダを取り除く。`modelAPIHosts` にマルチリージョンのホストを足す |
 | `guest/confine` | `Root.Binds` で、入れ子のフォルダを読み取り専用で見せる |
 | `guest/agent/init` | `policy.Agent` の `Binds` を `confine.Root` に渡す |
 
@@ -347,56 +291,99 @@ type Provider interface {
 }
 ```
 
-`anthropic.Key`、`anthropic.Gateway`、`vertex.Account` がこれを満たす。どの provider を作るかは `cmd/clam` が clam.json から決める。
+`anthropic.Key` と `anthropic.Gateway` がこれを満たす。どの provider を作るかは `cmd/clam` が clam.json から決める。
 
 ## テストと確認
 
 | 部品 | テスト |
 | --- | --- |
-| `guest/gateway` | `checkVertexEndpoint` の表のテスト: 3 つのホストの形と location の一致・不一致、`rawPredict`、`streamRawPredict`、`count-tokens:rawPredict`、`count-tokens:streamRawPredict` の拒否、ほかの publisher、クエリ、GET、`anthropic_version` を通し `model` と `mcp_servers` と server-side のツールを拒む本文。grant で通るリクエストにも検査がかかること。`aiplatform.us.rep.googleapis.com` が検査なしに通らないこと。`fuzz_test.go` に Vertex の本文を足す |
+| `guest/gateway` | `aiplatform.us.rep.googleapis.com` と `aiplatform.eu.rep.googleapis.com` が、rule や grant があっても拒まれること。`Drop` の資格情報を付けたリクエストから、そのヘッダが消えること（大文字小文字、同じヘッダが複数ある場合を含む）。`Drop` のない資格情報では何も消えないこと |
 | `guest/confine` | `Bind` の決まり（絶対パス、最上位、`notOverlaid`、シンボリックリンク）の単体テスト |
 | `guest/agent/vmtest` | VM テスト: エージェントとして `/etc/claude-code` の rename、rmdir、中のファイルの書き込み・削除・新しいファイルが失敗する（`EBUSY`、`EROFS`）。`/etc/claude-code.new` を作って rename で差し替えることも失敗する。umount と mount が `EPERM`。中身がホストの書いたものと同じ。`/etc` のほかの場所には書ける |
-| `host/provider/vertex` | region からホストと rule。project と region の形の拒否。偽の `gcloud` を `PATH` に置いた `Source` のテスト: 空白の除去、空の出力、終了コード、1 分で切ること、拒まれた値と同じ値が返ればエラー |
-| `host/provider/anthropic` | `Gateway` の rule（`base` 付きのパス、3 つの rule）、ヘッダの種類と付け方、`baseUrl` の拒否 |
-| `host/harness/claude` | managed settings: clam の環境変数が勝つこと、拒むキー、`VERTEX_REGION_CLAUDE_*`。settings.json から除くキー。写すものと写さないもの、シンボリックリンク、上限。provider ごとの VM の環境変数と代わりの値を固定したテスト |
-| `cmd/clam` | 3 種類の読み込みと、ほかの種類のフィールドの拒否。clam.json の `env` と clam の環境変数の衝突。`TestSchemaPinned` |
-| `host/sandbox/vmtest` | VM テスト: 本物の `claude -p` を vertex の種類で動かし、ゲートウェイの先に置いた偽の Vertex のサーバーが、正しいパスと `Authorization: Bearer` と本文を受けること。gateway の種類でも同じ。監査の記録に、期待しない拒否がないこと |
+| `host/provider/anthropic` | `Gateway` の rule（`base` 付きのパス、3 つの rule）、ヘッダの種類と付け方、`Drop`、`baseUrl` の拒否 |
+| `host/harness/claude` | managed settings: clam の環境変数が勝つこと、拒むキー、`CLAUDE.md` の有無。settings.json から除くキー。写すものと写さないもの、シンボリックリンク、上限。provider ごとの VM の環境変数と代わりの値を固定したテスト |
+| `policy`、`cmd/clam` | 2 種類の読み込みと、ほかの種類のフィールドの拒否。clam.json の `credentials` の `drop` の拒否。clam.json の `env` と clam の環境変数の衝突。`TestSchemaPinned` |
+| `host/sandbox/vmtest` | VM テスト: 本物の `claude -p` を gateway の種類で動かし、ゲートウェイの先に置いた偽の Messages API のサーバーが、`base` 付きのパスと本物のトークンを受け、`Authorization: Bearer in-the-gateway` を受けないこと。監査の記録に、期待しない拒否がないこと |
 
-手で確かめること（CI ではしない）: チームの Vertex のプロジェクトで `clam claude -config …` を動かし、会話ができること。`clam log` で、拒否が fast mode の確認（`api.anthropic.com`）など予想したものだけであること。
+手で確かめること（CI ではしない）: 会社のゲートウェイで `clam claude` を動かし、会話ができること。`clam log` で、拒否が fast mode の確認（`api.anthropic.com`）など予想したものだけであること。
 
 ## 作る順番と待つもの
 
 | 順 | 何を | 待つもの |
 | --- | --- | --- |
-| 1 | `confine.Root.Binds`、`sandbox.Spec.ReadOnlyDirs`、VM テスト | なし |
-| 2 | ゲートウェイの Vertex の検査と `vertexHosts` | なし |
-| 3 | clam.json の `claude`（`provider` は `anthropic` だけ）、managed settings、`~/.claude` の写し | `claude/rule-presets-6f9155`（`union`、スキーマ）が main に入ること。1 |
-| 4 | `vertex` | `claude/token-sources-bd6ec9`（出どころの枠組み、ホストのコマンドの出どころ）。2、3 |
-| 5 | `gateway` | `claude/token-sources-bd6ec9`（上に加え、最上位の私的アドレスのホストの一覧）。3 |
-| 6 | `docs/config.md` に `claude` を足す | 3〜5 |
+| 1 | `modelAPIHosts` にマルチリージョンのホストを足す | なし。今作れる |
+| 2 | `confine.Root.Binds` と、その単体テスト | なし。今作れる |
+| 3 | `sandbox.Spec.ReadOnlyDirs`、`policy.Agent` の `Binds`、agent-init、VM テスト | `claude/token-sources-bd6ec9`（`host/sandbox/sandbox.go` に触れる）。2 |
+| 4 | `policy.Credential.Drop` とゲートウェイで取り除くこと | `claude/token-sources-bd6ec9` と `claude/rule-presets-6f9155`（どちらも `policy/gateway.go` に触れる） |
+| 5 | clam.json の `claude`（`provider` は `anthropic` だけ）、managed settings、managed の `CLAUDE.md`、`~/.claude` の写し | `claude/rule-presets-6f9155`（`union`、スキーマ）。3 |
+| 6 | `gateway` の種類 | `claude/token-sources-bd6ec9`（出どころの枠組み、ホストのコマンドの出どころ、最上位の私的アドレスのホストの一覧）。4、5 |
+| 7 | `docs/config.md` に `claude` を足す | 5、6 |
 
-1 と 2 は互いに関わらず、どちらの枝も待たない。それでも作り始めるのは、2 つの枝が main に入ってからにする（同じファイル、`acting.go` や `config.go` に触れるため）。
+clam.json を `-config` なしで読むことは `docs/team-config.md`（`claude/login-design-7d27d3`）の承認と一緒に入る。それまでは `-config` で読む。この文書の部品はどれもそれを待たない。
+
+## 後で作るもの: Vertex AI
+
+最初は作らない。作るときのために、分かっていることを残す。
+
+### 形
+
+clam.json の `claude.provider` に `{"type": "vertex", "project": "…", "region": "…"}` を足す。エージェント VM には `CLAUDE_CODE_USE_VERTEX=1`、`CLAUDE_CODE_SKIP_VERTEX_AUTH=1`、`ANTHROPIC_VERTEX_PROJECT_ID`、`CLOUD_ML_REGION` を入れ、ゲートウェイが `Authorization: Bearer` を足す。リージョンは 1 つで、`VERTEX_REGION_CLAUDE_*` は空にする。
+
+ホストはリージョンで決まる。
+
+| `region` | ホスト |
+| --- | --- |
+| `global` | `aiplatform.googleapis.com` |
+| `us`、`eu` | `aiplatform.us.rep.googleapis.com`、`aiplatform.eu.rep.googleapis.com` |
+| それ以外 | `<region>-aiplatform.googleapis.com` |
+
+rule は、そのホストへの POST で、パスの前方一致が `/v1/projects/<project>/locations/<region>/publishers/anthropic/models`。資格情報は bearer。
+
+### ゲートウェイの検査
+
+Vertex のホストを `modelAPIHosts` から外し、どの rule や grant で通っても `checkVertexEndpoint` をかける（`api.anthropic.com` と同じ扱い）。
+
+- メソッドは POST、クエリはなし。
+- パスは `/v1/projects/<p>/locations/<l>/publishers/anthropic/models/<m>:rawPredict` か `:streamRawPredict`。`<m>` が `count-tokens` なら `rawPredict` だけ。
+- `<l>` がホストと合う。
+- 本文は `checkMessages` と同じ読み方で読む。許すフィールドから `model` を除き、`anthropic_version` を足す。`checkMessages` は許すフィールドの一覧を引数に取る形に分ける。
+- ほかのパス（ほかの publisher、エンドポイントなど）は拒む。
+
+### トークン
+
+ホストで `gcloud config config-helper --format=json` を動かし、`credential.access_token` を値、`credential.token_expiry` を期限とする。`credential-sources.md` の「ホストのコマンド」の出どころで、期限が分かるので、期限の前に取り直す。gcloud は今のアカウントを使う。
+
+### 最初に確かめること
+
+最初の VM テストで、`CLAUDE_CODE_SKIP_VERTEX_AUTH=1` だけで Claude Code が Vertex に送るかを確かめる。送るなら、上の形で足りる。
+
+送らない（「ログインしていない」で止まる）なら、別の調べもの（`throwaway` の `internal/google`）がしたように、サンドボックスに代わりのアカウントを見せる。そこでは、gcloud と Google のライブラリは、資格情報をゲートウェイが足すだけではログインしていないとして止まった。
+
+- **代わりの鍵:** その場で作ったサービスアカウントの鍵ファイル。RSA の鍵は本物だが、どのアカウントのものでもない。`token_uri` は `https://oauth2.googleapis.com/token`。
+- **代わりのメタデータサーバー:** サンドボックスの中の `127.0.0.1:8174`。`GCE_METADATA_HOST`、`GCE_METADATA_IP`、`GCE_METADATA_ROOT` でそこを指す。プロジェクト、アカウントのメール、スコープ、トークン（代わりの値）、署名のない ID トークンを返す。`Metadata-Flavor: Google` のないリクエストと `X-Forwarded-For` のあるリクエストは拒む。
+- **トークンの交換:** `oauth2.googleapis.com/token` にはゲートウェイ自身が答え、代わりの値を返す。Google には何も聞かない。
+- **置き換え:** ツールはその代わりの値を `Authorization: Bearer` で送り、ゲートウェイが本物のトークンに置き換える。
+- **送らない先:** 答えが資格情報や秘密になるサービス（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts` の `*.googleapis.com`）には、本物の資格情報を付けない。
+- gcloud には `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` でゲートウェイの証明書を信じさせる。
+
+### サンドボックスの中の gcloud と Google の SDK
+
+サンドボックスの中で gcloud や Google の SDK を動かすには、Claude Code がどうであれ、上の代わりのアカウントが要る。これは Vertex とは別の、後の仕事。
+
+### 合わせて直すもの
+
+`docs/team-config.md` の `clam login provider claude` の `vertex` は `gcloud auth print-access-token` を動かすと書いている。Vertex を作るときに `config-helper` に揃える。
 
 ## Claude Code の文書で確かめられなかったこと
 
 code.claude.com で確かめた。次は文書から確かめられなかったので、VM テストと手での確認で見る。
 
-- `CLAUDE_CODE_SKIP_VERTEX_AUTH=1` のとき、Claude Code が `Authorization` を何も付けずに送るのか。付けるなら、ゲートウェイが置き換えるので問題はない。
-- Vertex で本文に `model` を入れないこと、`anthropic_version` を入れること。Anthropic の SDK の Vertex 用クライアントの動きから決めた。
-- Vertex で `count-tokens:rawPredict` を使うか、起動時のモデルの確認がどのパスを呼ぶか。
 - apiKeyHelper の出力が `/v1/messages` でどのヘッダに入るか（今の実装は両方に付ける）。
 - gateway の種類で、`/api/claude_code/settings` のようなパスを `ANTHROPIC_BASE_URL` の下に取りに行くか。行けば rule がないので拒まれ、監査の記録に残る。
 - settings の `env` に `""` を入れたとき、Claude Code がそれを「ない」と同じに扱うか。文書は、シェルの `CLAUDE_CODE_USE_VERTEX` を消す方法としてだけ書いている。
-- fast mode の確認は、ゲートウェイの種類でも `api.anthropic.com` に行くと文書にある。vertex と gateway では rule がないので拒まれる。それで Claude Code が困らないか。
+- fast mode の確認は、ゲートウェイの種類でも `api.anthropic.com` に行くと文書にある。gateway の種類では rule がないので拒まれる。それで Claude Code が困らないか。
+- Vertex について: `CLAUDE_CODE_SKIP_VERTEX_AUTH=1` のときの `Authorization`、本文に `model` を入れないこと、`count-tokens:rawPredict` と起動時のモデルの確認が呼ぶパス。
 
-## 未決（ユーザーに聞くこと）
+## 未決
 
-1. gcloud のトークンを `gcloud config config-helper --format=json` から取れば、`token_expiry` で期限が分かり、10 分ごとに動かさずに済む。こちらに替えてよいか。
-2. gcloud のアカウントや、サービスアカウントのなりすまし（`--impersonate-service-account`）を clam.json で選べるようにするか。今は gcloud で選ばれているものを使う。
-3. モデルごとにリージョンを変える（`VERTEX_REGION_CLAUDE_*`）必要があるか。あるなら、リージョンごとに rule を足す。
-4. チームのファイルの `permissions.disableBypassPermissionsMode` は拒む。サンドボックスの中でも許可を聞きたいなら、`--dangerously-skip-permissions` を付けない動きを足す。要るか。
-5. `-config` を付けなくても、決まった場所（たとえば `~/.config/clam/clam.json`）のチームの clam.json を読むか。チームに配るなら、毎回 `-config` を付けるのは手間。
-6. `~/.claude` から `rules/`、`output-styles/`、`keybindings.json` も写すか。
-7. ユーザーの hooks を写さないことでよいか。VM で動くことが分かっているものだけ写す、という選び方もある。
-8. チームの `CLAUDE.md` を `/etc/claude-code/CLAUDE.md`（managed の CLAUDE.md）として配りたいか。同じ読み取り専用のフォルダに置ける。
-9. gateway の `header` がほかの名前のとき、`Authorization: Bearer in-the-gateway` も会社のゲートウェイに届く。会社のゲートウェイがそれを拒むなら、ゲートウェイ VM で取り除く必要がある。
+1. clam.json が名指す `claude.managedSettings` と `claude.managedClaudeMd` のファイルの中身も、`clam approve` の承認に含めるか。`docs/team-config.md` の承認は clam.json の変更を見る。ファイルが変わっても clam.json は変わらない。
