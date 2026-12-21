@@ -59,10 +59,8 @@ func (s mcpServer) addTo(spec *sandbox.Spec, name string, getenv func(string) st
 	case protocol.CheckSender(policy.MCPSender(name)) != nil:
 		return fmt.Errorf("name: a stdio server's is lower case letters, digits and -, at most 28")
 	}
-	for i, r := range s.Rules {
-		if r.Sender != "" {
-			return fmt.Errorf("rule %d: sender %q: leave it out, it is always the server", i, r.Sender)
-		}
+	if err := checkRules(s.Rules, "the server"); err != nil {
+		return err
 	}
 	env, err := envOf(s.Env, stdioHome)
 	if err != nil {

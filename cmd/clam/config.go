@@ -36,7 +36,9 @@ type config struct {
 	MemoryMiB int `json:"memoryMiB"`
 	// Rules leave out the sender, which is the agent, and the scheme when it
 	// is https.
-	Rules       []policy.Rule   `json:"rules"`
+	Rules []policy.Rule `json:"rules"`
+	// Presets are named sets of rules clam has, which go after Rules.
+	Presets     []presetUse     `json:"presets"`
 	Credentials []envCredential `json:"credentials"`
 	// Repo names the credential -repo is cloned, and pushed to, with.
 	Repo struct {
@@ -231,14 +233,8 @@ type envCredential struct {
 // used when r names none.
 func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
 	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
-	d := json.NewDecoder(r)
-	// A misspelt field would otherwise leave a rule or limit out unsaid.
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
+	if err := readJSON(r, &c); err != nil {
 		return sandbox.Spec{}, nil, err
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return sandbox.Spec{}, nil, errors.New("more than one JSON value")
 	}
 	if c.Image == "" {
 		return sandbox.Spec{}, nil, errors.New("no image")
@@ -256,12 +252,18 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 	if repo != nil {
 		repo.Credential = c.Repo.Credential
 	}
-	for i, r := range c.Rules {
-		if r.Sender != "" {
-			return sandbox.Spec{}, nil, fmt.Errorf("rule %d: sender %q: leave it out, it is always the agent", i, r.Sender)
-		}
+	if err := checkRules(c.Rules, "the agent"); err != nil {
+		return sandbox.Spec{}, nil, err
 	}
-	spec.Allow(c.Rules...)
+	rules := c.Rules
+	for _, u := range c.Presets {
+		more, err := u.rules(repo)
+		if err != nil {
+			return sandbox.Spec{}, nil, err
+		}
+		rules = append(slices.Clip(rules), more...)
+	}
+	spec.Allow(rules...)
 	if err := addCredentials(&spec, c.Credentials, getenv); err != nil {
 		return sandbox.Spec{}, nil, err
 	}
@@ -272,6 +274,30 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 		return sandbox.Spec{}, nil, err
 	}
 	return spec, remotes, nil
+}
+
+// readJSON reads r, one JSON value, into v. A field v lacks is refused, as a
+// misspelt one would otherwise leave a rule or limit out unsaid.
+func readJSON(r io.Reader, v any) error {
+	d := json.NewDecoder(r)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("more than one JSON value")
+	}
+	return nil
+}
+
+// checkRules refuses rules that name a sender: theirs is always sender.
+func checkRules(rules []policy.Rule, sender string) error {
+	for i, r := range rules {
+		if r.Sender != "" {
+			return fmt.Errorf("rule %d: sender %q: leave it out, it is always %s", i, r.Sender, sender)
+		}
+	}
+	return nil
 }
 
 // addCredentials adds crs to spec, each value from getenv.

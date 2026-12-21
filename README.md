@@ -124,8 +124,10 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   "rules": [
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
+  "presets": [{"name": "github-read", "credential": "github-api"}],
   "credentials": [
-    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"}
+    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"},
+    {"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
   "mcpServers": {
@@ -139,6 +141,14 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   }
 }
 ```
+
+`presets` adds sets of rules clam ships, by name, after `rules`. In them `{repo}` is `-repo`'s owner/name, and a preset that has it is refused without `-repo`. `credential`, when set, names one of `credentials` that each of the preset's rules adds. A preset's name never lets more than it did; one that would is a new name. clam has:
+
+| Preset | Lets the agent |
+| --- | --- |
+| `github-read` | GET `api.github.com` under `/repos/{repo}/`: `issues`, `pulls`, `commits`, `check-runs`, `check-suites`, `actions/runs` and `actions/jobs`: issues, pull requests, their comments and reviews, commits, check runs and Actions runs and jobs. Log downloads answer with a redirect to another host, which is not let. A public repository needs no credential; else a token that may read it: `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` |
+
+Each is a file in `cmd/clam/presets`, and the rules it gives for `-repo owner/name` are pinned in `cmd/clam/testdata/presets`.
 
 `repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
 
