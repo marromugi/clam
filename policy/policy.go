@@ -42,7 +42,7 @@ type Agent struct {
 }
 
 // GoogleCloud is the Google account gcloud and Google's libraries in the
-// agent take themselves to be. Its tokens are StandIn, which the gateway
+// agent take themselves to be. Its tokens are stand-ins, which the gateway
 // replaces.
 type GoogleCloud struct {
 	Email   string `json:"email"`
@@ -52,10 +52,6 @@ type GoogleCloud struct {
 // GoogleCloudAddr is where the relay answers as Compute Engine's metadata
 // server, in the agent's own network namespace.
 const GoogleCloudAddr = "127.0.0.1:8174"
-
-// StandIn is what a sender is given in place of a credential's value, which
-// the gateway puts in its place.
-const StandIn = "in-the-gateway"
 
 // Server is an MCP server agent-init starts for each connection the agent
 // opens to MCPSocket(Name), with the connection as its stdin and stdout. It

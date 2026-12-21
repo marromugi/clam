@@ -178,7 +178,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
 - `tools` に知らない名前があるか、同じ名前が 2 回ある
 - `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
-- `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない
+- `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
 
 `clam mcp login` がファイルを読む時に見るのは、知らないフィールド、2 つ目の JSON 値、リモートの MCP サーバーの形だけ。`presets` や `credentials` は展開も確認もしないので、`-repo` を使う preset があってもよい。
 

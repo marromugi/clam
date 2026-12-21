@@ -29,7 +29,7 @@ type Account struct {
 }
 
 // Every gives this long between renewals. gcloud hands out a token that has
-// at least about four minutes left.
+// at least 5 minutes left.
 const Every = 2 * time.Minute
 
 // Gcloud is the account command, a gcloud, is logged in to, and its project.
@@ -53,6 +53,8 @@ func Gcloud(ctx context.Context, command string) (Account, error) {
 	if a.Email, err = run(ctx, "config", "get", "account"); err != nil {
 		return Account{}, err
 	}
+	// Google's addresses are the same in any case.
+	a.Email = strings.ToLower(a.Email)
 	if a.Project, err = run(ctx, "config", "get", "project"); err != nil {
 		return Account{}, err
 	}
@@ -66,7 +68,7 @@ func Gcloud(ctx context.Context, command string) (Account, error) {
 }
 
 // APIPattern is what an API is called in its host, <name>.googleapis.com.
-const APIPattern = `^[a-z][a-z0-9-]{0,62}$`
+const APIPattern = `^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`
 
 var apiName = regexp.MustCompile(APIPattern)
 
@@ -99,7 +101,7 @@ func credentialName(api string) string { return "clam-gcloud-" + api }
 
 // Apply lets spec's agent call each of apis as a, starting with the token
 // first, and renews it while the sandbox runs. The agent's Google tools find a
-// at policy.GoogleCloudAddr, and are given policy.StandIn for its tokens.
+// at policy.GoogleCloudAddr, and are given stand-ins for its tokens.
 func (a Account) Apply(spec *sandbox.Spec, apis []string, first string) error {
 	if err := CheckAPIs(apis); err != nil {
 		return err

@@ -15,3 +15,5 @@ rm /tmp/gcloud.tgz
 printf '\n[component_manager]\ndisable_update_check = true\n' >> /opt/google-cloud-sdk/properties
 ln -s /opt/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud
 gcloud --version
+# What that run kept, among it that this is no Compute Engine machine.
+rm -rf /root/.config/gcloud

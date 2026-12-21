@@ -1,7 +1,7 @@
 // Package googlecloud answers as Compute Engine's metadata server for one
 // Google account, so that gcloud and Google's libraries in the agent take
 // themselves to run as it. It is for the tool gcloud alone. Every token it
-// gives is policy.StandIn: the gateway puts the real one in its place, and
+// gives is standIn: the gateway puts the real one in its place, and
 // nothing here is worth having.
 package googlecloud
 
@@ -22,6 +22,8 @@ const (
 	life  = time.Hour
 	scope = "https://www.googleapis.com/auth/cloud-platform"
 	v1    = "/computeMetadata/v1/"
+	// standIn is every token given, which the gateway replaces.
+	standIn = "in-the-gateway"
 )
 
 // Handler answers for m.
@@ -42,7 +44,7 @@ func Handler(m policy.GoogleCloud) http.Handler {
 	mux.HandleFunc(v1+"instance/service-accounts/{$}", text("default/\n"+m.Email+"/\n"))
 	account := v1 + "instance/service-accounts/{account}/"
 	mux.HandleFunc(account+"{$}", of(m, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("recursive") == "" {
+		if r.URL.Query().Get("recursive") != "true" {
 			text("aliases\nemail\nidentity\nscopes\ntoken\n")(w, r)
 			return
 		}
@@ -52,7 +54,7 @@ func Handler(m policy.GoogleCloud) http.Handler {
 	mux.HandleFunc(account+"email", of(m, text(m.Email)))
 	mux.HandleFunc(account+"scopes", of(m, text(scope+"\n")))
 	mux.HandleFunc(account+"token", of(m, func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"access_token": policy.StandIn, "expires_in": int(life.Seconds()), "token_type": "Bearer"})
+		writeJSON(w, map[string]any{"access_token": standIn, "expires_in": int(life.Seconds()), "token_type": "Bearer"})
 	}))
 	mux.HandleFunc(account+"identity", of(m, func(w http.ResponseWriter, r *http.Request) {
 		audience := r.URL.Query().Get("audience")
@@ -68,8 +70,10 @@ func Handler(m policy.GoogleCloud) http.Handler {
 		switch {
 		case r.URL.Path == "/":
 			// What the tools ask to learn whether there is a metadata server.
-		case r.Header.Get("Metadata-Flavor") != "Google" || r.Header.Get("X-Forwarded-For") != "":
+		case r.Header.Get("Metadata-Flavor") != "Google":
 			http.Error(w, "missing Metadata-Flavor: Google", http.StatusForbidden)
+		case r.Header.Get("X-Forwarded-For") != "":
+			http.Error(w, "forwarded requests are refused", http.StatusForbidden)
 		default:
 			mux.ServeHTTP(w, r)
 		}
@@ -99,7 +103,7 @@ func identity(email, audience string, now time.Time) string {
 		b, _ := json.Marshal(v)
 		return base64.RawURLEncoding.EncodeToString(b)
 	}
-	return part(map[string]string{"alg": "RS256", "typ": "JWT", "kid": policy.StandIn}) + "." +
+	return part(map[string]string{"alg": "RS256", "typ": "JWT", "kid": standIn}) + "." +
 		part(map[string]any{"iss": "https://accounts.google.com", "sub": "0", "email": email, "aud": audience, "iat": now.Unix(), "exp": now.Add(life).Unix()}) + "." +
-		base64.RawURLEncoding.EncodeToString([]byte(policy.StandIn))
+		base64.RawURLEncoding.EncodeToString([]byte(standIn))
 }

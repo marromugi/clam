@@ -3,6 +3,7 @@ package googlecloud
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,6 +67,9 @@ func TestCheckAPIs(t *testing.T) {
 		{nil, "no APIs"},
 		{[]string{"Storage"}, `API "Storage": want`},
 		{[]string{"storage.googleapis.com"}, `API "storage.googleapis.com": want`},
+		{[]string{"storage-"}, `API "storage-": want`},
+		{[]string{"a"}, ""},
+		{[]string{"a" + strings.Repeat("b", 63)}, `API "a`},
 		{[]string{"iamcredentials"}, `API "iamcredentials": its answers are credentials`},
 		{[]string{"secretmanager"}, `API "secretmanager": its answers`},
 		{[]string{"storage", "storage"}, `API "storage": named twice`},
@@ -128,7 +132,7 @@ func TestGcloud(t *testing.T) {
 		}
 	}
 	write(`case "$*" in
-"config get account") echo me@example.com ;;
+"config get account") echo Me@Example.com ;;
 "config get project") echo made-up-proj ;;
 "auth print-access-token") echo ya29.made-up ;;
 *) exit 2 ;;
@@ -158,5 +162,76 @@ esac`)
 	}
 	if _, err := Gcloud(ctx, filepath.Join(dir, "none")); err == nil {
 		t.Error("no gcloud, yet an account")
+	}
+}
+
+// renewFor runs renew for d with token and give, and returns what it logged
+// and how often it asked for a token.
+func renewFor(t *testing.T, d, period time.Duration, token func(n int) error, give func(protocol.Secret) error) (logged []string, asked int) {
+	t.Helper()
+	var buf strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(&lockedWriter{w: &buf, mu: &mu})
+	flags := log.Flags()
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(os.Stderr); log.SetFlags(flags) })
+	n := 0
+	a := Account{Token: func(context.Context) (string, error) {
+		mu.Lock()
+		n++
+		k := n
+		mu.Unlock()
+		if err := token(k); err != nil {
+			return "", err
+		}
+		return "t", nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	a.renew(ctx, period, []string{"storage"}, func(_ context.Context, s protocol.Secret) error { return give(s) })
+	mu.Lock()
+	defer mu.Unlock()
+	return strings.Split(strings.TrimSpace(buf.String()), "\n"), n
+}
+
+type lockedWriter struct {
+	w  *strings.Builder
+	mu *sync.Mutex
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(b)
+}
+
+func TestRenewTellsOnce(t *testing.T) {
+	// Failing, working at the 10th, failing again from the 20th.
+	logged, asked := renewFor(t, 300*time.Millisecond, time.Millisecond, func(n int) error {
+		if n < 10 || n >= 20 {
+			return errors.New("reauthentication required")
+		}
+		return nil
+	}, func(protocol.Secret) error { return nil })
+	want := []string{"gcloud: renewing the token: reauthentication required", "gcloud: renewing the token: reauthentication required"}
+	if asked < 25 || !slices.Equal(logged, want) {
+		t.Errorf("asked %d, logged %q", asked, logged)
+	}
+	logged, _ = renewFor(t, 50*time.Millisecond, time.Millisecond, func(int) error { return nil },
+		func(protocol.Secret) error { return errors.New("no gateway") })
+	if !slices.Equal(logged, []string{"gcloud: renewing the token: no gateway"}) {
+		t.Errorf("give failing: logged %q", logged)
+	}
+}
+
+func TestRenewWaits(t *testing.T) {
+	_, asked := renewFor(t, 110*time.Millisecond, 25*time.Millisecond, func(int) error { return nil }, func(protocol.Secret) error { return nil })
+	if asked < 2 || asked > 5 {
+		t.Errorf("asked %d times in 110ms, every 25ms", asked)
+	}
+	// gcloud gives a token with at least 5 minutes left: each renewal must
+	// come before the last one runs out.
+	if Every <= 0 || Every >= 5*time.Minute {
+		t.Errorf("Every %v", Every)
 	}
 }
