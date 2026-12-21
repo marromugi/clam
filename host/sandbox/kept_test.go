@@ -20,6 +20,16 @@ type volumes struct {
 	vols map[string]backend.Volume
 	// refuse is a name CreateVolume fails on.
 	refuse string
+	// labels are every image's, unless labelsErr is set.
+	labels    map[string]string
+	labelsErr error
+	// read is the image ImageLabels was last asked for.
+	read string
+}
+
+func (v *volumes) ImageLabels(_ context.Context, image string) (map[string]string, error) {
+	v.read = image
+	return v.labels, v.labelsErr
 }
 
 func (v *volumes) Start(context.Context, backend.Spec) (backend.VM, error) {

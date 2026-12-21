@@ -157,6 +157,7 @@ func configSchemaOf() obj {
 		"config.mcpServers":     {"propertyNames": obj{"pattern": mcp.NamePattern}},
 		"config.env":            {"propertyNames": obj{"pattern": "^[^=\\x00]+$"}},
 		"presetUse.name":        {"enum": presetNames()},
+		"config.tools":          {"items": obj{"enum": toolNames()}, "uniqueItems": true},
 		"httpServer.url":        {"pattern": "^https://"},
 		"stdioServer.command":   {"minLength": 1},
 		"mcpToken.fromEnv":      {"minLength": 1},

@@ -15,6 +15,7 @@
 //	clam key set|delete anthropic
 //	clam key set|delete claude-subscription
 //	clam key set|delete gemini
+//	clam key set|delete gitlab
 //	clam key set|delete github owner/name
 //	clam key set|delete mcp server
 //	clam schema > clam.schema.json
@@ -104,6 +105,7 @@ var commands = []command{
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete claude-subscription
   clam key set|delete gemini
+  clam key set|delete gitlab
   clam key set|delete github owner/name
   clam key set|delete mcp server
   clam key set|delete mcp-client server`},

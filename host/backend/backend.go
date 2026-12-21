@@ -64,6 +64,9 @@ type Backend interface {
 	Volumes(ctx context.Context) ([]Volume, error)
 	// DeleteVolume removes a volume no running VM has, and what is in it.
 	DeleteVolume(ctx context.Context, name string) error
+	// ImageLabels are the labels image has for this machine's platform,
+	// fetched first if this machine does not have it, as Start would.
+	ImageLabels(ctx context.Context, image string) (map[string]string, error)
 }
 
 // VM is a running VM.
