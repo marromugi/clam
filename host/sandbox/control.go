@@ -29,8 +29,8 @@ func GiveSecret(ctx context.Context, gw backend.VM, s protocol.Secret) error {
 	return err
 }
 
-// giveSecret is GiveSecret, and returns the gateway's count of the values it
-// took for s's credential.
+// giveSecret is GiveSecret, and returns the gateway's count of the different
+// values it took for s's credential.
 func giveSecret(ctx context.Context, gw backend.VM, s protocol.Secret) (uint64, error) {
 	if err := s.Validate(); err != nil {
 		return 0, err

@@ -236,7 +236,7 @@ type Renewed struct {
 // Gateway is a sandbox's running gateway, as the host reaches it.
 type Gateway interface {
 	// Give has the gateway use value for the credential called name, and
-	// returns its count of the values it took for it.
+	// returns its count of the different values it took for it.
 	Give(ctx context.Context, name, value string) (uint64, error)
 	// Refused returns the name of a credential an upstream refused, and the
 	// count of the value refused; "" when none was refused for a while.

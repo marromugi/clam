@@ -50,7 +50,7 @@ CONSTANTS
     \* Credentials
     VmChoosesKeyCommand, \* the VM can choose the command the host runs for a key (apiKeyHelper)
     RefusalNamesOnly,    \* the gateway tells the host of a refused credential by its name and a
-                         \* count of the host's own gives, and the host renews only a credential
+                         \* count of the host's own values, and the host renews only a credential
                          \* it gave that gateway
     \* Terminal
     TerminalFiltered,    \* the host's terminal gets only what draws inside the window
