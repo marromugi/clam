@@ -49,6 +49,9 @@ type Credential struct {
 	// added to that answers 401 is held this long for a new one, and sent
 	// again with it.
 	HoldSeconds int `json:"holdSeconds,omitempty"`
+	// Drop are headers taken off a request before it is added: what the
+	// sender sent in a header other than the one that holds it.
+	Drop []string `json:"drop,omitempty"`
 }
 
 // CheckPrivateHosts reports an entry of Gateway.PrivateHosts that is not a
@@ -109,6 +112,11 @@ func (c Credential) validate() error {
 		return fmt.Errorf("header %q: want a header's name, for header and header-and-bearer only", c.Header)
 	case c.HoldSeconds < 0 || c.HoldSeconds > MaxHoldSeconds:
 		return fmt.Errorf("holdSeconds %d: want 0 to %d", c.HoldSeconds, MaxHoldSeconds)
+	}
+	for _, h := range c.Drop {
+		if !headerName.MatchString(h) {
+			return fmt.Errorf("drop %q: want a header's name", h)
+		}
 	}
 	return nil
 }
