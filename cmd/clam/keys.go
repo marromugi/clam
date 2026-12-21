@@ -46,7 +46,7 @@ func askKey(k credential.Key) (string, error) { return userPrompt().ask(k) }
 func (p keyPrompt) ask(k credential.Key) (string, error) {
 	missing := fmt.Sprintf("$%s is not set", k.Env)
 	if k.Env == "" {
-		missing = fmt.Sprintf("none is kept as %q (clam key set), and clam.json names no variable for it", k.Name)
+		missing = "none is kept in the keychain (see clam key set), and clam.json names no variable for it"
 	}
 	if !p.terminal {
 		return "", fmt.Errorf("%s: want %s, and there is no terminal to ask in", missing, k.What)

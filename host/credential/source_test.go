@@ -223,9 +223,9 @@ func TestFailingSource(t *testing.T) {
 	given := make(chan string, 10)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go r.Keep(ctx, v, func(_ context.Context, v string) error { given <- v; return nil })
+	go r.Keep(ctx, v, func(_ context.Context, v string) (uint64, error) { given <- v; return 0, nil })
 
-	r.Refused()
+	r.Refused(0)
 	time.Sleep(700 * time.Millisecond)
 	if len(given) != 0 {
 		t.Fatalf("given %q from a failing source", <-given)
@@ -292,7 +292,7 @@ func TestRenewAtExpiry(t *testing.T) {
 	given := make(chan time.Time, 10)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go r.Keep(ctx, v, func(context.Context, string) error { given <- time.Now(); return nil })
+	go r.Keep(ctx, v, func(context.Context, string) (uint64, error) { given <- time.Now(); return 0, nil })
 	select {
 	case at := <-given:
 		if at.Before(v.Expires) {
@@ -316,12 +316,12 @@ func TestGiveFails(t *testing.T) {
 	tries := 0
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go r.Keep(ctx, v, func(_ context.Context, v string) error {
+	go r.Keep(ctx, v, func(_ context.Context, v string) (uint64, error) {
 		if tries++; tries == 1 {
-			return errors.New("no gateway")
+			return 0, errors.New("no gateway")
 		}
 		given <- v
-		return nil
+		return 0, nil
 	})
 	select {
 	case got := <-given:
@@ -374,7 +374,7 @@ func TestRenewedNoSoonerThanApart(t *testing.T) {
 	} {
 		s := &stale{v: v}
 		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		renewer(s, t).Keep(ctx, v, func(context.Context, string) error { return nil })
+		renewer(s, t).Keep(ctx, v, func(context.Context, string) (uint64, error) { return 0, nil })
 		cancel()
 		// At once, then 300ms later.
 		if n := s.calls.Load(); n > 2 {
@@ -485,7 +485,7 @@ func TestGivenUnchanged(t *testing.T) {
 	var gives atomic.Int64
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	renewer(&stale{v: v}, t).Keep(ctx, v, func(context.Context, string) error { gives.Add(1); return nil })
+	renewer(&stale{v: v}, t).Keep(ctx, v, func(context.Context, string) (uint64, error) { gives.Add(1); return 0, nil })
 	if n := gives.Load(); n < 2 {
 		t.Errorf("given %d times", n)
 	}
@@ -497,8 +497,8 @@ func TestRefusalSettled(t *testing.T) {
 	r := renewer(s, t)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	r.Refused()
-	r.Keep(ctx, first(t, s), func(context.Context, string) error { return nil })
+	r.Refused(0)
+	r.Keep(ctx, first(t, s), func(context.Context, string) (uint64, error) { return 0, nil })
 	if got := s.refusals(); !slices.Equal(got, []string{"", "v1"}) {
 		t.Errorf("asked with refused %q", got)
 	}
@@ -524,7 +524,7 @@ func TestRetriedAfterApart(t *testing.T) {
 		var failures atomic.Int64
 		r.Failed = func(error, bool) { failures.Add(1) }
 		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		r.Keep(ctx, v, func(context.Context, string) error { t.Errorf("%s: given", name); return nil })
+		r.Keep(ctx, v, func(context.Context, string) (uint64, error) { t.Errorf("%s: given", name); return 0, nil })
 		cancel()
 		// At once, then 300ms later.
 		if n := failures.Load(); n < 1 || n > 2 {
@@ -538,8 +538,8 @@ func TestRefusedNeverWaits(t *testing.T) {
 	r := renewer(&source{}, t)
 	done := make(chan struct{})
 	go func() {
-		r.Refused()
-		r.Refused()
+		r.Refused(0)
+		r.Refused(0)
 		close(done)
 	}()
 	select {
@@ -550,14 +550,14 @@ func TestRefusedNeverWaits(t *testing.T) {
 }
 
 // A value that lives less than Apart is renewed when it is due: Apart parts
-// renewals only when one got the value it had.
+// renewals only after one that got a value already due.
 func TestShortLifeNotHeldByApart(t *testing.T) {
 	s := &source{life: 100 * time.Millisecond}
 	r := &credential.Renewer{Source: s, Apart: time.Second, Retry: time.Second, Failed: func(error, bool) {}}
 	given := make(chan string, 10)
 	ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
 	defer cancel()
-	go r.Keep(ctx, first(t, s), func(_ context.Context, v string) error { given <- v; return nil })
+	go r.Keep(ctx, first(t, s), func(_ context.Context, v string) (uint64, error) { given <- v; return 0, nil })
 	n := 0
 	for {
 		select {
@@ -588,7 +588,7 @@ func TestNewButDueNoSoonerThanApart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	(&credential.Renewer{Source: s, Ahead: time.Minute, Apart: 300 * time.Millisecond, Retry: time.Second, Failed: func(error, bool) {}}).
-		Keep(ctx, credential.Value{Secret: "v0", Issued: time.Now(), Expires: time.Now().Add(-time.Second)}, func(context.Context, string) error { return nil })
+		Keep(ctx, credential.Value{Secret: "v0", Issued: time.Now(), Expires: time.Now().Add(-time.Second)}, func(context.Context, string) (uint64, error) { return 0, nil })
 	if n := s.calls.Load(); n < 1 || n > 2 {
 		t.Errorf("asked %d times in 500ms", n)
 	}

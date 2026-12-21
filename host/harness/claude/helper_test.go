@@ -127,11 +127,11 @@ func TestHelperRefresh(t *testing.T) {
 	go func() {
 		defer close(done)
 		r := h.Renewed("")
-		r.Keep(ctx, r.First, func(_ context.Context, key string) error {
+		r.Keep(ctx, r.First, func(_ context.Context, key string) (uint64, error) {
 			if got = append(got, key); len(got) == 3 {
 				cancel()
 			}
-			return nil
+			return 0, nil
 		})
 	}()
 	<-done

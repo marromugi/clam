@@ -80,13 +80,9 @@ type Renewer struct {
 // step is the longest Keep sleeps before it looks at the clock again.
 const step = 2 * time.Second
 
-// Refused tells r that an upstream refused the value it gave last. It never
-// waits.
-func (r *Renewer) Refused() { r.refusedGiven(0) }
-
-// refusedGiven tells r that an upstream refused the value the gateway counts
-// as given; 0 is the one given last.
-func (r *Renewer) refusedGiven(given uint64) {
+// Refused tells r that an upstream refused the value the gateway counts as
+// given; 0 is the one given last. It never waits.
+func (r *Renewer) Refused(given uint64) {
 	r.mu.Lock()
 	if given == 0 {
 		r.refusedNow = true
@@ -118,14 +114,10 @@ func (r *Renewer) refusedChan() chan struct{} {
 // Keep gives each value it renews to give until ctx ends: one renewed ahead
 // of v's expiry, no sooner than Apart after a renewal that got a value already
 // due, and one renewed when Refused says v was refused, no sooner than Apart
-// after the last such renewal.
-func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, string) error) {
-	r.keep(ctx, v, func(ctx context.Context, s string) (uint64, error) { return 0, give(ctx, s) })
-}
-
-// keep is Keep with give returning the gateway's count of the value: a
-// refusal of a value it counts lower is of one replaced, and not acted on.
-func (r *Renewer) keep(ctx context.Context, v Value, give func(context.Context, string) (uint64, error)) {
+// after the last such renewal. give returns the gateway's count of the value
+// it took: a refusal of a value it counts lower is of one replaced, and not
+// acted on.
+func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, string) (uint64, error)) {
 	refused := r.refusedChan()
 	var given uint64 // of v; 0 until a renewal is given
 	retry := r.Retry
@@ -261,7 +253,7 @@ func Renew(ctx context.Context, gw Gateway, rs []Renewed) {
 		if r.Holds {
 			renewers[r.Name] = r.Renewer
 		}
-		go r.keep(ctx, r.First, func(ctx context.Context, value string) (uint64, error) {
+		go r.Keep(ctx, r.First, func(ctx context.Context, value string) (uint64, error) {
 			return gw.Give(ctx, r.Name, value)
 		})
 	}
@@ -283,7 +275,7 @@ func Renew(ctx context.Context, gw Gateway, rs []Renewed) {
 			continue
 		case renewers[name] != nil:
 			failing = false
-			renewers[name].refusedGiven(given)
+			renewers[name].Refused(given)
 		case !unknown[name]:
 			failing = false
 			unknown[name] = true

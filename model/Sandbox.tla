@@ -49,8 +49,9 @@ CONSTANTS
     McpHostsAreSinks,    \* configuring an MCP server accepts the hosts in its rules as data sinks
     \* Credentials
     VmChoosesKeyCommand, \* the VM can choose the command the host runs for a key (apiKeyHelper)
-    RefusalNamesOnly,    \* the gateway tells the host of a refused credential by its name alone,
-                         \* and the host renews only a credential it gave that gateway
+    RefusalNamesOnly,    \* the gateway tells the host of a refused credential by its name and a
+                         \* count of the host's own gives, and the host renews only a credential
+                         \* it gave that gateway
     \* Terminal
     TerminalFiltered,    \* the host's terminal gets only what draws inside the window
     \* Copy-in
@@ -392,6 +393,8 @@ RecorderFlips(s) ==
 \* authorization page of the server it configured for that credential, at
 \* most once a minute. By name alone, what the host opens is its own choice,
 \* even from a taken judge, which can only name another of the host's own.
+\* The count told with the name only lets the host skip a renewal, so it is
+\* not modelled.
 \* Told more (a page from the server's answer, or anything of the agent's
 \* request), the host opens what the VM chose.
 RenewCredential(s) ==
