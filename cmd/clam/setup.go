@@ -39,13 +39,17 @@ func (c containerSetup) ready(ctx context.Context) error {
 		if err := c.install(ctx); err != nil {
 			return err
 		}
-		err = c.check(ctx)
+		if err = c.check(ctx); !errors.Is(err, applecontainer.ErrMissing) {
+			say.Done("Installed Apple Container")
+		}
 	}
 	if errors.Is(err, applecontainer.ErrStopped) {
 		if err := c.start(ctx); err != nil {
 			return err
 		}
-		err = c.check(ctx)
+		if err = c.check(ctx); err == nil {
+			say.Done("Apple Container is running")
+		}
 	}
 	switch {
 	case errors.Is(err, applecontainer.ErrMissing):
@@ -71,7 +75,6 @@ func (c containerSetup) install(ctx context.Context) error {
 	if err := c.run(ctx, c.brew, "install", "container"); err != nil {
 		return withTips{fmt.Errorf("brew install container: %w", err), installTips}
 	}
-	say.Done("Installed Apple Container")
 	return nil
 }
 
@@ -90,7 +93,6 @@ func (c containerSetup) start(ctx context.Context) error {
 	if err := c.run(ctx, "container", "system", "start"); err != nil {
 		return withTips{fmt.Errorf("container system start: %w", err), startTips}
 	}
-	say.Done("Apple Container is running")
 	return nil
 }
 

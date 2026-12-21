@@ -314,9 +314,6 @@ func run(verb string, args []string) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
-	if err := containerReady(); err != nil {
-		return failed, err
-	}
 	return start(o)
 }
 
@@ -325,6 +322,9 @@ func start(o options) (code int, err error) {
 	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
+	}
+	if err := containerReady(); err != nil {
+		return failed, err
 	}
 
 	var spec sandbox.Spec

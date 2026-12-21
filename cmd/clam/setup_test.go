@@ -15,6 +15,7 @@ type fakeContainer struct {
 	installed, running bool
 	runs               []string // the commands run, in order
 	fail               bool     // every command run fails
+	stuck              bool     // every command run succeeds and changes nothing
 }
 
 func (f *fakeContainer) setup(answer *bool, brew string) containerSetup {
@@ -35,6 +36,9 @@ func (f *fakeContainer) setup(answer *bool, brew string) containerSetup {
 			if f.fail {
 				return errors.New("exit status 1")
 			}
+			if f.stuck {
+				return nil
+			}
 			switch line {
 			case "/opt/homebrew/bin/brew install container":
 				f.installed = true
@@ -51,20 +55,25 @@ func (f *fakeContainer) setup(answer *bool, brew string) containerSetup {
 }
 
 func TestContainerSetup(t *testing.T) {
-	say = &status{w: &strings.Builder{}}
+	var out strings.Builder
+	say = &status{w: &out}
 	yes, no := true, false
 	const brew = "/opt/homebrew/bin/brew"
 	for name, c := range map[string]struct {
 		installed, running, fail bool
+		stuck                    bool
 		answer                   *bool
 		brew                     string
 		runs                     []string
 		err                      error
 		tips                     []tip
+		done                     string // what is said done
 	}{
 		"ready":                 {installed: true, running: true},
-		"installed and started": {answer: &yes, brew: brew, runs: []string{brew + " install container", "container system start"}},
-		"started":               {installed: true, answer: &yes, runs: []string{"container system start"}},
+		"installed and started": {answer: &yes, brew: brew, runs: []string{brew + " install container", "container system start"}, done: "clam: Installed Apple Container\nclam: Apple Container is running\n"},
+		"started":               {installed: true, answer: &yes, runs: []string{"container system start"}, done: "clam: Apple Container is running\n"},
+		"started, still not":    {installed: true, answer: &yes, stuck: true, runs: []string{"container system start"}, err: applecontainer.ErrStopped, tips: startTips},
+		"installed, still not":  {answer: &yes, brew: brew, stuck: true, runs: []string{brew + " install container"}, err: applecontainer.ErrMissing, tips: installTips},
 		"install declined":      {answer: &no, brew: brew, err: applecontainer.ErrMissing, tips: installTips},
 		"start declined":        {installed: true, answer: &no, err: applecontainer.ErrStopped, tips: startTips},
 		"no terminal, missing":  {brew: brew, err: applecontainer.ErrMissing, tips: installTips},
@@ -73,10 +82,14 @@ func TestContainerSetup(t *testing.T) {
 		"install fails":         {answer: &yes, brew: brew, fail: true, runs: []string{brew + " install container"}, tips: installTips},
 		"start fails":           {installed: true, answer: &yes, fail: true, runs: []string{"container system start"}, tips: startTips},
 	} {
-		f := &fakeContainer{installed: c.installed, running: c.running, fail: c.fail}
+		out.Reset()
+		f := &fakeContainer{installed: c.installed, running: c.running, fail: c.fail, stuck: c.stuck}
 		err := f.setup(c.answer, c.brew).ready(context.Background())
 		if !slices.Equal(f.runs, c.runs) {
 			t.Errorf("%s: ran %q, want %q", name, f.runs, c.runs)
+		}
+		if out.String() != c.done {
+			t.Errorf("%s: said %q, want %q", name, out.String(), c.done)
 		}
 		var tips withTips
 		errors.As(err, &tips)
