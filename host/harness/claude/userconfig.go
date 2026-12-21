@@ -131,7 +131,7 @@ func readAtMost(path string, max int) ([]byte, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: want a file, not %s", path, info.Mode().Type())
+		return nil, fmt.Errorf("%s: want a file, not %s", path, kind(info.Mode()))
 	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
@@ -143,7 +143,25 @@ func readAtMost(path string, max int) ([]byte, error) {
 	return b, nil
 }
 
-// ReadAtMost is the file at path, refused over max bytes.
+// kind names what a mode that is not a regular file's is, for people.
+func kind(m fs.FileMode) string {
+	switch {
+	case m.IsDir():
+		return "a folder"
+	case m&fs.ModeSymlink != 0:
+		return "a link"
+	case m&fs.ModeNamedPipe != 0:
+		return "a pipe"
+	case m&fs.ModeSocket != 0:
+		return "a socket"
+	case m&fs.ModeDevice != 0:
+		return "a device"
+	}
+	return "another kind of file"
+}
+
+// ReadAtMost is the regular file at path, refused over max bytes or when it
+// is not a regular file.
 func ReadAtMost(path string, max int) ([]byte, error) {
 	b, err := readAtMost(path, max)
 	if errors.Is(err, errTooBig) {

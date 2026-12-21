@@ -67,7 +67,7 @@ func TestPrepareRootBindUnderLink(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Remove(top) })
 	err := prepareRoot(Root{Name: "bind-test", Binds: []Bind{{From: t.TempDir(), To: top + "/x"}}}, 1000, 1000)
-	if err == nil || !strings.Contains(err.Error(), "no folder") {
+	if err == nil || !strings.Contains(err.Error(), "not a folder") {
 		t.Errorf("bind under a link: %v", err)
 	}
 }

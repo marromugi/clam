@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"clam/host/sandbox"
 )
@@ -235,7 +237,21 @@ func TestReadAtMost(t *testing.T) {
 	if _, err := ReadAtMost(path, 9); err == nil || !strings.Contains(err.Error(), "more than 9 bytes") {
 		t.Errorf("over the bound: %v", err)
 	}
-	if _, err := ReadAtMost(filepath.Dir(path), 10); err == nil || !strings.Contains(err.Error(), "want a file") {
+	if _, err := ReadAtMost(filepath.Dir(path), 10); err == nil || !strings.Contains(err.Error(), "want a file, not a folder") {
 		t.Errorf("a folder: %v", err)
+	}
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan error, 1)
+	go func() { _, err := ReadAtMost(pipe, 10); read <- err }()
+	select {
+	case err := <-read:
+		if err == nil || !strings.Contains(err.Error(), "want a file, not a pipe") {
+			t.Errorf("a pipe: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a pipe: still waiting for a writer")
 	}
 }
