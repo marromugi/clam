@@ -39,9 +39,9 @@ func New(apis []string) (tool.Tool, error) {
 		}
 		spec.Env = append(slices.Clip(spec.Env),
 			// Where gcloud and Google's libraries look for a metadata server.
-			"GCE_METADATA_HOST="+policy.MetadataAddr,
-			"GCE_METADATA_IP="+policy.MetadataAddr,
-			"GCE_METADATA_ROOT="+policy.MetadataAddr,
+			"GCE_METADATA_HOST="+policy.GoogleCloudAddr,
+			"GCE_METADATA_IP="+policy.GoogleCloudAddr,
+			"GCE_METADATA_ROOT="+policy.GoogleCloudAddr,
 			"GOOGLE_CLOUD_PROJECT="+a.Project,
 		)
 		return nil

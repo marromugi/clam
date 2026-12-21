@@ -44,7 +44,7 @@ import (
 	"time"
 
 	"clam/guest/agent/egress"
-	"clam/guest/agent/metadata"
+	"clam/guest/agent/googlecloud"
 	"clam/guest/agent/relay"
 	"clam/guest/confine"
 	fitrim "clam/internal/trim"
@@ -58,9 +58,10 @@ const (
 	// the agent's proxy listener on fd 4, terminalPath's on fd 5, and from fd 6
 	// on those of the senders named after it, in order.
 	relayArg = "--relay"
-	// metadataArg, last of the relay's, has it also answer as a metadata
-	// server, on the fd after the senders', for the policy.Metadata after it.
-	metadataArg = "--metadata="
+	// googleCloudArg, last of the relay's, has it also answer as Compute
+	// Engine's metadata server, on the fd after the senders', for the
+	// policy.GoogleCloud after it.
+	googleCloudArg = "--google-cloud="
 	// agentGrace is how long the agent has to end after SIGTERM.
 	agentGrace = 10 * time.Second
 )
@@ -161,17 +162,17 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		relayFiles = append(relayFiles, l)
 		relayArgs = append(relayArgs, policy.MCPSender(s.Name))
 	}
-	if sb.Metadata != nil {
-		l, err := confine.ListenIn(netns, policy.MetadataAddr)
+	if sb.GoogleCloud != nil {
+		l, err := confine.ListenIn(netns, policy.GoogleCloudAddr)
 		if err != nil {
-			return "", fmt.Errorf("metadata server: %w", err)
+			return "", fmt.Errorf("google cloud: %w", err)
 		}
-		m, err := json.Marshal(sb.Metadata)
+		m, err := json.Marshal(sb.GoogleCloud)
 		if err != nil {
 			return "", err
 		}
 		relayFiles = append(relayFiles, l)
-		relayArgs = append(relayArgs, metadataArg+string(m))
+		relayArgs = append(relayArgs, googleCloudArg+string(m))
 	}
 	relay, err := confine.Launch{
 		Command: relayArgs,
@@ -330,11 +331,11 @@ func note(ok bool, name, detail string) {
 }
 
 func runRelay(senders []string) {
-	var m *policy.Metadata
-	if n := len(senders); n > 0 && strings.HasPrefix(senders[n-1], metadataArg) {
-		m = new(policy.Metadata)
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(senders[n-1], metadataArg)), m); err != nil {
-			fmt.Fprintln(os.Stderr, "agent-init: relay: metadata:", err)
+	var m *policy.GoogleCloud
+	if n := len(senders); n > 0 && strings.HasPrefix(senders[n-1], googleCloudArg) {
+		m = new(policy.GoogleCloud)
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(senders[n-1], googleCloudArg)), m); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-init: relay: google cloud:", err)
 			os.Exit(1)
 		}
 		senders = senders[:n-1]
@@ -357,8 +358,8 @@ func runRelay(senders []string) {
 	}
 	errs := make(chan error, 2)
 	if m != nil {
-		l := listener(uintptr(6+len(senders)), "metadata")
-		go func() { errs <- http.Serve(l, metadata.Handler(*m)) }()
+		l := listener(uintptr(6+len(senders)), "google cloud")
+		go func() { errs <- http.Serve(l, googlecloud.Handler(*m)) }()
 	}
 	go func() { errs <- r.Run(context.Background()) }()
 	fmt.Fprintln(os.Stderr, "agent-init: relay:", <-errs)

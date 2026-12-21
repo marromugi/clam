@@ -1,4 +1,4 @@
-package metadata
+package googlecloud
 
 import (
 	"encoding/base64"
@@ -12,7 +12,7 @@ import (
 	"clam/policy"
 )
 
-var m = policy.Metadata{Email: "me@example.com", Project: "made-up-proj"}
+var m = policy.GoogleCloud{Email: "me@example.com", Project: "made-up-proj"}
 
 func get(t *testing.T, path string, header map[string]string) (int, http.Header, string) {
 	t.Helper()

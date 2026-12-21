@@ -1,8 +1,9 @@
-// Package metadata answers as a Compute Engine metadata server for one Google
-// account, so that gcloud and Google's libraries in the agent take themselves
-// to run as it. Every token it gives is policy.StandIn: the gateway puts the
-// real one in its place, and nothing here is worth having.
-package metadata
+// Package googlecloud answers as Compute Engine's metadata server for one
+// Google account, so that gcloud and Google's libraries in the agent take
+// themselves to run as it. It is for the tool gcloud alone. Every token it
+// gives is policy.StandIn: the gateway puts the real one in its place, and
+// nothing here is worth having.
+package googlecloud
 
 import (
 	"encoding/base64"
@@ -24,7 +25,7 @@ const (
 )
 
 // Handler answers for m.
-func Handler(m policy.Metadata) http.Handler {
+func Handler(m policy.GoogleCloud) http.Handler {
 	text := func(s string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/text")
@@ -76,7 +77,7 @@ func Handler(m policy.Metadata) http.Handler {
 }
 
 // of is next for m's account, which is also the machine's default.
-func of(m policy.Metadata, next http.HandlerFunc) http.HandlerFunc {
+func of(m policy.GoogleCloud, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if n := r.PathValue("account"); n != "default" && !strings.EqualFold(n, m.Email) {
 			http.NotFound(w, r)

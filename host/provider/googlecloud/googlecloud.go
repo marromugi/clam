@@ -99,7 +99,7 @@ func credentialName(api string) string { return "clam-gcloud-" + api }
 
 // Apply lets spec's agent call each of apis as a, starting with the token
 // first, and renews it while the sandbox runs. The agent's Google tools find a
-// at policy.MetadataAddr, and are given policy.StandIn for its tokens.
+// at policy.GoogleCloudAddr, and are given policy.StandIn for its tokens.
 func (a Account) Apply(spec *sandbox.Spec, apis []string, first string) error {
 	if err := CheckAPIs(apis); err != nil {
 		return err
@@ -113,7 +113,7 @@ func (a Account) Apply(spec *sandbox.Spec, apis []string, first string) error {
 		spec.Allow(policy.Rule{Host: host, Methods: []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
 			PathPrefix: "/", Credential: cred.Name})
 	}
-	spec.Metadata = &policy.Metadata{Email: a.Email, Project: a.Project}
+	spec.GoogleCloud = &policy.GoogleCloud{Email: a.Email, Project: a.Project}
 	spec.Renew = append(slices.Clip(spec.Renew), func(ctx context.Context, s *sandbox.Sandbox) {
 		a.renew(ctx, Every, apis, func(ctx context.Context, sec protocol.Secret) error {
 			return sandbox.GiveSecret(ctx, s.Gateway, sec)

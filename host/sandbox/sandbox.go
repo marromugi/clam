@@ -80,9 +80,9 @@ type Spec struct {
 	// CheckImage, when set, is given the image's labels before anything
 	// starts; what it returns ends Start.
 	CheckImage func(labels map[string]string) error
-	// Metadata, when set, is the Google account the agent's tools of Google's
-	// find at policy.MetadataAddr.
-	Metadata *policy.Metadata
+	// GoogleCloud, when set, is the Google account gcloud and Google's
+	// libraries in the agent find at policy.GoogleCloudAddr.
+	GoogleCloud *policy.GoogleCloud
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -201,8 +201,8 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 		CA:    ca,
 		MCP:   servers,
 
-		Terminal: s.Terminal != nil,
-		Metadata: s.Metadata,
+		Terminal:    s.Terminal != nil,
+		GoogleCloud: s.GoogleCloud,
 	}
 	return gateway, agent
 }

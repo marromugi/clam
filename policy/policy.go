@@ -19,8 +19,8 @@ import (
 )
 
 var (
-	metadataEmail   = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,127}@[a-z0-9][a-z0-9.-]{0,127}$`)
-	metadataProject = regexp.MustCompile(`^[a-z][a-z0-9:.-]{0,127}$`)
+	googleCloudEmail   = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,127}@[a-z0-9][a-z0-9.-]{0,127}$`)
+	googleCloudProject = regexp.MustCompile(`^[a-z][a-z0-9:.-]{0,127}$`)
 )
 
 // Agent is what agent-init sets up.
@@ -36,21 +36,22 @@ type Agent struct {
 	// MCP are the MCP servers the agent reaches through their sockets, each a
 	// sender of its own.
 	MCP []Server `json:"mcp,omitempty"`
-	// Metadata, when set, has the relay answer as a Compute Engine metadata
-	// server at MetadataAddr, for Google's tools.
-	Metadata *Metadata `json:"metadata,omitempty"`
+	// GoogleCloud, when set, has the relay answer at GoogleCloudAddr as a
+	// Compute Engine metadata server, for gcloud and Google's libraries.
+	GoogleCloud *GoogleCloud `json:"googleCloud,omitempty"`
 }
 
-// Metadata is the Google account Google's tools in the agent take themselves to
-// be. Its tokens are StandIn, which the gateway replaces.
-type Metadata struct {
+// GoogleCloud is the Google account gcloud and Google's libraries in the
+// agent take themselves to be. Its tokens are StandIn, which the gateway
+// replaces.
+type GoogleCloud struct {
 	Email   string `json:"email"`
 	Project string `json:"project"`
 }
 
-// MetadataAddr is where the relay answers as a metadata server, in the agent's
-// own network namespace.
-const MetadataAddr = "127.0.0.1:8174"
+// GoogleCloudAddr is where the relay answers as Compute Engine's metadata
+// server, in the agent's own network namespace.
+const GoogleCloudAddr = "127.0.0.1:8174"
 
 // StandIn is what a sender is given in place of a credential's value, which
 // the gateway puts in its place.
@@ -148,8 +149,8 @@ func (s Agent) Validate() error {
 			return fmt.Errorf("agent: shared folder %q: must be a top-level folder of its own", w)
 		}
 	}
-	if m := s.Metadata; m != nil && (!metadataEmail.MatchString(m.Email) || !metadataProject.MatchString(m.Project)) {
-		return fmt.Errorf("metadata: account %q, project %q: want an email address and a project's id", m.Email, m.Project)
+	if m := s.GoogleCloud; m != nil && (!googleCloudEmail.MatchString(m.Email) || !googleCloudProject.MatchString(m.Project)) {
+		return fmt.Errorf("googleCloud: account %q, project %q: want an email address and a project's id", m.Email, m.Project)
 	}
 	uids := map[int]string{s.Relay.UID: "the relay", p.UID: "the agent"}
 	names := map[string]bool{}

@@ -67,8 +67,8 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.CheckImage == nil || spec.Metadata == nil || spec.Metadata.Email != "me@example.com" || spec.Metadata.Project != "made-up-proj" {
-		t.Errorf("check %v, metadata %+v", spec.CheckImage != nil, spec.Metadata)
+	if spec.CheckImage == nil || spec.GoogleCloud == nil || spec.GoogleCloud.Email != "me@example.com" || spec.GoogleCloud.Project != "made-up-proj" {
+		t.Errorf("check %v, google cloud %+v", spec.CheckImage != nil, spec.GoogleCloud)
 	}
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Value != "ya29.made-up" || spec.Secrets[0].Credential != "clam-gcloud-storage" {
 		t.Errorf("secrets %+v", spec.Secrets)

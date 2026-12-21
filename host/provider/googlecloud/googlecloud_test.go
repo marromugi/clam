@@ -46,8 +46,8 @@ func TestApply(t *testing.T) {
 			t.Errorf("rule %+v", r)
 		}
 	}
-	if spec.Metadata == nil || *spec.Metadata != (policy.Metadata{Email: "me@example.com", Project: "made-up-proj"}) {
-		t.Errorf("metadata %+v", spec.Metadata)
+	if spec.GoogleCloud == nil || *spec.GoogleCloud != (policy.GoogleCloud{Email: "me@example.com", Project: "made-up-proj"}) {
+		t.Errorf("google cloud %+v", spec.GoogleCloud)
 	}
 	if len(spec.Renew) != 1 {
 		t.Errorf("renew %d", len(spec.Renew))
