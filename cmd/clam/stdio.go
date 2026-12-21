@@ -15,6 +15,7 @@ import (
 // credentials of its own as the agent has. The agent reaches it through its
 // harness, and the server sees only what the agent hands it.
 type stdioServer struct {
+	Type    string            `json:"type"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
@@ -31,16 +32,12 @@ type stdioServer struct {
 // folder, and what it writes stays with it.
 const stdioHome = "/tmp"
 
-func (s stdioServer) set() bool {
-	return s.Command != "" || s.Args != nil || s.Env != nil || s.Rules != nil || s.Credentials != nil || s.PidsMax != 0 || s.MemoryMiB != 0
-}
-
 // addStdio puts c's stdio MCP servers in spec, in the order of their names,
 // with their rules and credentials, each value from getenv.
 func (c config) addStdio(spec *sandbox.Spec, getenv func(string) string) error {
 	for _, name := range slices.Sorted(maps.Keys(c.MCPServers)) {
-		s := c.MCPServers[name]
-		if s.Type != "stdio" {
+		s := c.MCPServers[name].Stdio
+		if s == nil {
 			continue
 		}
 		if err := s.addTo(spec, name, getenv); err != nil {
@@ -50,19 +47,15 @@ func (c config) addStdio(spec *sandbox.Spec, getenv func(string) string) error {
 	return nil
 }
 
-func (s mcpServer) addTo(spec *sandbox.Spec, name string, getenv func(string) string) error {
+func (s *stdioServer) addTo(spec *sandbox.Spec, name string, getenv func(string) string) error {
 	switch {
-	case s.URL != "" || s.Tools != nil || s.Token != nil || s.OAuth != nil:
-		return fmt.Errorf("url, tools, token and oauth are an http server's")
 	case s.Command == "":
 		return fmt.Errorf("no command")
 	case protocol.CheckSender(policy.MCPSender(name)) != nil:
 		return fmt.Errorf("name: a stdio server's is lower case letters, digits and -, at most 28")
 	}
-	for i, r := range s.Rules {
-		if r.Sender != "" {
-			return fmt.Errorf("rule %d: sender %q: leave it out, it is always the server", i, r.Sender)
-		}
+	if err := checkRules(s.Rules, "the server"); err != nil {
+		return err
 	}
 	env, err := envOf(s.Env, stdioHome)
 	if err != nil {

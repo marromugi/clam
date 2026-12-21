@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Rule": {
+      "additionalProperties": false,
+      "properties": {
+        "geminiApi": {
+          "type": "boolean"
+        },
+        "gitPush": {
+          "type": "boolean"
+        },
+        "host": {
+          "pattern": "^[^A-Z]+$",
+          "type": "string"
+        },
+        "mcp": {
+          "type": "boolean"
+        },
+        "messagesApi": {
+          "type": "boolean"
+        },
+        "methods": {
+          "items": {
+            "pattern": "^[^a-z]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "pathPrefix": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "resultLinks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_-]+(\\[\\])?(\\.[A-Za-z0-9_-]+(\\[\\])?)*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scheme": {
+          "enum": [
+            "https",
+            "http"
+          ],
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "host",
+        "methods",
+        "pathPrefix"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/definitions/Rule"
+      },
+      "type": "array"
+    }
+  },
+  "title": "a clam preset",
+  "type": "object"
+}

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -36,11 +37,10 @@ func runMCP(args []string) error {
 // mcpLogin has the user authorize clam with the server called name in the
 // config at path.
 func mcpLogin(ctx context.Context, path, name string, ks credential.Keys) error {
-	_, u, err := openConfig(path, "-", nil, ks.Getenv)
+	rs, err := openRemotes(path)
 	if err != nil {
 		return err
 	}
-	rs := u.remotes
 	i := slices.IndexFunc(rs, func(r remote) bool { return r.Name == name })
 	switch {
 	case i < 0:
@@ -61,4 +61,24 @@ func mcpLogin(ctx context.Context, path, name string, ks credential.Keys) error 
 	}
 	_, err = k.Login(ctx)
 	return err
+}
+
+// openRemotes is the remote MCP servers of the config at path. The rest of the
+// file is read for its fields alone: a login takes no rules, presets or
+// credentials, and needs no -repo.
+func openRemotes(path string) ([]remote, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var c config
+	if err := readJSON(f, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	rs, err := c.remotes()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return rs, nil
 }
