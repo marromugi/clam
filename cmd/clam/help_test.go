@@ -51,3 +51,18 @@ func TestColorful(t *testing.T) {
 		t.Error("colours for a file")
 	}
 }
+
+func TestColorsAllowed(t *testing.T) {
+	for _, c := range []struct {
+		env  map[string]string
+		want bool
+	}{
+		{map[string]string{"TERM": "xterm-256color"}, true},
+		{map[string]string{"TERM": "xterm-256color", "NO_COLOR": "1"}, false},
+		{map[string]string{"TERM": "dumb"}, false},
+	} {
+		if got := colorsAllowed(func(k string) string { return c.env[k] }); got != c.want {
+			t.Errorf("colorsAllowed(%v) = %v, want %v", c.env, got, c.want)
+		}
+	}
+}

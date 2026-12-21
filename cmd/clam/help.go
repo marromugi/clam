@@ -12,7 +12,12 @@ import (
 // colorful says whether w is a terminal that takes colours.
 func colorful(w io.Writer, getenv func(string) string) bool {
 	f, ok := w.(*os.File)
-	return ok && terminal.Is(f) && getenv("TERM") != "dumb" && getenv("NO_COLOR") == ""
+	return ok && terminal.Is(f) && colorsAllowed(getenv)
+}
+
+// colorsAllowed says whether the environment lets a terminal have colours.
+func colorsAllowed(getenv func(string) string) bool {
+	return getenv("TERM") != "dumb" && getenv("NO_COLOR") == ""
 }
 
 const bold = "1"
