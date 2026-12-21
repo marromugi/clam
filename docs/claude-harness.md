@@ -35,7 +35,7 @@
 
 | フィールド | 必須 | 中身 |
 | --- | --- | --- |
-| `baseUrl` | はい | `https://` で始まる URL。パスを含んでよい（`https://llm.corp.example/anthropic`） |
+| `baseUrl` | はい | `https://` で始まる URL。パスを含んでよい（`https://llm.corp.example/anthropic`）。ポート・ユーザー・クエリ・フラグメント・エスケープは書けず、ホストは小文字 |
 | `token` | はい | トークンの出どころ。下の表 |
 | `header` | いいえ | トークンを入れるヘッダ。既定は `Authorization`（`Bearer` を付ける）。`x-api-key` などほかの名前なら、その値そのまま |
 
@@ -46,7 +46,7 @@
 | `{"fromEnv": "VAR"}` | clam の環境変数 `VAR` | しない |
 | `{"from": "keychain"}` | キーチェーンの `claude-gateway <host>`。なければ聞く | しない |
 | `{"from": "command", "command": "…"}` | ホストで動かすコマンドの出力 | 決まった時間ごと（`ttlMs`、既定 5 分） |
-| `{"from": "command"}` | `command` を省くと、今の apiKeyHelper を選ぶ順で見つけたコマンド | 同上 |
+| `{"from": "command"}` | `command` を省くと、managed settings と `~/.claude/settings.json` の apiKeyHelper | 同上 |
 
 ```json
 {
@@ -64,9 +64,11 @@
 }
 ```
 
-ゲートウェイのホストが私的アドレスにあるなら、clam.json の最上位の私的アドレスのホストの一覧（`claude/token-sources-bd6ec9` で作っている。上の例では `privateHosts` と仮に書いた）に入れる。`gateway` は何も足さない。
+ゲートウェイのホストが私的アドレスにあるなら、clam.json の `privateHosts` に入れる。`gateway` は何も足さない。
 
-`baseUrl` が `api.anthropic.com` やモデル API のホスト（`guest/gateway/acting.go` の `modelAPIs`、`modelAPIHosts`）なら、読み込みで拒む。
+`baseUrl` が `api.anthropic.com` なら読み込みで拒む。ほかのモデル API のホスト（`guest/gateway/acting.go` の `modelAPIHosts`）は、読み込みでは拒まず、ゲートウェイがリクエストのたびに拒む。
+
+`gateway` では `-key-helper` は使えない（Claude API の鍵のためのもの）。キーチェーンには `clam key set claude-gateway <host>` で置く。
 
 ## モデルへの経路
 
@@ -79,8 +81,8 @@
 | 代わりの値 | `ANTHROPIC_API_KEY`、プランなら `CLAUDE_CODE_OAUTH_TOKEN` | `header` が `x-api-key` なら `ANTHROPIC_API_KEY`、それ以外は `ANTHROPIC_AUTH_TOKEN` |
 | 経路の環境変数 | なし | `ANTHROPIC_BASE_URL` |
 | 空にする経路の環境変数 | `ANTHROPIC_BASE_URL`、`CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_FOUNDRY`、`ANTHROPIC_VERTEX_BASE_URL` | anthropic の列から `ANTHROPIC_BASE_URL` を除いたもの |
-| ゲートウェイが足すもの | 今のまま（x-api-key、Bearer、または両方） | `header` に本物の値 |
-| rule | 今のまま | 下の「gateway の rule」 |
+| ゲートウェイが足すもの | x-api-key、Bearer、または両方 | `header` に本物の値 |
+| rule | Messages API、`/api/claude_code/settings` と `policy_limits` の GET | 下の「gateway の rule」 |
 
 どの種類でも次も入れる。今の `spec.Env` にあるもの。
 
@@ -100,24 +102,18 @@
 
 | メソッド | パス | 種類 |
 | --- | --- | --- |
-| POST | `base + "/v1/messages"` | `messagesApi: true` |
-| POST | `base + "/v1/messages/count_tokens"` | `messagesApi: true` |
+| POST | `base + "/v1/messages"` | `messagesApi: true`。前方一致なので `/v1/messages/count_tokens` も入る |
 | HEAD | `base + "/api/hello"` | 普通の rule。Claude Code の接続確認 |
 
-どれにも資格情報 `clam-claude-gateway` を付ける。付け方は `header` が `Authorization` なら `policy.Bearer`、それ以外は `policy.Header`。
+どちらにも資格情報 `clam-claude-gateway` を付ける。付け方は `header` が空か `Authorization` なら `policy.Bearer`、それ以外は `policy.Header`。
 
-`header` が `Authorization` でないとき、Claude Code は `Authorization: Bearer in-the-gateway` も送る。ゲートウェイ VM はこれを取り除いてから送る。
-
-- `policy.Credential` に `Drop []string` を足す。この資格情報を付けるリクエストから、ゲートウェイが取り除くヘッダ。
-- `Drop` はホストだけが付ける。clam.json の `credentials` には書けない（書けば読み込みで拒む。`holdSeconds` と同じ）。
-- `anthropic.Gateway.Apply` は、`header` が `Authorization` でなければ `Drop: ["Authorization"]` を付ける。
-- 取り除くのは値によらない。代わりの値でない `Authorization` が来ても、それはエージェントが作ったものなので、送らない方が正しい。
+`header` が `Authorization` でないとき、Claude Code は `Authorization: Bearer in-the-gateway` も送る。ゲートウェイは送り主のヘッダを `guest/gateway/request.go` の `sentHeaders` にあるものしか送らず、`Authorization` はそこにないので、何も足さなくても上流には届かない。`guest/gateway` の `TestMessagesAPIGateway` がこれを確かめる。
 
 `ANTHROPIC_CUSTOM_HEADERS` は使わない。
 
 ### モデル API のホストの漏れ
 
-今の `modelAPIHosts` の正規表現は、Vertex のマルチリージョンのホスト（`aiplatform.us.rep.googleapis.com`、`aiplatform.eu.rep.googleapis.com`）に合わず、検査なしで拒んでいない。`aiplatform\.[a-z]+\.rep\.googleapis\.com` を `modelAPIHosts` に足し、ほかの Vertex のホストと同じく拒む。Vertex を作るかとは関わらず、今直す。
+`modelAPIHosts` は Vertex のマルチリージョンのホスト（`aiplatform.us.rep.googleapis.com` など、`aiplatform\.[a-z0-9-]+\.rep\.googleapis\.com`）も含み、ほかの Vertex のホストと同じく拒む。
 
 ## managed settings
 
@@ -131,11 +127,11 @@
 2. 次のキーがあれば、読み込みで拒む。
    - `apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`gcpAuthRefresh`、`customHeadersHelper`、`otelHeadersHelper`。ホストで動くはずのコマンドや、別の経路の資格情報を VM で動かすことになるため。
    - `permissions.disableBypassPermissionsMode`。clam は `--dangerously-skip-permissions` で動かす（VM が境界）。これがあると Claude Code はそのフラグを無視し、`-p` では止まる。許可を聞く動きは作らない。
-3. `env` に clam の環境変数を入れる。同じキーがファイルにあれば clam の値で上書きし、上書きしたキーを 1 度ユーザーに知らせる。
+3. `env` に clam の環境変数を入れる。同じキーがファイルにあれば clam の値で上書きし、上書きしたキーを標準エラーに出す。
 
 これで、managed settings とゲートウェイの rule が別の場所を指すことはない。
 
-clam.json の `env`（エージェントのプロセスの環境）に clam の環境変数と同じキーがあれば、読み込みで拒む。
+clam.json の `env`（エージェントのプロセスの環境）に clam の環境変数か代わりの値の変数と同じキーがあれば、読み込みで拒む。
 
 ### 置き場所
 
@@ -152,44 +148,31 @@ clam.json の `env`（エージェントのプロセスの環境）に clam の�
 
 今の `confine.Root.ReadOnly` は最上位のフォルダしか取らない。`/etc` は overlay で、upper の中のフォルダの写しはすべてエージェントの uid が持つ（`prepareLayer`）。だから `/etc/claude-code` をただ置いただけでは、エージェントが名前を変えたり消したりして、自分の `managed-settings.json` を置ける。
 
-`confine.Root` に入れ子の読み取り専用のバインドを足す。
+`confine.Root.Binds` で、入れ子のフォルダを読み取り専用で見せる。
 
 ```go
 // Bind は VM の From を、root の中の To に読み取り専用で見せる。
 type Bind struct{ From, To string }
-
-type Root struct {
-	// ...今のフィールド
-	// Binds は overlay の上に重ねる読み取り専用のフォルダ。
-	Binds []Bind
-}
 ```
 
 決まり:
 
-- `To` は絶対パスで、`..` を含まず、overlay の下にある（最上位のフォルダそのものは `ReadOnly` を使う）。`notOverlaid`（`/dev`、`/proc`、`/run`、`/sys`、`LayerRoot`）の下は不可。`From` は root の外のフォルダ。
-- `enterRoot` で、overlay をすべてマウントした後、pivot_root の前にバインドする。
-  1. root の中の `To` の親をたどり、どれもシンボリックリンクでないことを確かめる（`openat2` の `RESOLVE_NO_SYMLINKS`）。
-  2. `To` がなければ init（root ユーザー）が作る。overlay の upper に、root が持つフォルダとしてできる。
-  3. `MS_BIND` の後、`MS_REMOUNT|MS_BIND|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC` で読み取り専用にする。
-- マウントポイントは、同じマウント名前空間の中では rename も rmdir もできない（`EBUSY`）。エージェントには `CAP_SYS_ADMIN` がなく、ユーザー名前空間も作れないので（`DenyUserNamespaces`、seccomp）、umount もマウントし直しもできない。中のファイルは読み取り専用のマウントなので書けない（`EROFS`）。
+- `To` は最上位のフォルダのすぐ下（`/etc/claude-code` のように `/<top>/<name>`）。`<top>` は overlay のフォルダで、`notOverlaid`（`/dev`、`/proc`、`/run`、`/sys`、`LayerRoot`）、`ReadOnly`、`Shared`、`Hidden` ではないこと。だから `To` の親は overlay のマウントポイントそのもので、エージェントが名前を変えたりシンボリックリンクに替えたりできない。
+- `From` は VM の中のフォルダ。
+- `enterRoot` で、overlay と `Shared` をマウントした後、pivot_root の前にバインドする。`To` がなければ init（root）が作り、フォルダでないものがあれば始めない。`MS_BIND` の後、`MS_REMOUNT|MS_BIND|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC` で読み取り専用にする。
+- マウントポイントは、同じマウント名前空間の中では rename も rmdir もできない（`EBUSY`）。空でないので、別のフォルダを rename で重ねることもできない（`EEXIST`）。エージェントには `CAP_SYS_ADMIN` がなく、ユーザー名前空間も作れないので（`DenyUserNamespaces`、seccomp）、umount もマウントし直しもできない。中のファイルは読み取り専用のマウントなので書けない（`EROFS`）。
 
-ホストからの渡し方は、`sandbox.Spec` に読み取り専用のフォルダを足して一般にする。
+ホストからの渡し方は、`sandbox.Spec.ReadOnly` で一般にする。
 
 ```go
-// ReadOnlyDir はホストのフォルダを、エージェントに読み取り専用で見せる。
+// ReadOnlyDir はエージェントの root の Path に、読み取り専用で見せるファイル。
 type ReadOnlyDir struct {
-	From string // ホストのフォルダ。サンドボックスを始めるときに写す
-	Path string // エージェントの root でのパス
-}
-
-type Spec struct {
-	// ...
-	ReadOnlyDirs []ReadOnlyDir
+	Path  string
+	Files map[string]File // Path からの相対の名前
 }
 ```
 
-ホストは各フォルダを VM の `/clam/ro/<番号>/` に写し（`/clam` はすでにエージェントに読み取り専用）、`policy.Agent` の `Process.Binds` に `{From: "/clam/ro/<番号>", To: Path}` を入れる。agent-init はそれを `confine.Root.Binds` に渡す。MCP サーバーの root には渡さない。
+ホストは各フォルダのファイルを VM の `/clam/ro-<番号>/` に書き（`/clam` はすでにエージェントに読み取り専用）、`policy.Agent` の `Process.Binds` に `{From: "/clam/ro-<番号>", To: Path}` を入れる。`policy` は、`From` が `/clam` のすぐ下で、`To` が clam の使う最上位のフォルダ（`/clam`、`/dev` など）と `Shared` の下にないことを確かめ、同じ `To` の 2 回目を拒む。agent-init はそれを `confine.Root.Binds` に渡す。MCP サーバーの root には渡さない。ファイルの中身は、資格情報の値が入っていないかを `Spec` のほかの部分と同じく確かめる。
 
 ### これが守るもの、守らないもの
 
@@ -234,8 +217,8 @@ type Spec struct {
 
 ### 写し方
 
-- ホストの `host/harness/claude` が、写すものを集めたフォルダを作り、`ReadOnlyDir` として `/etc/clam/claude-config` に置く。
-- エージェントの `startScript` が、Claude Code を始める前に、写すものの名前ごとに `$HOME/.claude/<名前>` を消してから `/etc/clam/claude-config/<名前>` を写す。ホストにないものは VM からも消える。エージェントの uid で写すので、持ち主はエージェント。
+- ホストの `host/harness/claude` が写すものを集め、`ReadOnlyDir` として `/etc/clam-claude-config` に置く。
+- エージェントの `startScript` が、Claude Code を始める前に、写すものの名前ごとに `$HOME/.claude/<名前>` を消してから `/etc/clam-claude-config/<名前>` を写す。ホストにないものは VM からも消える。エージェントの uid で写すので、持ち主はエージェント。
 - エージェントが写しを変えてもよい。次に始めるときに上書きされる。`commands/` などにエージェントが足したものも消える。
 - `$HOME/.claude/projects/` は消さない。`-continue` がサンドボックスの中の会話を使う。
 - ホストの側では、シンボリックリンクはたどる（dotfiles のリポジトリからリンクすることが多いため）。普通のファイルとフォルダのほかは飛ばす。合わせて 64 MiB、1 万ファイルを超えたら、どの項目かを言ってサンドボックスを始めない。
@@ -253,6 +236,7 @@ type Spec struct {
 | `enabledPlugins`、`extraKnownMarketplaces` | `plugins/` を写さない。marketplace を取りに行けば、ゲートウェイに拒まれるだけ |
 | `forceLoginMethod`、`forceLoginOrgUUID` | VM ではログインしない |
 | `env` の clam の環境変数と `VERTEX_REGION_CLAUDE_*` | 経路は clam が決める。managed settings が上書きするので効かないが、紛らわしいので除く |
+| `env` の `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS` | 資格情報。VM には本物の資格情報を入れない |
 
 `env` のほかのキー、`permissions`、`model` などは写す。
 
@@ -272,9 +256,9 @@ type Spec struct {
 | `host/provider/anthropic` | Claude API と、Messages API の形で話す会社のゲートウェイへの rule と資格情報。今の `Key` と、新しい `Gateway{BaseURL, Header}` |
 | `host/harness/claude` | Claude Code を動かすこと。provider から VM の環境変数と代わりの値を決める、managed settings を作る、`~/.claude` の写しを作る、コマンドを組む |
 | `cmd/clam` | clam.json の `claude` を読み、`union` で provider を選び、スキーマに出す |
-| `host/sandbox` | `Spec.ReadOnlyDirs` を VM に渡す |
-| `policy` | `Credential.Drop`、`Agent` の `Binds` |
-| `guest/gateway` | `Drop` のヘッダを取り除く。`modelAPIHosts` にマルチリージョンのホストを足す |
+| `host/sandbox` | `Spec.ReadOnly` を VM に渡す |
+| `policy` | `Agent` の `Binds` |
+| `guest/gateway` | `modelAPIHosts` のマルチリージョンのホスト |
 | `guest/confine` | `Root.Binds` で、入れ子のフォルダを読み取り専用で見せる |
 | `guest/agent/init` | `policy.Agent` の `Binds` を `confine.Root` に渡す |
 
@@ -285,9 +269,9 @@ type Spec struct {
 type Provider interface {
 	// Apply は spec に rule と資格情報、更新する出どころを足す。
 	Apply(spec *sandbox.Spec) error
-	// Env はエージェント VM と managed settings の env に入れる経路の環境変数。
-	// 空にするものは "" で入る。
-	Env() map[string]string
+	// Env はエージェント VM と managed settings の env に入れる経路の環境変数と、
+	// 代わりの値を入れる変数の名前。
+	Env() (route map[string]string, standIn string)
 }
 ```
 
@@ -297,29 +281,18 @@ type Provider interface {
 
 | 部品 | テスト |
 | --- | --- |
-| `guest/gateway` | `aiplatform.us.rep.googleapis.com` と `aiplatform.eu.rep.googleapis.com` が、rule や grant があっても拒まれること。`Drop` の資格情報を付けたリクエストから、そのヘッダが消えること（大文字小文字、同じヘッダが複数ある場合を含む）。`Drop` のない資格情報では何も消えないこと |
-| `guest/confine` | `Bind` の決まり（絶対パス、最上位、`notOverlaid`、シンボリックリンク）の単体テスト |
-| `guest/agent/vmtest` | VM テスト: エージェントとして `/etc/claude-code` の rename、rmdir、中のファイルの書き込み・削除・新しいファイルが失敗する（`EBUSY`、`EROFS`）。`/etc/claude-code.new` を作って rename で差し替えることも失敗する。umount と mount が `EPERM`。中身がホストの書いたものと同じ。`/etc` のほかの場所には書ける |
-| `host/provider/anthropic` | `Gateway` の rule（`base` 付きのパス、3 つの rule）、ヘッダの種類と付け方、`Drop`、`baseUrl` の拒否 |
-| `host/harness/claude` | managed settings: clam の環境変数が勝つこと、拒むキー、`CLAUDE.md` の有無。settings.json から除くキー。写すものと写さないもの、シンボリックリンク、上限。provider ごとの VM の環境変数と代わりの値を固定したテスト |
-| `policy`、`cmd/clam` | 2 種類の読み込みと、ほかの種類のフィールドの拒否。clam.json の `credentials` の `drop` の拒否。clam.json の `env` と clam の環境変数の衝突。`TestSchemaPinned` |
-| `host/sandbox/vmtest` | VM テスト: 本物の `claude -p` を gateway の種類で動かし、ゲートウェイの先に置いた偽の Messages API のサーバーが、`base` 付きのパスと本物のトークンを受け、`Authorization: Bearer in-the-gateway` を受けないこと。監査の記録に、期待しない拒否がないこと |
+| `guest/gateway` | `aiplatform.us.rep.googleapis.com` などが、rule や grant があっても拒まれること。gateway の rule で、上流に届くのが本物のトークンだけで `Authorization: Bearer in-the-gateway` が届かないこと、`count_tokens` と `HEAD /api/hello` が通り、`base` の外とサーバー側のツールが拒まれること（`TestMessagesAPIGateway`） |
+| `guest/confine`、`policy` | `Bind` の決まりの単体テスト |
+| `guest/agent/vmtest` | VM テスト: エージェントとして `/etc/claude-code` の中身がホストの書いたものと同じこと。中のファイルの書き込み・削除・新しいファイルが `EROFS`、rename と rmdir が `EBUSY`、`/etc/claude-code.new` を rename で重ねると失敗し中身が変わらないこと、umount が `EPERM`。`without` の `root` ではこれらが失敗すること |
+| `host/provider/anthropic` | `Gateway` の rule、ヘッダの種類と付け方、`baseUrl` の拒否 |
+| `host/harness/claude` | managed settings: clam の環境変数が勝つこと、拒むキー、`CLAUDE.md` の有無。settings.json から除くキー。写すものと写さないもの、シンボリックリンク、上限、`startScript` の写し方。provider ごとの VM の環境変数と代わりの値 |
+| `host/sandbox` | `ReadOnly` の `Binds` とファイルの書き方、資格情報の値の検査 |
+| `cmd/clam` | 2 種類の読み込みと拒否、トークンの出どころ、チームのファイルの読み方、`TestSchemaPinned`、`TestSchemaExamples` |
+| `host/sandbox/vmtest` | VM テスト（`TestClaudeGateway`）: 本物の `claude -p` を、example.com をゲートウェイとして動かす。ゲートウェイを通って example.com の答え（405）が Claude Code に届くこと、managed settings の `model` とユーザーのコマンドが効くこと、`/etc/claude-code` に書けないこと、トークンがエージェントに見えないこと |
 
 手で確かめること（CI ではしない）: 会社のゲートウェイで `clam claude` を動かし、会話ができること。`clam log` で、拒否が fast mode の確認（`api.anthropic.com`）など予想したものだけであること。
 
-## 作る順番と待つもの
-
-| 順 | 何を | 待つもの |
-| --- | --- | --- |
-| 1 | `modelAPIHosts` にマルチリージョンのホストを足す | なし。今作れる |
-| 2 | `confine.Root.Binds` と、その単体テスト | なし。今作れる |
-| 3 | `sandbox.Spec.ReadOnlyDirs`、`policy.Agent` の `Binds`、agent-init、VM テスト | `claude/token-sources-bd6ec9`（`host/sandbox/sandbox.go` に触れる）。2 |
-| 4 | `policy.Credential.Drop` とゲートウェイで取り除くこと | `claude/token-sources-bd6ec9` と `claude/rule-presets-6f9155`（どちらも `policy/gateway.go` に触れる） |
-| 5 | clam.json の `claude`（`provider` は `anthropic` だけ）、managed settings、managed の `CLAUDE.md`、`~/.claude` の写し | `claude/rule-presets-6f9155`（`union`、スキーマ）。3 |
-| 6 | `gateway` の種類 | `claude/token-sources-bd6ec9`（出どころの枠組み、ホストのコマンドの出どころ、最上位の私的アドレスのホストの一覧）。4、5 |
-| 7 | `docs/config.md` に `claude` を足す | 5、6 |
-
-clam.json を `-config` なしで読むことは `docs/team-config.md`（`claude/login-design-7d27d3`）の承認と一緒に入る。それまでは `-config` で読む。この文書の部品はどれもそれを待たない。
+clam.json を `-config` なしで読むことは `docs/team-config.md`（`claude/login-design-7d27d3`）の承認と一緒に入る。それまでは `-config` で読む。
 
 ## 後で作るもの: Vertex AI
 
