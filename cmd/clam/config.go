@@ -64,6 +64,15 @@ type config struct {
 // knownTools are what a config's tools may name.
 var knownTools = []tool.Tool{glab.Tool}
 
+// toolNames are the names of knownTools.
+func toolNames() []string {
+	names := make([]string, len(knownTools))
+	for i, t := range knownTools {
+		names[i] = t.Name
+	}
+	return names
+}
+
 // unkeyed is what a config names whose keys configSpec looks up.
 type unkeyed struct {
 	remotes []remote
@@ -77,11 +86,7 @@ func (c config) tools() ([]tool.Tool, error) {
 		j := slices.IndexFunc(knownTools, func(t tool.Tool) bool { return t.Name == name })
 		switch {
 		case j < 0:
-			names := make([]string, len(knownTools))
-			for k, t := range knownTools {
-				names[k] = t.Name
-			}
-			return nil, fmt.Errorf("tool %q: want one of %s", name, strings.Join(names, ", "))
+			return nil, fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
 		case slices.Contains(c.Tools[:i], name):
 			return nil, fmt.Errorf("tool %q: named twice", name)
 		}

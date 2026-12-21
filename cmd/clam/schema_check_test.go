@@ -84,6 +84,8 @@ func TestSchemaExamples(t *testing.T) {
 		"lower case method":            `{"rules": [{"host": "h", "methods": ["get"], "pathPrefix": "/"}]}`,
 		"path not from /":              `{"rules": [{"host": "h", "methods": ["GET"], "pathPrefix": "x"}]}`,
 		"no such preset":               `{"presets": [{"name": "github-write"}]}`,
+		"no such tool":                 `{"tools": ["gh"]}`,
+		"a tool twice":                 `{"tools": ["glab", "glab"]}`,
 	} {
 		if !json.Valid([]byte(c)) {
 			t.Fatalf("%s: not JSON", name)
