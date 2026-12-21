@@ -234,7 +234,7 @@ func runList(args []string, stdout io.Writer) error {
 // writeList prints the kept sandboxes as a table, or says there are none.
 func writeList(stdout io.Writer, kept []sandbox.Kept) error {
 	if len(kept) == 0 {
-		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam claude` and `clam antigravity` keep one when they end.")
+		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam antigravity` keep one when they end.")
 		return err
 	}
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
