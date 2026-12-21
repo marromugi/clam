@@ -280,3 +280,50 @@ func TestMCPHeldKeptEachSend(t *testing.T) {
 		t.Errorf("the server saw %d requests, %d kept", n, len(sends))
 	}
 }
+
+// startRenewedPlain is startRenewed under a rule that is not an MCP one: a
+// git host's, say.
+func startRenewedPlain(t *testing.T, server *mcpServer, hold int) *pipeline {
+	t.Helper()
+	p := startBefore(t, server, []policy.Rule{{
+		Sender: "agent", Scheme: "https", Host: "docs.test", Methods: []string{"POST"}, PathPrefix: "/mcp", Credential: "git-docs",
+	}}, policy.Credential{Name: "git-docs", Host: "docs.test", Kind: policy.Bearer, HoldSeconds: hold})
+	p.give(t, "git-docs", "expired")
+	return p
+}
+
+// Under any rule, a credential the host renews holds a 401 until a new
+// value comes, then the request is sent again.
+func TestPlainHeldUntilRenewed(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 30)
+	answered := make(chan mcpAnswer, 1)
+	go func() {
+		answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	}()
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Errorf("%d %q", a.code, a.body)
+	}
+	want := []string{`POST /mcp auth="Bearer expired" session="sess-1"`, `POST /mcp auth="Bearer s3cret" session="sess-1"`}
+	if got := server.list(); !equal(got, want) {
+		t.Errorf("server saw %q, want %q", got, want)
+	}
+}
+
+// Under a rule that is not an MCP one, a hold that runs out is answered
+// with a 503 that says why, never the 401.
+func TestPlainHoldRunsOut(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 1)
+	a := mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	if a.code != 503 || !strings.Contains(a.body, "not renewed within 1 seconds") || a.header.Get("WWW-Authenticate") != "" {
+		t.Errorf("%d %q %q", a.code, a.header, a.body)
+	}
+	if got := len(server.list()); got != 1 {
+		t.Errorf("server got %d requests, want 1", got)
+	}
+}

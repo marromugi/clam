@@ -98,8 +98,9 @@ BoundHost == [c \in Creds |-> CASE c = "gh1" -> "github"
                                 [] OTHER     -> "search"]
 CredOwner == [c \in Creds |-> IF c = "se2" THEN "s2" ELSE "s1"]
 
-\* Credentials the host renews when their server refuses them: an MCP
-\* server's OAuth token, its refresh token kept on the host.
+\* Credentials the host renews when their server refuses them, whatever rule
+\* adds them: here an MCP server's OAuth token, its refresh token kept on the
+\* host.
 RenewedCreds == {"sl1"}
 
 \* Never inside an agent VM.

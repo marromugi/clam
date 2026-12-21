@@ -323,6 +323,7 @@ func TestReadConfigRefuses(t *testing.T) {
 		"no variable named":            cred + `}]}`,
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
 		"value no header holds":        cred + `, "fromEnv": "BAD"}]}`,
+		"held, and not renewed":        cred + `, "fromEnv": "TOKEN", "holdSeconds": 30}]}`,
 		"env name":                     `{"image": "i", "env": {"A=B": "c"}}`,
 		"MCP server of no type":        `{"image": "i", "mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
 		"MCP server of a type unknown": `{"image": "i", "mcpServers": {"s": {"type": "sse", "url": "https://m.test/mcp"}}}`,

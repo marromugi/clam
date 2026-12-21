@@ -39,8 +39,8 @@ type Credential struct {
 	User string `json:"user,omitempty"`
 	// Header is the header that holds a Header or HeaderAndBearer credential.
 	Header string `json:"header,omitempty"`
-	// HoldSeconds, when set, says the host renews the value: a request to an
-	// MCP server that answers 401 is held this long for a new one, and sent
+	// HoldSeconds, when set, says the host renews the value: a request it is
+	// added to that answers 401 is held this long for a new one, and sent
 	// again with it.
 	HoldSeconds int `json:"holdSeconds,omitempty"`
 }

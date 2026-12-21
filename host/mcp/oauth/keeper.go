@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"clam/host/credential"
 )
 
 // Store keeps values by name, as the keychain does.
@@ -42,8 +44,8 @@ type Keeper struct {
 	LoginWait time.Duration
 
 	meta        *metadata
-	refusedOnce sync.Once
-	refused     chan struct{}
+	renewerOnce sync.Once
+	r           *credential.Renewer
 }
 
 // Defaults for Keeper.
@@ -179,72 +181,29 @@ func (k *Keeper) keep(t tokens) error {
 	return k.Store.Set(k.key("access"), string(b))
 }
 
+// Get returns a token not yet due for renewal other than refused, as Token
+// does: k is the credential.Source of the server's token.
+func (k *Keeper) Get(ctx context.Context, refused string) (credential.Value, error) {
+	t, err := k.renew(ctx, refused, false)
+	return t.Credential(), err
+}
+
+// Renewer keeps the server's token current while a sandbox runs; k's Ahead,
+// Apart and Say are read the first time it is asked for.
+func (k *Keeper) Renewer() *credential.Renewer {
+	k.renewerOnce.Do(func() {
+		k.r = &credential.Renewer{Source: k, What: "MCP server " + k.Name, Say: k.Say, Ahead: k.Ahead, Apart: k.Apart}
+	})
+	return k.r
+}
+
 // Refused tells k that the server refused its token. It never waits.
-func (k *Keeper) Refused() {
-	select {
-	case k.refusedChan() <- struct{}{}:
-	default:
-	}
-}
+func (k *Keeper) Refused() { k.Renewer().Refused() }
 
-func (k *Keeper) refusedChan() chan struct{} {
-	k.refusedOnce.Do(func() { k.refused = make(chan struct{}, 1) })
-	return k.refused
-}
-
-// Keep gives each new token to give until ctx ends: one renewed ahead of t's
-// expiry, and one renewed when Refused says t was refused, no sooner than
-// Apart after the last such renewal.
+// Keep gives each new token to give until ctx ends, as
+// credential.Renewer.Keep does.
 func (k *Keeper) Keep(ctx context.Context, t Token, give func(context.Context, string) error) {
-	refused := k.refusedChan()
-	var last time.Time // of the last renewal a refusal asked for
-	pending := false   // a refusal waits for Apart to pass
-	for {
-		var wake <-chan time.Time
-		switch {
-		case pending:
-			wake = time.After(time.Until(last.Add(k.Apart)))
-		case !t.Expires.IsZero():
-			wake = time.After(time.Until(t.renewAt(k.Ahead)))
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-refused:
-			pending = true
-			if time.Since(last) < k.Apart {
-				continue
-			}
-		case <-wake:
-		}
-		var next Token
-		var err error
-		if pending {
-			last = time.Now()
-			next, err = k.renew(ctx, t.Value, false)
-		} else {
-			next, err = k.renew(ctx, "", false)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			k.Say(fmt.Sprintf("MCP server %s: %v", k.Name, err))
-			// Tried again after Apart: a refusal stays pending, and an
-			// expiry is put off.
-			if !pending {
-				t.Issued, t.Expires = time.Now(), time.Now().Add(2*k.Apart)
-			}
-			continue
-		}
-		pending = false
-		if next.Value != t.Value {
-			if err := give(ctx, next.Value); err != nil {
-				k.Say(fmt.Sprintf("MCP server %s: give the gateway its new token: %v", k.Name, err))
-			}
-		}
-		t = next
-	}
+	k.Renewer().Keep(ctx, t.Credential(), give)
 }
 
 // lockFile locks the file at path, which it makes if need be, until the

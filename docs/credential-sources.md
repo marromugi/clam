@@ -95,7 +95,7 @@ type Source interface {
 | `Value` | `oauth.Token` の値・発行・期限 |
 | `Renewer` | `Keeper.Keep` と `Keeper.Refused` はこれに任せる。`Ahead`、`Apart` は `oauth.Ahead`、`oauth.Apart` |
 | `Renewed` | OAuth を使う MCP サーバーごとに 1 つ。名前は `mcp-<サーバー名>` |
-| `Renew` | `mcp.Renew` は MCP サーバーの一覧を `Renewed` に直して `credential.Renew` を呼ぶ |
+| `Renew` | `mcp.Renewing` が MCP サーバーの一覧を `Renewed` に直し、サンドボックスの `credential.Renew` に渡す |
 | 付け方 | bearer、または clam.json の `header` |
 | `holdSeconds` | `mcp.HoldSeconds`（240） |
 

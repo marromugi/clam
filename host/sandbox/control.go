@@ -89,3 +89,14 @@ func PromptLinks(prompt string) []string {
 	}
 	return links
 }
+
+// Secrets is the gateway VM as credential.Renew reaches it.
+type Secrets struct{ VM backend.VM }
+
+// Give has the gateway use value for the credential called name.
+func (s Secrets) Give(ctx context.Context, name, value string) error {
+	return GiveSecret(ctx, s.VM, protocol.Secret{Credential: name, Value: value})
+}
+
+// Refused is Refused of s's gateway.
+func (s Secrets) Refused(ctx context.Context) (string, error) { return Refused(ctx, s.VM) }

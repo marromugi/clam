@@ -175,7 +175,9 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 
 	started := time.Now()
 	resp, seq, err := j.sendKept(out, d)
-	if err == nil && rule.MCP && resp.StatusCode == http.StatusUnauthorized {
+	// A 401 is held for whatever rule adds a credential the host renews
+	// (docs/credential-sources.md).
+	if err == nil && rule.Credential != "" && resp.StatusCode == http.StatusUnauthorized {
 		if c, ok := j.credential(rule.Credential); ok && c.HoldSeconds > 0 {
 			resp.Body.Close()
 			j.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
@@ -286,6 +288,11 @@ func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c polic
 				return nil, 0, time.Time{}, fmt.Errorf("its sender left while it was held; not sent again")
 			}
 			log.Printf("judge: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
+			if !rule.MCP {
+				return gatewayResponse(http.StatusServiceUnavailable, fmt.Sprintf("clam: %s refused the credential clam adds for it (HTTP 401), "+
+					"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
+					"the user may have to approve it there. Try again once they have.", req.Host, c.HoldSeconds)), 0, time.Time{}, nil
+			}
 			return mcpError(req, fmt.Sprintf("clam: the MCP server at %s refused the credential clam adds for it (HTTP 401), "+
 				"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
 				"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), 0, time.Time{}, nil

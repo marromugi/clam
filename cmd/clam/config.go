@@ -147,7 +147,6 @@ func (c config) remotes() ([]remote, error) {
 // as newKeeper keeps them, and returns them as the harness is told of them.
 func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, error) {
 	var out []mcp.Remote
-	renewed := false
 	for _, r := range rs {
 		if r.key != nil {
 			token, err := ks.Get(*r.key, true)
@@ -165,15 +164,17 @@ func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, 
 			if err != nil {
 				return nil, err
 			}
-			r.Token, r.OAuth, renewed = first.Value, &mcp.Renewed{Keeper: k, First: first}, true
+			r.Token, r.OAuth = first.Value, &mcp.Renewed{Keeper: k, First: first}
 		}
 		if err := r.Apply(spec); err != nil {
 			return nil, err
 		}
 		out = append(out, r.Remote)
 	}
-	if renewed {
-		spec.Renew = append(spec.Renew, func(ctx context.Context, s *sandbox.Sandbox) { mcp.Renew(ctx, s.Gateway, out) })
+	if renewed := mcp.Renewing(out); len(renewed) > 0 {
+		spec.Renew = append(spec.Renew, func(ctx context.Context, s *sandbox.Sandbox) {
+			credential.Renew(ctx, sandbox.Secrets{VM: s.Gateway}, renewed)
+		})
 	}
 	return out, nil
 }
@@ -277,6 +278,9 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 // addCredentials adds crs to spec, each value from getenv.
 func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string) string) error {
 	for _, cr := range crs {
+		if cr.HoldSeconds != 0 {
+			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
+		}
 		value := getenv(cr.FromEnv)
 		if cr.FromEnv == "" || value == "" {
 			return fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
