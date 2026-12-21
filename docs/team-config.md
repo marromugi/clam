@@ -381,7 +381,7 @@ clam approve [-config file | -dir folder | -repo name]
 | | 記録: パスごとに書き、読み戻せる。パーミッション 0700／0600。途中で落ちても前の記録が残る（rename）。シンボリックリンクを解いたパスで引く。同じ hash がほかのパスにあれば承認済み |
 | | 差分: rule・preset・MCP サーバー・資格情報・私的アドレス・managed settings・`image` の足し引きと変化を、固定した出力（golden）で比べる。前の記録がないときはすべて足したもの。値が出ないこと（変数名に値を入れた偽の環境で、出力に値がない） |
 | `cmd/clam`（承認） | 承認済みなら聞かずに始める。変わっていれば、端末ありで y は始めて記録し、N は始めない。`-p` と端末なしは失敗し、`clam approve -config <パス>` を出す。`clam resume` も確かめる。clam.json なしなら確かめない |
-| `cmd/clam`（場所） | `-config`、`-config ''`、`-dir`、`./clam.json`、ファイルがないときの表。`-repo`: origin が合えばチェックアウトの一番上の clam.json、別のリポジトリやチェックアウトの外なら理由を言って失敗（clam.json があっても）、URL の形の違い（https と ssh、`.git` の有無）を同じリポジトリと読む。`clam run` は clam.json なしで失敗。`clam claude` は読む |
+| `cmd/clam`（場所） | `-config`、`-config ''`、`-dir`、`./clam.json`、ファイルがないときの表。`-repo`: origin が合えばチェックアウトの一番上の clam.json（なければ `./clam.json`）、別のリポジトリ、origin なし、チェックアウトの外で読むはずの clam.json があれば理由を言って失敗し、なければ clam.json なしで動く。URL の形の違い（https と ssh、`.git` の有無）を同じリポジトリと読む。origin は git が取ってくる先（2 つ目の URL ではない）。`clam run` は clam.json なしで失敗。`clam claude` は読む |
 | `cmd/clam`（読み方） | `fromEnv` の変数がなくても読めて、一覧に変数名が入る。解決は今と同じく失敗する |
 | `cmd/clam`（login） | 種類ごと、出どころごとの表のテスト。偽のキーチェーンと偽の環境で: 環境変数があれば何も置かない、なければ聞いて置く、`fromEnv` だけのものは置かずに失敗。`credential`: `fromEnv` なしは聞いて `credential <name> <host>` に置く、`fromEnv` ありは置かずに変数を言う。偽の `git`、apiKeyHelper、gateway の `command` を `PATH` に置き、1 度だけ動くこと、値を置かないこと。OAuth は偽のサーバーで `Login` が呼ばれ、URL とクライアントで決まる名前に置くこと |
 | `cmd/clam`（status） | 状態の表（`ready`、`missing`、`not checked`）と終了コード。コマンドを動かさない、ブラウザを開かない、キーチェーンに書かない（偽のキーチェーンで書き込みがないこと）。値を出さない。勧めるコマンドを打つとその行が `ready` になること |
