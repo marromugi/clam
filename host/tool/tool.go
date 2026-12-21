@@ -21,9 +21,11 @@ const Label = "clam.tools"
 type Tool struct {
 	// Name is the tool's folder, and what TOOLS and clam.json call it.
 	Name string
-	// Key is where the provider's credential is looked for.
+	// Key is where the provider's credential is looked for; none is for a
+	// zero Key.
 	Key credential.Key
-	// Use lets spec's agent run the tool, with key as the credential's value.
+	// Use lets spec's agent run the tool, with key as the credential's value,
+	// empty with no Key.
 	Use func(spec *sandbox.Spec, key string) error
 }
 

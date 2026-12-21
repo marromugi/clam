@@ -455,6 +455,13 @@ func start(o options) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
+	if len(spec.Keep) > 0 {
+		keeping, end := context.WithCancel(ctx)
+		defer end()
+		for _, keep := range spec.Keep {
+			go keep(keeping, s)
+		}
+	}
 	renewed := spec.Renew
 	if helper != nil {
 		renewed = append(renewed, helper.Renewed(o.claude.Key.Value))

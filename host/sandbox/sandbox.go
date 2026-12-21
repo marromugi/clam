@@ -81,6 +81,9 @@ type Spec struct {
 	// CheckImage, when set, is given the image's labels before anything
 	// starts; what it returns ends Start.
 	CheckImage func(labels map[string]string) error
+	// GoogleCloud, when set, is the Google account gcloud and Google's
+	// libraries in the agent find at policy.GoogleCloudAddr.
+	GoogleCloud *policy.GoogleCloud
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -98,6 +101,10 @@ type Spec struct {
 	// Renew are the Secrets the host keeps current while the sandbox runs,
 	// as the caller of Start has credential.Renew do.
 	Renew []credential.Renewed
+	// Keep keep other Secrets current on the host, each on its own: each
+	// runs once the sandbox has started, until its ctx ends, as the caller
+	// of Start runs it. None asks the gateway for refusals.
+	Keep []func(ctx context.Context, s *Sandbox)
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).
@@ -202,7 +209,8 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 		CA:    ca,
 		MCP:   servers,
 
-		Terminal: s.Terminal != nil,
+		Terminal:    s.Terminal != nil,
+		GoogleCloud: s.GoogleCloud,
 	}
 	return gateway, agent
 }

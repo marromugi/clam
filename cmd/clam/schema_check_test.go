@@ -104,6 +104,10 @@ func TestSchemaExamples(t *testing.T) {
 		"credential's holdSeconds":     `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "holdSeconds": 10}]}`,
 		"no such tool":                 `{"tools": ["gh"]}`,
 		"a tool twice":                 `{"tools": ["glab", "glab"]}`,
+		"no gcloud API":                `{"gcloud": {"apis": []}}`,
+		"an API that makes secrets":    `{"gcloud": {"apis": ["iamcredentials"]}}`,
+		"an API as a host":             `{"gcloud": {"apis": ["storage.googleapis.com"]}}`,
+		"an API twice":                 `{"gcloud": {"apis": ["storage", "storage"]}}`,
 	} {
 		if !json.Valid([]byte(c)) {
 			t.Fatalf("%s: not JSON", name)

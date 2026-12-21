@@ -142,6 +142,20 @@ func TestMCP(t *testing.T, b backend.Backend, image string) {
 	}
 }
 
+// TestGoogleCloud checks that a sandbox with a Google account has the relay
+// answer as its metadata server, in the agent's network namespace. image must
+// have /bin/sh.
+func TestGoogleCloud(t *testing.T, b backend.Backend, image string) {
+	dir := t.TempDir()
+	spec := sandbox.Spec{
+		Image:       image,
+		GoogleCloud: &policy.GoogleCloud{Email: "agent@made-up-proj.iam.gserviceaccount.com", Project: "made-up-proj"},
+	}
+	if _, checks := run(t, b, dir, spec, "googlecloud"); checks < 4 {
+		t.Errorf("only %d checks ran", checks)
+	}
+}
+
 // TestRepo checks that the agent gets a clone of a public repository, made in
 // its VM, reaches no other, and that its work comes out. image must be an
 // Alpine, as for TestTools.
