@@ -39,12 +39,13 @@ func (s *secrets) current(name string) uint64 {
 	return s.given[name]
 }
 
-// await returns once the value of the credential called name is other than
-// old, or ctx ends.
-func (s *secrets) await(ctx context.Context, name, old string) error {
+// await returns once the credential called name has a value counted other
+// than old, or ctx ends. A value replaced and then given back is counted
+// anew, so it ends the wait too.
+func (s *secrets) await(ctx context.Context, name string, old uint64) error {
 	for {
 		s.mu.Lock()
-		if v, ok := s.values[name]; ok && v != old {
+		if n, ok := s.given[name]; ok && n != old {
 			s.mu.Unlock()
 			return nil
 		}

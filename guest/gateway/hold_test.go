@@ -431,3 +431,24 @@ func TestRefusalOfRegiven(t *testing.T) {
 	}
 	p.give(t, "mcp-docs", "s3cret")
 }
+
+// A request held on a value replaced and then given back is sent again, and
+// the host is told when the value is refused again.
+func TestHeldValueGivenBack(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 20)
+	answered := make(chan mcpAnswer, 1)
+	go func() { answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`) }()
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "other")
+	p.give(t, "git-docs", "expired")
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Errorf("%d %q", a.code, a.body)
+	}
+}
