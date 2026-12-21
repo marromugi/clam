@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -38,7 +40,9 @@ type config struct {
 	MemoryMiB int `json:"memoryMiB"`
 	// Rules leave out the sender, which is the agent, and the scheme when it
 	// is https.
-	Rules       []policy.Rule   `json:"rules"`
+	Rules []policy.Rule `json:"rules"`
+	// Presets are named sets of rules clam has, which go after Rules.
+	Presets     []presetUse     `json:"presets"`
 	Credentials []envCredential `json:"credentials"`
 	// Repo is where -repo is, and where its token comes from.
 	Repo repoConfig `json:"repo"`
@@ -51,29 +55,75 @@ type config struct {
 		URLs  []string `json:"urls"`
 		Hosts []string `json:"hosts"`
 	} `json:"allow"`
+	// Schema is the JSON Schema an editor checks the file with.
+	Schema string `json:"$schema"`
 	// MCPServers are the MCP servers the agent's harness is told of, by name.
-	MCPServers map[string]mcpServer `json:"mcpServers"`
+	MCPServers mcpServers `json:"mcpServers"`
 }
 
-// mcpServer is an MCP server of clam.json. Its Type says which kind:
-// "http" is a remote server, reached over Streamable HTTP; "stdio" runs in
-// the agent VM as a sender of its own, as stdioServer says.
+// mcpServer is an MCP server of clam.json: its "type" picks which kind it
+// is, httpServer or stdioServer, and only that kind's fields are read.
 type mcpServer struct {
+	HTTP  *httpServer
+	Stdio *stdioServer
+}
+
+func (mcpServer) kinds() map[string]any {
+	return map[string]any{"http": &httpServer{}, "stdio": &stdioServer{}}
+}
+
+func (s *mcpServer) UnmarshalJSON(b []byte) error {
+	v, err := readKind(b, s.kinds())
+	if err != nil {
+		return err
+	}
+	switch v := v.(type) {
+	case *httpServer:
+		s.HTTP = v
+	case *stdioServer:
+		s.Stdio = v
+	}
+	return nil
+}
+
+// mcpServers are clam.json's MCP servers, by name. An error reading one
+// names it.
+type mcpServers map[string]mcpServer
+
+func (m *mcpServers) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*m = mcpServers{}
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		var s mcpServer
+		if err := s.UnmarshalJSON(raw[name]); err != nil {
+			return fmt.Errorf("MCP server %s: %w", name, err)
+		}
+		(*m)[name] = s
+	}
+	return nil
+}
+
+// httpServer is a remote MCP server, reached over Streamable HTTP.
+type httpServer struct {
 	Type  string   `json:"type"`
 	URL   string   `json:"url"`
 	Tools []string `json:"tools"`
 	// Token, when set, is what the gateway adds to the server's requests.
-	Token *struct {
-		// FromEnv is the variable that holds it; else it is kept in the
-		// keychain, by `clam key set mcp <name>`, or asked for.
-		FromEnv string `json:"fromEnv"`
-		// Header holds it, when set; else Authorization: Bearer does.
-		Header string `json:"header"`
-	} `json:"token"`
+	Token *mcpToken `json:"token"`
 	// OAuth, when set, has clam authorize with the server on the host, as
 	// oauthServer says; the gateway adds the access token.
 	OAuth *oauthServer `json:"oauth"`
-	stdioServer
+}
+
+type mcpToken struct {
+	// FromEnv is the variable that holds it; else it is kept in the
+	// keychain, by `clam key set mcp <name>`, or asked for.
+	FromEnv string `json:"fromEnv"`
+	// Header holds it, when set; else Authorization: Bearer does.
+	Header string `json:"header"`
 }
 
 // oauthServer is how clam authorizes with a remote MCP server.
@@ -84,10 +134,8 @@ type oauthServer struct {
 	// ClientSecret is ClientID's secret, for a server that wants one: in
 	// FromEnv, else kept in the keychain by `clam key set mcp-client <name>`,
 	// or asked for.
-	ClientSecret *struct {
-		FromEnv string `json:"fromEnv"`
-	} `json:"clientSecret"`
-	Scope string `json:"scope"`
+	ClientSecret *fromEnv `json:"clientSecret"`
+	Scope        string   `json:"scope"`
 	// CallbackPort is the port on 127.0.0.1 the browser comes back to.
 	CallbackPort int `json:"callbackPort"`
 }
@@ -109,13 +157,9 @@ func (c config) remotes() ([]remote, error) {
 		if err := mcp.ValidName(name); err != nil {
 			return nil, err
 		}
-		switch {
-		case s.Type == "stdio":
+		s := s.HTTP
+		if s == nil {
 			continue
-		case s.Type != "http":
-			return nil, fmt.Errorf("MCP server %s: type %q: want \"http\" or \"stdio\"", name, s.Type)
-		case s.stdioServer.set():
-			return nil, fmt.Errorf("MCP server %s: command, args, env, rules, credentials and limits are a stdio server's", name)
 		}
 		r := remote{Remote: mcp.Remote{Name: name, URL: s.URL, Tools: s.Tools}}
 		if s.Token != nil && s.OAuth != nil {
@@ -220,6 +264,11 @@ func openBrowser(u string) error {
 	return exec.Command("/usr/bin/open", u).Run()
 }
 
+// fromEnv is a value held in a variable of clam's own environment.
+type fromEnv struct {
+	FromEnv string `json:"fromEnv"`
+}
+
 type envCredential struct {
 	policy.Credential
 	// FromEnv is the variable of clam's own environment that holds the value.
@@ -232,14 +281,8 @@ type envCredential struct {
 // used when r names none.
 func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
 	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
-	d := json.NewDecoder(r)
-	// A misspelt field would otherwise leave a rule or limit out unsaid.
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
+	if err := readJSON(r, &c); err != nil {
 		return sandbox.Spec{}, nil, err
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return sandbox.Spec{}, nil, errors.New("more than one JSON value")
 	}
 	if c.Image == "" {
 		return sandbox.Spec{}, nil, errors.New("no image")
@@ -263,12 +306,18 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 			return sandbox.Spec{}, nil, fmt.Errorf("repo: %w", err)
 		}
 	}
-	for i, r := range c.Rules {
-		if r.Sender != "" {
-			return sandbox.Spec{}, nil, fmt.Errorf("rule %d: sender %q: leave it out, it is always the agent", i, r.Sender)
-		}
+	if err := checkRules(c.Rules, "the agent"); err != nil {
+		return sandbox.Spec{}, nil, err
 	}
-	spec.Allow(c.Rules...)
+	rules := c.Rules
+	for _, u := range c.Presets {
+		more, err := u.rules(repo)
+		if err != nil {
+			return sandbox.Spec{}, nil, err
+		}
+		rules = append(rules, more...)
+	}
+	spec.Allow(rules...)
 	if err := addCredentials(&spec, c.Credentials, getenv); err != nil {
 		return sandbox.Spec{}, nil, err
 	}
@@ -279,6 +328,59 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 		return sandbox.Spec{}, nil, err
 	}
 	return spec, remotes, nil
+}
+
+// readJSON reads r, one JSON value, into v. A field v lacks is refused, as a
+// misspelt one would otherwise leave a rule or limit out unsaid.
+func readJSON(r io.Reader, v any) error {
+	d := json.NewDecoder(r)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("more than one JSON value")
+	}
+	return nil
+}
+
+// union is a value of clam.json whose "type" picks its kind: kinds has a
+// pointer to a zero struct of each, by its "type", and its UnmarshalJSON reads
+// it with readKind. The schema is made from the kinds.
+type union interface{ kinds() map[string]any }
+
+// readKind reads b, a JSON object whose "type" picks one of kinds, into that
+// kind, and returns it. Fields of the kind's struct alone are read: each has
+// a Type field, and another kind's fields are refused.
+func readKind(b []byte, kinds map[string]any) (any, error) {
+	names := slices.Sorted(maps.Keys(kinds))
+	var t struct {
+		Type *string `json:"type"`
+	}
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, err
+	}
+	if t.Type == nil {
+		return nil, fmt.Errorf("no type: want one of %q", names)
+	}
+	v, ok := kinds[*t.Type]
+	if !ok {
+		return nil, fmt.Errorf("type %q: want one of %q", *t.Type, names)
+	}
+	if err := readJSON(bytes.NewReader(b), v); err != nil {
+		return nil, fmt.Errorf("type %q: %w", *t.Type, err)
+	}
+	return v, nil
+}
+
+// checkRules refuses rules that name a sender: theirs is always sender.
+func checkRules(rules []policy.Rule, sender string) error {
+	for i, r := range rules {
+		if r.Sender != "" {
+			return fmt.Errorf("rule %d: sender %q: leave it out, it is always %s", i, r.Sender, sender)
+		}
+	}
+	return nil
 }
 
 // addCredentials adds crs to spec, each value from getenv.

@@ -18,6 +18,7 @@
 //	clam key set|delete github owner/name [host]
 //	clam key set|delete gitlab group/name [host]
 //	clam key set|delete mcp server
+//	clam schema > clam.schema.json
 //
 // clam <command> -h prints how to use one command.
 //
@@ -110,6 +111,7 @@ var commands = []command{
   clam key set|delete mcp server
   clam key set|delete mcp-client server`},
 	{"mcp", "Authorize clam with an MCP server of clam.json that takes OAuth, in the browser.", `  clam mcp login [-config clam.json] server`},
+	{"schema", "Print the JSON Schema of clam.json, for an editor to check the file with.", `  clam schema > clam.schema.json`},
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -170,6 +172,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		if err = runMCP(args[1:]); err != nil {
 			code = failed
 		}
+	case args[0] == "schema":
+		if err = runSchema(args[1:], stdout); err != nil {
+			code = failed
+		}
 	case args[0] == "list":
 		if err = runList(args[1:], stdout); err != nil {
 			code = failed
@@ -195,6 +201,9 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		say.Fail(err.Error())
+		if tips := (withTips{}); errors.As(err, &tips) {
+			say.Tips(tips.tips)
+		}
 	}
 	return code
 }
@@ -322,6 +331,9 @@ func start(o options) (code int, err error) {
 	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
+	}
+	if err := containerReady(); err != nil {
+		return failed, err
 	}
 
 	var spec sandbox.Spec

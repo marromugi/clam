@@ -12,6 +12,8 @@ bin/clam run -repo owner/name -push -- ./agent.sh
 bin/clam run -dir ./project -- ./agent.sh
 ```
 
+When Apple Container is not installed or not running, clam says how to install or start it; in a terminal it offers to run `brew install container` (when Homebrew is there) and `container system start` itself.
+
 `bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity`, `resume`, `list`, `delete`, `log` and `key`.
 
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
@@ -130,8 +132,9 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   "rules": [
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
+  "presets": [{"name": "github-read", "credential": "github-api"}],
   "credentials": [
-    {"name": "search", "host": "search.example.com", "kind": "bearer", "fromEnv": "SEARCH_TOKEN"}
+    {"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
   "mcpServers": {
@@ -145,6 +148,16 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   }
 }
 ```
+
+`presets` adds sets of rules clam ships, by name, after `rules`. In them `{repo}` is `-repo`'s owner/name, and a preset that has it is refused without `-repo`, or when `-repo` is not a GitHub repository on `github.com`. `credential`, when set, names one of `credentials` that each of the preset's rules adds. A preset's name never lets more than it did; one that would is a new name. clam has:
+
+| Preset | Lets the agent |
+| --- | --- |
+| `github-read` | GET `api.github.com` under `/repos/{repo}/`: `issues`, `pulls`, `commits`, `check-runs` and `actions/runs`: issues, pull requests, their comments and reviews, commits and their check runs, check runs, and Actions runs and their jobs. Log downloads answer with a redirect to another host, which is not let. A public repository needs no credential; else a token that may read it: `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` |
+
+Each is a file in `cmd/clam/presets`, and the rules it gives for `-repo owner/name` are pinned in `cmd/clam/testdata/presets`.
+
+`clam schema > clam.schema.json` writes clam.json's JSON Schema, made from the types clam reads it into, and `"$schema": "./clam.schema.json"` in clam.json has an editor complete and check fields with it; clam skips `$schema`. The schema helps editing: what clam refuses is what decides. The fields are in [docs/config.md](docs/config.md).
 
 `repo` says where `-repo` is and where its token comes from; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
 

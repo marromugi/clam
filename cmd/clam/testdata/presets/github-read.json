@@ -1,0 +1,47 @@
+[
+  {
+    "sender": "agent",
+    "scheme": "https",
+    "host": "api.github.com",
+    "methods": [
+      "GET"
+    ],
+    "pathPrefix": "/repos/owner/name/issues"
+  },
+  {
+    "sender": "agent",
+    "scheme": "https",
+    "host": "api.github.com",
+    "methods": [
+      "GET"
+    ],
+    "pathPrefix": "/repos/owner/name/pulls"
+  },
+  {
+    "sender": "agent",
+    "scheme": "https",
+    "host": "api.github.com",
+    "methods": [
+      "GET"
+    ],
+    "pathPrefix": "/repos/owner/name/commits"
+  },
+  {
+    "sender": "agent",
+    "scheme": "https",
+    "host": "api.github.com",
+    "methods": [
+      "GET"
+    ],
+    "pathPrefix": "/repos/owner/name/check-runs"
+  },
+  {
+    "sender": "agent",
+    "scheme": "https",
+    "host": "api.github.com",
+    "methods": [
+      "GET"
+    ],
+    "pathPrefix": "/repos/owner/name/actions/runs"
+  }
+]

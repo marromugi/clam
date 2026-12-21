@@ -1,0 +1,391 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Rule": {
+      "additionalProperties": false,
+      "properties": {
+        "credential": {
+          "type": "string"
+        },
+        "geminiApi": {
+          "type": "boolean"
+        },
+        "gitPush": {
+          "type": "boolean"
+        },
+        "host": {
+          "pattern": "^[^A-Z]+$",
+          "type": "string"
+        },
+        "mcp": {
+          "type": "boolean"
+        },
+        "messagesApi": {
+          "type": "boolean"
+        },
+        "methods": {
+          "items": {
+            "pattern": "^[^a-z]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "pathPrefix": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "resultLinks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_-]+(\\[\\])?(\\.[A-Za-z0-9_-]+(\\[\\])?)*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scheme": {
+          "enum": [
+            "https",
+            "http"
+          ],
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "host",
+        "methods",
+        "pathPrefix"
+      ],
+      "type": "object"
+    },
+    "envCredential": {
+      "additionalProperties": false,
+      "properties": {
+        "fromEnv": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "header": {
+          "pattern": "^[A-Za-z0-9-]+$",
+          "type": "string"
+        },
+        "holdSeconds": {
+          "maximum": 600,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "pattern": "^[^A-Z]+$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "bearer",
+            "basic",
+            "header",
+            "header-and-bearer"
+          ]
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "user": {
+          "pattern": "^[^:]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "host",
+        "kind",
+        "fromEnv"
+      ],
+      "type": "object"
+    },
+    "fromEnv": {
+      "additionalProperties": false,
+      "properties": {
+        "fromEnv": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromEnv"
+      ],
+      "type": "object"
+    },
+    "httpServer": {
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "token",
+          "oauth"
+        ]
+      },
+      "properties": {
+        "oauth": {
+          "$ref": "#/definitions/oauthServer"
+        },
+        "token": {
+          "$ref": "#/definitions/mcpToken"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "http",
+          "type": "string"
+        },
+        "url": {
+          "pattern": "^https://",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ],
+      "type": "object"
+    },
+    "mcpToken": {
+      "additionalProperties": false,
+      "properties": {
+        "fromEnv": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "header": {
+          "pattern": "^[A-Za-z0-9-]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromEnv"
+      ],
+      "type": "object"
+    },
+    "oauthServer": {
+      "additionalProperties": false,
+      "dependencies": {
+        "clientSecret": [
+          "clientId"
+        ]
+      },
+      "properties": {
+        "callbackPort": {
+          "type": "integer"
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "clientSecret": {
+          "$ref": "#/definitions/fromEnv"
+        },
+        "scope": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "presetUse": {
+      "additionalProperties": false,
+      "properties": {
+        "credential": {
+          "type": "string"
+        },
+        "name": {
+          "enum": [
+            "github-read"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "stdioServer": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "credentials": {
+          "items": {
+            "$ref": "#/definitions/envCredential"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "memoryMiB": {
+          "type": "integer"
+        },
+        "pidsMax": {
+          "type": "integer"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/definitions/Rule"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "stdio",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "command"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "allow": {
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "credentials": {
+      "items": {
+        "$ref": "#/definitions/envCredential"
+      },
+      "type": "array"
+    },
+    "env": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "propertyNames": {
+        "pattern": "^[^=\\x00]+$"
+      },
+      "type": "object"
+    },
+    "image": {
+      "type": "string"
+    },
+    "mcpServers": {
+      "additionalProperties": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "http"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "$ref": "#/definitions/httpServer"
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "stdio"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "$ref": "#/definitions/stdioServer"
+            }
+          }
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "http",
+              "stdio"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+      },
+      "type": "object"
+    },
+    "memoryMiB": {
+      "type": "integer"
+    },
+    "pidsMax": {
+      "type": "integer"
+    },
+    "presets": {
+      "items": {
+        "$ref": "#/definitions/presetUse"
+      },
+      "type": "array"
+    },
+    "repo": {
+      "additionalProperties": false,
+      "properties": {
+        "credential": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/definitions/Rule"
+      },
+      "type": "array"
+    }
+  },
+  "title": "clam.json",
+  "type": "object"
+}
