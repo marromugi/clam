@@ -34,6 +34,7 @@ var (
 	modelAPIHosts = regexp.MustCompile(`^(` +
 		`bedrock(-agent)?-runtime(-fips)?\.[a-z0-9-]+\.amazonaws\.com` +
 		`|([a-z0-9-]+-)?aiplatform\.googleapis\.com` +
+		`|aiplatform\.[a-z0-9-]+\.rep\.googleapis\.com` +
 		`|[a-z0-9-]+\.(openai\.azure\.com|services\.ai\.azure\.com|cognitiveservices\.azure\.com)` +
 		`)$`)
 	messagesPaths = []string{"/v1/messages", "/v1/messages/count_tokens"}
