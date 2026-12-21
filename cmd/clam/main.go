@@ -353,6 +353,31 @@ func (o *options) takeArgs(args []string, printing *bool, prompt *string) error 
 	return nil
 }
 
+// defaultImage is the image of o's sandbox when no clam.json names one.
+func (o options) defaultImage() string {
+	if o.shell && o.claude == nil && o.agy == nil {
+		return shellImage
+	}
+	return ""
+}
+
+// giveShell has spec run a shell in place of its command or agent, when o is
+// a shell's.
+func (o options) giveShell(spec *sandbox.Spec) {
+	if o.shell {
+		spec.Command = sandbox.Shell
+	}
+}
+
+// keptNote says how to go on with the sandbox name, made by verb, once it ends.
+func keptNote(verb, name string) string {
+	again := "`clam resume %[1]s` goes on with it"
+	if verb == "shell" {
+		again = "`clam shell %[1]s` opens it again"
+	}
+	return fmt.Sprintf("Kept as %s: "+again+", `clam delete %[1]s` deletes it", name)
+}
+
 func run(verb string, args []string) (code int, err error) {
 	o, err := parse(verb, args)
 	if err != nil {
@@ -402,11 +427,7 @@ func start(o options) (code int, err error) {
 		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
 	} else {
-		image := ""
-		if o.shell {
-			image = shellImage
-		}
-		spec, _, err = configSpec(o.config, image, o.repo, userKeys())
+		spec, _, err = configSpec(o.config, o.defaultImage(), o.repo, userKeys())
 		spec.Command = o.command
 		if err == nil && o.repo != nil {
 			err = useRepoToken(&spec, o.repo, userKeys())
@@ -417,9 +438,9 @@ func start(o options) (code int, err error) {
 		return failed, err
 	}
 	if o.shell {
-		spec.Command = sandbox.Shell
 		waiting = "Starting the shell"
 	}
+	o.giveShell(&spec)
 	if o.repo != nil {
 		if err := o.repo.Apply(&spec); err != nil {
 			return failed, err
@@ -496,11 +517,7 @@ func start(o options) (code int, err error) {
 	defer func() {
 		stopErr := s.Stop()
 		if stopErr == nil {
-			again := "`clam resume %[1]s` goes on with it"
-			if o.verb == "shell" {
-				again = "`clam shell %[1]s` opens it again"
-			}
-			say.Note(fmt.Sprintf("Kept as %s: "+again+", `clam delete %[1]s` deletes it", spec.Name))
+			say.Note(keptNote(o.verb, spec.Name))
 		}
 		if stopErr != nil {
 			code, err = failed, errors.Join(err, stopErr)

@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/term"
+
+	"clam/host/terminal"
 )
 
 // picker chooses some of a list's lines, by key.
@@ -89,6 +91,17 @@ func (p *picker) render(header string, lines []string, color bool) []string {
 		out = append(out, pointer+box+" "+line)
 	}
 	return append(out, tint(dim, pickHint))
+}
+
+// pickerLooks are the picker's colours and the width its lines may take, in
+// the terminal f is: its width less what the picker puts before a line, or 0
+// when not known.
+func pickerLooks(f *os.File, getenv func(string) string) (color bool, width int) {
+	width, _ = terminal.Width(f)
+	if width > 0 {
+		width = max(width-len("› [x] "), 1)
+	}
+	return colorful(f, getenv), width
 }
 
 // pick has the person choose some of lines, drawn under header, with the

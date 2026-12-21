@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"clam/host/sandbox"
@@ -228,5 +229,161 @@ func TestNoTerminal(t *testing.T) {
 	}
 	if _, err := shell([]string{"-dir", "."}); err == nil || !strings.Contains(err.Error(), "not in a terminal") {
 		t.Errorf("clam shell -dir .: %v", err)
+	}
+}
+
+// clam shell is routed to the shell: alone or with options it makes a new
+// sandbox, and with a name it opens that kept one, as a shell.
+func TestShellFor(t *testing.T) {
+	t.Chdir(t.TempDir())
+	made, err := parse("claude", []string{"-repo", "me/x", "-push"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := map[string]record{"clam-0123abcd": made.record(time.Now())}
+	kept := func(name string) (record, error) {
+		r, ok := records[name]
+		if !ok {
+			return r, errors.New("no sandbox " + name)
+		}
+		return r, nil
+	}
+	for _, args := range [][]string{nil, {"-dir", "."}} {
+		o, err := shellFor(args, kept)
+		if err != nil || !o.shell || o.kept != "" || o.verb != "shell" {
+			t.Errorf("clam shell %q: %+v, %v; want a new shell", args, o, err)
+		}
+	}
+	o, err := shellFor([]string{"clam-0123abcd"}, kept)
+	if err != nil || !o.shell || o.kept != "clam-0123abcd" || o.claude == nil || o.repo == nil || !o.repo.NoPush {
+		t.Errorf("clam shell clam-0123abcd: %+v, %v; want that sandbox, as a shell that pushes nothing", o, err)
+	}
+	if _, err := shellFor([]string{"clam-nope"}, kept); err == nil || !strings.Contains(err.Error(), "no sandbox clam-nope") {
+		t.Errorf("clam shell clam-nope: %v", err)
+	}
+	before := say
+	t.Cleanup(func() { say = before })
+	var said strings.Builder
+	say = &status{w: &said}
+	if code := cli([]string{"shell"}, io.Discard, io.Discard); !terminal.Is(os.Stdin) && (code != failed || !strings.Contains(said.String(), "`clam run` runs a command")) {
+		t.Errorf("clam shell without a terminal: exit %d, said %q; want %d and to use clam run", code, said.String(), failed)
+	}
+}
+
+// A shell runs the shell, on its own image unless a clam.json names one; an
+// agent's sandbox opened as a shell keeps the agent's image.
+func TestShellSpec(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, o, err := parseShell(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := o.defaultImage(); got != shellImage || shellImage != "alpine:3.22" {
+		t.Errorf("a new shell's image %q, want alpine:3.22", got)
+	}
+	var spec sandbox.Spec
+	spec.Command = []string{"make"}
+	o.giveShell(&spec)
+	if !reflect.DeepEqual(spec.Command, sandbox.Shell) {
+		t.Errorf("a shell's command %q, want the shell", spec.Command)
+	}
+	run, err := parse("run", []string{"-dir", ".", "--", "make"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Command = []string{"make"}
+	run.giveShell(&spec)
+	if run.defaultImage() != "" || !reflect.DeepEqual(spec.Command, []string{"make"}) {
+		t.Errorf("clam run: image %q, command %q; want neither changed", run.defaultImage(), spec.Command)
+	}
+	made, err := parse("claude", []string{"-dir", "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := made.record(time.Now()).shellOptions("clam-0123abcd")
+	if err != nil || agent.defaultImage() != "" {
+		t.Errorf("a claude sandbox as a shell: image %q, %v; want Claude Code's", agent.defaultImage(), err)
+	}
+	spec.Command = []string{"claude"}
+	agent.giveShell(&spec)
+	if !reflect.DeepEqual(spec.Command, sandbox.Shell) {
+		t.Errorf("a claude sandbox as a shell runs %q, want the shell", spec.Command)
+	}
+	// A prompt is no command for a shell's sandbox.
+	if _, err := o.record(time.Now()).options("clam-0123abcd", true, []string{"fix it"}); err == nil || !strings.Contains(err.Error(), "made for a shell") {
+		t.Errorf("clam resume -p of a shell's sandbox: %v", err)
+	}
+}
+
+func TestSaysYes(t *testing.T) {
+	for answer, want := range map[string]bool{"y": true, "YES": true, " yes ": true, "n": false, "no": false, "x": false, "yep": false} {
+		for _, empty := range []bool{true, false} {
+			if got := saysYes(answer, empty); got != want {
+				t.Errorf("saysYes(%q, %v) = %v, want %v", answer, empty, got, want)
+			}
+		}
+	}
+	if !saysYes("", true) || saysYes("", false) {
+		t.Error("nothing typed is not the default")
+	}
+}
+
+// Colours go only to a terminal: a pipe, a file and a buffer get none.
+func TestNoColoursOutOfTerminal(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := listTo(w, keptForTable, func(string) string { return "" }); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	piped, _ := io.ReadAll(r)
+	var b strings.Builder
+	listTo(&b, keptForTable, func(string) string { return "" })
+	for name, out := range map[string]string{"pipe": string(piped), "buffer": b.String()} {
+		if strings.Contains(out, "\x1b") || !strings.Contains(out, "clam-00000002") {
+			t.Errorf("%s: %q, want the table without colours", name, out)
+		}
+	}
+	if color, width := pickerLooks(w, func(string) string { return "" }); color || width != 0 {
+		t.Errorf("picker on a pipe: colour %v, width %d; want neither", color, width)
+	}
+}
+
+func TestKeptNote(t *testing.T) {
+	if n := keptNote("shell", "clam-a"); !strings.Contains(n, "`clam shell clam-a` opens it again") || !strings.Contains(n, "`clam delete clam-a`") {
+		t.Errorf("after a shell: %q", n)
+	}
+	for _, verb := range []string{"run", "claude", "antigravity"} {
+		if n := keptNote(verb, "clam-a"); !strings.Contains(n, "`clam resume clam-a` goes on with it") {
+			t.Errorf("after %s: %q", verb, n)
+		}
+	}
+}
+
+func TestPickerKeysMore(t *testing.T) {
+	p := newPicker(3)
+	for _, k := range []string{"j", "j", "j"} { // down past the last wraps to the first
+		p.key(k)
+	}
+	if p.cursor != 0 {
+		t.Errorf("down three times from the first of three: at %d, want 0", p.cursor)
+	}
+	for _, k := range []string{"k", "\x1bOA"} {
+		p := newPicker(3)
+		p.key(k)
+		if p.cursor != 2 {
+			t.Errorf("%q from the first: at %d, want the last", k, p.cursor)
+		}
+	}
+}
+
+func TestKeptRowsTie(t *testing.T) {
+	same := `{"verb":"run","created":"2026-12-20T10:00:00Z","dir":"/x"}`
+	rows := keptRows([]sandbox.Kept{{Name: "clam-b", Record: same}, {Name: "clam-a", Record: same}})
+	if rows[0].name != "clam-a" || rows[1].name != "clam-b" {
+		t.Errorf("same time: %s, %s; want by name", rows[0].name, rows[1].name)
 	}
 }

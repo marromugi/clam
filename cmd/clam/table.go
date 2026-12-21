@@ -120,6 +120,12 @@ func table(rows []keptRow, color bool, width int) (header string, lines []string
 	return h.String(), lines
 }
 
+// listTo prints the kept sandboxes to w, coloured when w is a terminal that
+// takes colours.
+func listTo(w io.Writer, kept []sandbox.Kept, getenv func(string) string) error {
+	return writeList(w, kept, colorful(w, getenv))
+}
+
 // writeList prints the kept sandboxes as a table, newest first, coloured when
 // color is set, or says there are none.
 func writeList(stdout io.Writer, kept []sandbox.Kept, color bool) error {
