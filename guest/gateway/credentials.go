@@ -122,9 +122,6 @@ func (j *Judge) authorize(out *http.Request, req Request, name string) (string, 
 	if !ok {
 		return "", fmt.Errorf("credential %q has no value yet", name)
 	}
-	for _, h := range c.Drop {
-		out.Header.Del(h)
-	}
 	switch c.Kind {
 	case policy.Bearer:
 		out.Header.Set("Authorization", "Bearer "+value)

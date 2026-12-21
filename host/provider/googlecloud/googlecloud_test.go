@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -31,7 +30,7 @@ func TestApply(t *testing.T) {
 		{Name: "clam-gcloud-storage", Host: "storage.googleapis.com", Kind: policy.Bearer},
 		{Name: "clam-gcloud-compute", Host: "compute.googleapis.com", Kind: policy.Bearer},
 	}
-	if !reflect.DeepEqual(spec.Credentials, wantCreds) {
+	if !slices.Equal(spec.Credentials, wantCreds) {
 		t.Errorf("credentials %+v", spec.Credentials)
 	}
 	for _, s := range spec.Secrets {
