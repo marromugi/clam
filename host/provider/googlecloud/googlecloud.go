@@ -72,7 +72,9 @@ var apiName = regexp.MustCompile(APIPattern)
 
 // MakesSecrets are the APIs whose answers are credentials or secrets, which
 // the agent would then have.
-func MakesSecrets() []string { return []string{"iam", "iamcredentials", "oauth2", "secretmanager", "sts"} }
+func MakesSecrets() []string {
+	return []string{"iam", "iamcredentials", "oauth2", "secretmanager", "sts"}
+}
 
 // CheckAPIs reports the first of apis that Apply refuses.
 func CheckAPIs(apis []string) error {
