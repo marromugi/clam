@@ -1,6 +1,6 @@
 # clam.json の構造
 
-`clam.json` は、サンドボックスが何で、どこへ届いてよいかを書くファイル。`clam run` は `-config`（既定は `clam.json`）で、`clam claude` と `clam antigravity` は `-config` を付けた時だけ読む。読み手は `cmd/clam/config.go` と `cmd/clam/stdio.go`。
+`clam.json` は、サンドボックスが何で、どこへ届いてよいかを書くファイル。`clam run` と `clam mcp login` は `-config`（既定は `clam.json`）で、`clam claude` と `clam antigravity` は `-config` を付けた時だけ読む。読み手は `cmd/clam/config.go` と `cmd/clam/stdio.go`。
 
 ## 読み方の決まり
 
@@ -45,13 +45,13 @@
 | `repo.credential` | 文字列 | なし | `-repo` の clone と push に使う資格情報の名前（`credentials` の `name`）。`clam claude` と `clam antigravity` では、なければ GitHub のトークンを環境変数かキーチェーンから探す |
 | `rules` | [rule](#rule) の配列 | なし | エージェントが送ってよいリクエスト |
 | `credentials` | [credential](#credential) の配列 | なし | ゲートウェイがリクエストに足す資格情報 |
-| `allow.urls` | 文字列の配列 | なし | エージェントが GET してよい URL 1 つずつ |
-| `allow.hosts` | 文字列の配列 | なし | エージェントが https で GET してよいホスト全体（ポートは 443 だけ） |
+| `allow.urls` | 文字列の配列 | なし | エージェントが GET と HEAD をしてよい URL 1 つずつ |
+| `allow.hosts` | 文字列の配列 | なし | エージェントが https で GET と HEAD をしてよいホスト全体（ポートは 443 だけ、サブドメインは含まない） |
 | `mcpServers` | 名前→[MCP サーバー](#mcpservers) | なし | エージェントのハーネスに教える MCP サーバー |
 
 ## rule
 
-1 つの rule は、1 つの送り主に 1 種類のリクエストを許す。リクエストはどれかの rule に合えば送られ、どれにも合わなければ拒否される。最初に合った rule が送り方を決める。ハーネス（`clam claude` など）が足す rule は、`clam.json` の rule より前に入る。
+1 つの rule は、1 つの送り主に 1 種類のリクエストを許す。リクエストはどれかの rule か、`allow` で許した URL・ホストに合えば送られ、どれにも合わなければ拒否される。最初に合った rule が送り方を決める。ハーネス（`clam claude` など）が足す rule は、`clam.json` の rule より前に入る。
 
 | フィールド | 型 | 中身 |
 | --- | --- | --- |
@@ -79,7 +79,7 @@
 | `user` | 文字列 | `basic` のユーザー名。`:` は使えない。`basic` 以外では書かない |
 | `header` | 文字列 | `header` と `header-and-bearer` のヘッダー名（英数字と `-`）。それ以外では書かない |
 | `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する |
-| `holdSeconds` | 整数 | 0〜600。ホストが値を更新するもののための設定で、MCP サーバーが 401 を返したら、新しい値が来るまでこの秒数リクエストを止める |
+| `holdSeconds` | 整数 | 0〜600。MCP サーバーが 401 を返したら、新しい値が来るまでこの秒数リクエストを止める。新しい値を送るのは clam が OAuth で取る資格情報だけなので、`clam.json` の資格情報に書いても、止めたあとに同じ 401 になる。書かない |
 
 | `kind` | 付け方 |
 | --- | --- |
@@ -102,11 +102,11 @@ Streamable HTTP で届くサーバー。名前は英数字・`_`・`-`（先頭�
 | --- | --- | --- |
 | `url` | 文字列 | `https://host/path`。ポート・ユーザー・クエリ・フラグメント・エスケープなし、ホストは小文字 |
 | `tools` | 文字列の配列 | 呼んでよいツール。ほかの `tools/call` は拒否する |
-| `token.fromEnv` | 文字列 | トークンを持つ環境変数。なければキーチェーン（`clam key set mcp <name>`）、それもなければ聞く |
+| `token.fromEnv` | 文字列 | `token` を書くなら必須。トークンを持つ環境変数。その変数が空か未設定ならキーチェーン（`clam key set mcp <name>`）、それもなければ聞く |
 | `token.header` | 文字列 | トークンを入れるヘッダー。なければ `Authorization: Bearer` |
 | `oauth` | オブジェクト | OAuth で認可する。`token` とはどちらか一方 |
 | `oauth.clientId` | 文字列 | クライアント登録を受け付けないサーバー向けの、利用者が登録したクライアント |
-| `oauth.clientSecret.fromEnv` | 文字列 | `clientId` の secret を持つ環境変数。なければキーチェーン（`clam key set mcp-client <name>`）、それもなければ聞く。`clientId` が必要 |
+| `oauth.clientSecret.fromEnv` | 文字列 | `clientSecret` を書くなら必須。`clientId` の secret を持つ環境変数。その変数が空か未設定ならキーチェーン（`clam key set mcp-client <name>`）、それもなければ聞く。`clientId` が必要 |
 | `oauth.scope` | 文字列 | 求めるスコープ |
 | `oauth.callbackPort` | 整数 | ブラウザが戻ってくる 127.0.0.1 のポート。既定は 33418 |
 
@@ -114,7 +114,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 
 ### `"type": "stdio"`
 
-エージェント VM の中で、独自の送り主 `mcp-<name>` として動くサーバー。名前は小文字・数字・`-`（先頭は文字、28 文字まで）。
+エージェント VM の中で、独自の送り主 `mcp-<name>` として動くサーバー。名前は小文字・数字・`-`（先頭は小文字か数字、28 文字まで）。
 
 | フィールド | 型 | 既定 | 中身 |
 | --- | --- | --- | --- |
@@ -128,11 +128,18 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 
 エージェントのハーネスには、コマンドが `/clam/agent-init --mcp <name>` の stdio サーバーとして教える。リポジトリの `.mcp.json` にある MCP サーバーは対象外で、エージェントとして動く。
 
-## 読み込みで拒否されるもの
+## 拒否されるもの
+
+ファイルを読む時に拒否され、エラーの頭に `clam.json:` が付くもの:
 
 - 知らないフィールド、2 つ目の JSON 値
 - `image` がない（`clam run` の時）
 - `rules` に `sender` を書いた
 - `fromEnv` の変数が未設定か空、値が HTTP ヘッダーに入らない
+- MCP サーバーの名前・`type`・`url`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
+
+サンドボックスを始める時に拒否されるもの。ハーネスの rule が足された後に確かめるので、エラーの `rule <n>` はハーネスの rule と MCP サーバーの rule を前に数えた番号で、`clam.json` の中の位置とは一致しないことがある。`clam mcp login` はファイルを読むだけなので、これらは見ない:
+
+- rule と credential の各表の形に合わない値（大文字のホスト、小文字のメソッド、`/` で始まらないパス、種類の合わないフィールドなど）
+- 1 つの資格情報を 2 つの送り主の rule が使う
 - 資格情報の値が、エージェントや MCP サーバーのコマンド・環境変数に含まれている
-- 上の各表の形に合わない値（大文字のホスト、小文字のメソッド、`/` で始まらないパス、種類の合わないフィールドなど）
