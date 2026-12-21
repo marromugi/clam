@@ -169,9 +169,18 @@ func TestConnectorPrivateHosts(t *testing.T) {
 	}
 
 	dialed = nil
-	_, err := c.dial(t.Context(), "other.corp.test:443")
-	if err == nil || !strings.Contains(err.Error(), `add "other.corp.test" to privateHosts`) {
-		t.Errorf("an unlisted host: %v", err)
+	for _, hostport := range []string{"other.corp.test:443", "Other.Corp.test:443"} {
+		_, err := c.dial(t.Context(), hostport)
+		if err == nil || !strings.Contains(err.Error(), `add "other.corp.test" to privateHosts`) {
+			t.Errorf("an unlisted host, %s: %v", hostport, err)
+		}
+	}
+	// Listing would not help a host at loopback or link-local.
+	for _, a := range []string{"127.0.0.1", "169.254.169.254"} {
+		names["near.corp.test"] = []string{a}
+		if _, err := c.dial(t.Context(), "near.corp.test:443"); err == nil || strings.Contains(err.Error(), "privateHosts") {
+			t.Errorf("an unlisted host at %s: %v", a, err)
+		}
 	}
 	if _, err := c.dial(t.Context(), "10.20.0.5:443"); err == nil || strings.Contains(err.Error(), "privateHosts") {
 		t.Errorf("a private address by itself: %v", err)

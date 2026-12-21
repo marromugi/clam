@@ -22,7 +22,7 @@ func TestRepoValidate(t *testing.T) {
 		}
 	}
 	for _, r := range []Repo{
-		{Kind: gh}, {Kind: gh, Name: "me"}, {Kind: gh, Name: "me/x/y"}, {Kind: gh, Name: "me/.."}, {Kind: gh, Name: "../x"}, {Kind: gh, Name: "me/x.git"}, {Kind: gh, Name: "me/x?y"}, {Kind: gh, Name: "https://github.com/me/x"},
+		{Kind: gh}, {Kind: gh, Name: "me"}, {Kind: gh, Name: "me/x/y"}, {Kind: gh, Name: "me/.."}, {Kind: gh, Name: "me/."}, {Kind: gh, Name: "../x"}, {Kind: gh, Name: "me/x.git"}, {Kind: gh, Name: "me/x?y"}, {Kind: gh, Name: "https://github.com/me/x"},
 		{Kind: gh, Name: "me/x", Ref: "--upload-pack=x"}, {Kind: gh, Name: "me/x", Ref: "a b"},
 		{Kind: gh, Name: "me/x", Credential: "c", Branch: "clam/a b"}, {Kind: gh, Name: "me/x", Branch: "clam/a"},
 	} {
@@ -217,6 +217,20 @@ func TestGitLab(t *testing.T) {
 	} {
 		if r.ValidName() == nil {
 			t.Errorf("%+v: accepted", r)
+		}
+	}
+}
+
+// git credential is asked for the repository's host, the kind's own when it
+// names none, and its path.
+func TestRepoGitCredential(t *testing.T) {
+	for r, want := range map[Repo][2]string{
+		{Kind: gh, Name: "me/x"}:                         {"github.com", "me/x.git"},
+		{Kind: gl, Host: "git.corp.test", Name: "g/s/x"}: {"git.corp.test", "g/s/x.git"},
+	} {
+		g := r.GitCredential("")
+		if [2]string{g.Host, g.Path} != want {
+			t.Errorf("%+v: %s %s", r, g.Host, g.Path)
 		}
 	}
 }

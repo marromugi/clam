@@ -828,3 +828,16 @@ func TestPrivateHosts(t *testing.T) {
 		}
 	}
 }
+
+// Each kind sends its token under its own user name, and finds it in its own
+// variable.
+func TestKinds(t *testing.T) {
+	for _, c := range []struct {
+		k         gitrepo.Kind
+		user, env string
+	}{{github.Kind, "x-access-token", "GITHUB_TOKEN"}, {gitlab.Kind, "oauth2", "GITLAB_TOKEN"}} {
+		if c.k.User != c.user || c.k.Env != c.env {
+			t.Errorf("%s: user %q, env %q", c.k.Name, c.k.User, c.k.Env)
+		}
+	}
+}
