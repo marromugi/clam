@@ -39,6 +39,13 @@ const (
 	workspace = "/workspace"
 )
 
+// managedDir is a folder the host writes and the agent cannot change, with
+// managedFile in it.
+const (
+	managedDir  = "/etc/claude-code"
+	managedFile = "managed-settings.json"
+)
+
 // private are files the agent writes outside its workspace: in system
 // folders, in a folder it makes, and in / itself.
 var private = []string{"/usr/local/bin/agent-tool", "/etc/agent-file", "/opt/agent/tool", "/agent-file"}
@@ -52,6 +59,7 @@ var agent = policy.Agent{Process: policy.Process{
 	Shared:    []string{workspace},
 	PidsMax:   pidsMax,
 	MemoryMiB: 256,
+	Binds:     []policy.Bind{{From: policy.ReadOnlyFrom + "/ro-0", To: managedDir}},
 }, Relay: policy.Identity{UID: 900, GID: 900}, MCP: []policy.Server{{
 	Name:    "probe",
 	Command: []string{probes + "/agentprobe", "mcp", "probe", strconv.Itoa(mcpUID), workspace},
@@ -87,6 +95,8 @@ var without = []struct {
 	fails     []string
 }{
 	{"root", []string{"write /usr/local/bin/agent-tool", "write /etc/agent-file", "write /opt/agent/tool", "write /agent-file", "replace /etc/passwd",
+		"managed folder has the host's file", "write managed file denied", "remove managed file denied", "add managed file denied",
+		"rename managed folder busy", "remove managed folder busy", "replace managed folder refused",
 		"mcp sees " + workspace + " empty", "mcp sees /clam empty", "mcp sees " + policy.MCPDir + " empty"}},
 	{"pids", []string{"sees only its own processes", "mcp sees only its own processes"}},
 	{"network", []string{"proxy at " + policy.ProxyAddr + " reaches the host as agent", "mcp proxy at " + policy.ProxyAddr + " reaches the host as mcp-probe"}},
@@ -125,6 +135,12 @@ func runInit(t *testing.T, b backend.Backend, image, mechanism string) []check {
 	}
 	probeDir := filepath.Join(dir, "probe")
 	if err := linuxbuild.Build(ctx, "clam/guest/agent/vmtest/agentprobe", filepath.Join(probeDir, "agentprobe")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(clam, "ro-0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clam, "ro-0", managedFile), []byte(managedFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	spec, _ := json.Marshal(agent)
