@@ -434,8 +434,8 @@ func TestRefusalOfReplaced(t *testing.T) {
 	}
 }
 
-// A refusal of the new value is acted on, even one told before giving it
-// returned.
+// A refusal of the new value, told by the gateway as it takes it, is acted
+// on.
 func TestRefusalOfNewDuringGive(t *testing.T) {
 	s := &source{life: time.Hour}
 	gw := &refusingGive{gateway: newGateway()}
