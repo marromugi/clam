@@ -269,6 +269,12 @@ go test -run '^$' -fuzz '^FuzzFront$' -fuzztime 5m ./guest/gateway
 go test -run '^$' -fuzz '^FuzzJudge$' -fuzztime 5m ./guest/gateway
 ```
 
+`guest/confine` builds for Linux only. Its unit tests run in a container:
+
+```bash
+GOOS=linux CGO_ENABLED=0 go test -c -o confine.test ./guest/confine && container run --rm -v "$PWD:/t" alpine:3.22 /t/confine.test
+```
+
 The contract tests start real VMs, so they build only with the `contract` tag:
 
 ```bash

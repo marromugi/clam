@@ -137,6 +137,12 @@ func TestApplyGateway(t *testing.T) {
 	}
 }
 
+func TestApplyNoProvider(t *testing.T) {
+	if err := (Claude{}).Apply(&sandbox.Spec{}); err == nil {
+		t.Error("no provider: applied")
+	}
+}
+
 // A variable clam sets for Claude Code is not clam.json's to set.
 func TestApplyEnvTaken(t *testing.T) {
 	for _, name := range []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_VERTEX", "DISABLE_UPDATES", "ANTHROPIC_API_KEY"} {

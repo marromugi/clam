@@ -91,6 +91,24 @@ func TestUserConfig(t *testing.T) {
 	if !reflect.DeepEqual(settings, wantSettings) {
 		t.Errorf("settings %v, want %v", settings, wantSettings)
 	}
+	every := map[string]any{"model": "opus"}
+	for _, k := range hostOnly {
+		every[k] = "x"
+	}
+	env := map[string]any{"LANG": "C"}
+	for _, k := range hostOnlyEnv {
+		env[k] = "x"
+	}
+	every["env"] = env
+	b, _ := json.Marshal(every)
+	stripped, err := userSettings(b)
+	var left map[string]any
+	if err == nil {
+		err = json.Unmarshal(stripped, &left)
+	}
+	if err != nil || !reflect.DeepEqual(left, map[string]any{"model": "opus", "env": map[string]any{"LANG": "C"}}) {
+		t.Errorf("every host-only key: %s, %v", stripped, err)
+	}
 	if files, err := UserConfig(filepath.Join(dir, "none")); err != nil || len(files) != 0 {
 		t.Errorf("no ~/.claude: %v, %v", files, err)
 	}
@@ -134,7 +152,7 @@ func TestUserConfigRefused(t *testing.T) {
 	if _, err := UserConfig(many); err == nil || !strings.Contains(err.Error(), "too much") {
 		t.Errorf("too many files: %v", err)
 	}
-	for name, s := range map[string]string{"not an object": `[]`, "not JSON": `{`, "env not an object": `{"env": "A=1"}`} {
+	for name, s := range map[string]string{"not an object": `[]`, "not JSON": `{`, "env not an object": `{"env": "A=1"}`, "null": `null`, "env null": `{"env": null}`} {
 		bad := t.TempDir()
 		write(t, filepath.Join(bad, "settings.json"), s, 0o644)
 		if _, err := UserConfig(bad); err == nil {

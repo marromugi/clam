@@ -53,6 +53,10 @@ func managed() {
 	report((errors.Is(err, unix.EBUSY) || errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY)) && string(kept) == string(b),
 		"replace managed folder refused", fmt.Sprint(err))
 	denied("unmount managed folder", unix.Unmount(dir, unix.MNT_DETACH))
+	var st unix.Statfs_t
+	err = unix.Statfs(dir, &st)
+	const flags = unix.ST_RDONLY | unix.ST_NOSUID | unix.ST_NODEV | unix.ST_NOEXEC
+	report(err == nil && st.Flags&flags == flags, "managed folder mounted ro, nosuid, nodev, noexec", fmt.Sprintf("%#x %v", st.Flags, err))
 }
 
 func report(ok bool, name, detail string) {

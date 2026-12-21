@@ -60,7 +60,7 @@ func TestGatewayWhere(t *testing.T) {
 		"http://llm.corp.test", "https://llm.corp.test:8443", "https://u:p@llm.corp.test", "https://llm.corp.test/a?b=c",
 		"https://llm.corp.test/a#b", "https://LLM.corp.test", "https://10.0.0.5", "https://llm", "https://api.anthropic.com",
 		"https://llm.corp.test/a%2fb", "https://llm.corp.test//a", "https://llm.corp.test/a/../b", "llm.corp.test", "", "https:llm.corp.test",
-		"https://llm.corp.test/?", "https://llm.corp.test#", "https://llm.corp.test//", "https://llm.corp.test/a//",
+		"https://llm.corp.test/a%25b", "https://llm.corp.test/?", "https://llm.corp.test#", "https://llm.corp.test//", "https://llm.corp.test/a//",
 	} {
 		if _, _, err := (Gateway{BaseURL: url}).Where(); err == nil {
 			t.Errorf("%s: taken", url)
@@ -77,6 +77,7 @@ func TestGatewayApply(t *testing.T) {
 		{"", policy.Credential{Name: GatewayCredential, Host: "llm.corp.test", Kind: policy.Bearer}, AuthToken},
 		{"authorization", policy.Credential{Name: GatewayCredential, Host: "llm.corp.test", Kind: policy.Bearer}, AuthToken},
 		{"x-api-key", policy.Credential{Name: GatewayCredential, Host: "llm.corp.test", Kind: policy.Header, Header: "x-api-key"}, APIKey.Env},
+		{"X-Api-Key", policy.Credential{Name: GatewayCredential, Host: "llm.corp.test", Kind: policy.Header, Header: "X-Api-Key"}, APIKey.Env},
 		{"X-Corp-Key", policy.Credential{Name: GatewayCredential, Host: "llm.corp.test", Kind: policy.Header, Header: "X-Corp-Key"}, AuthToken},
 	} {
 		g := Gateway{BaseURL: "https://llm.corp.test/anthropic/", Header: c.header, Value: "tok"}

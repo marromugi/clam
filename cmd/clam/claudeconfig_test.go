@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"clam/host/credential"
 	"clam/host/harness/claude"
@@ -75,12 +77,38 @@ func TestClaudeGateway(t *testing.T) {
 		if got := len(spec.Renew) == 1 && spec.Renew[0].Name == anthropic.GatewayCredential && spec.Renew[0].First.Secret == c.want; got != c.renewed {
 			t.Errorf("%s: renewed %+v", c.name, spec.Renew)
 		}
+		if c.renewed {
+			first := spec.Renew[0].First
+			if life := first.Expires.Sub(first.Issued); life != time.Minute {
+				t.Errorf("%s: lives %v, want ttlMs's minute", c.name, life)
+			}
+		}
 		if slices.ContainsFunc(spec.Rules, func(r policy.Rule) bool { return r.Host == "api.anthropic.com" }) || secretOf(spec, "clam-anthropic") != "" {
 			t.Errorf("%s: the Claude API is reachable", c.name)
 		}
 		if !slices.Contains(spec.Env, "ANTHROPIC_BASE_URL=https://llm.corp.test/anthropic") || !slices.Contains(spec.Env, anthropic.AuthToken+"=in-the-gateway") {
 			t.Errorf("%s: env %q", c.name, spec.Env)
 		}
+	}
+}
+
+// check refuses what the schema cannot.
+func TestClaudeConfigCheck(t *testing.T) {
+	gw := func(token gatewayToken) claudeConfig {
+		return claudeConfig{Provider: claudeProvider{Gateway: &gatewayProvider{BaseURL: "https://llm.corp.test", Token: token}}}
+	}
+	for name, c := range map[string]claudeConfig{
+		"command with fromEnv": gw(gatewayToken{FromEnv: "T", Command: "x"}),
+		"ttlMs with fromEnv":   gw(gatewayToken{FromEnv: "T", TTLMs: 1}),
+		"ttlMs over a day":     gw(gatewayToken{From: "command", Command: "x", TTLMs: maxTTLMs + 1}),
+		"fromEnv and from":     gw(gatewayToken{FromEnv: "T", From: "keychain"}),
+	} {
+		if err := c.check(); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	if err := gw(gatewayToken{From: "command", Command: "x", TTLMs: maxTTLMs}).check(); err != nil {
+		t.Errorf("ttlMs of a day: %v", err)
 	}
 }
 
@@ -189,6 +217,24 @@ func TestClaudeFiles(t *testing.T) {
 			t.Errorf("%s: taken", name)
 		}
 	}
+	abs := claudeConfigFile(t, `{"managedClaudeMd": "`+filepath.Join(team, "CLAUDE.md")+`"}`)
+	if spec, err := claudeSpec(abs, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err != nil || string(spec.ReadOnly[0].Files["CLAUDE.md"].Data) != "team rules" {
+		t.Errorf("an absolute path: %v", err)
+	}
+	fifo := claudeConfigFile(t, `{"managedSettings": "fifo"}`)
+	if err := syscall.Mkfifo(filepath.Join(filepath.Dir(fifo), "fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudeSpec(fifo, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "want a file") {
+		t.Errorf("a pipe: %v", err)
+	}
+	var told bytes.Buffer
+	say = &status{w: &told}
+	relative := map[string]string{"ANTHROPIC_API_KEY": "sk-a", "HOME": "home"}
+	if spec, err := claudeSpec("", nil, claude.Claude{Prompt: "p"}, keysFrom(relative, nil, noAsk)); err != nil || len(spec.ReadOnly) != 1 || !strings.Contains(told.String(), "not copied") {
+		t.Errorf("a relative HOME: %v, %+v, told %q", err, spec.ReadOnly, told.String())
+	}
+	quiet(t)
 	big := claudeConfigFile(t, `{"managedSettings": "big.json"}`)
 	os.WriteFile(filepath.Join(filepath.Dir(big), "big.json"), bytes.Repeat([]byte(" "), maxTeamFile+1), 0o644)
 	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "more than 1024 KiB") {

@@ -96,7 +96,7 @@ var without = []struct {
 }{
 	{"root", []string{"write /usr/local/bin/agent-tool", "write /etc/agent-file", "write /opt/agent/tool", "write /agent-file", "replace /etc/passwd",
 		"managed folder has the host's file", "write managed file denied", "remove managed file denied", "add managed file denied",
-		"rename managed folder busy", "remove managed folder busy", "replace managed folder refused",
+		"rename managed folder busy", "remove managed folder busy", "replace managed folder refused", "managed folder mounted ro, nosuid, nodev, noexec",
 		"mcp sees " + workspace + " empty", "mcp sees /clam empty", "mcp sees " + policy.MCPDir + " empty"}},
 	{"pids", []string{"sees only its own processes", "mcp sees only its own processes"}},
 	{"network", []string{"proxy at " + policy.ProxyAddr + " reaches the host as agent", "mcp proxy at " + policy.ProxyAddr + " reaches the host as mcp-probe"}},
