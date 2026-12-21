@@ -84,6 +84,25 @@ func TestClaudeGateway(t *testing.T) {
 	}
 }
 
+// A gateway's token command left out is Claude Code's apiKeyHelper.
+func TestClaudeGatewayHelper(t *testing.T) {
+	quiet(t)
+	path := claudeConfigFile(t, `{"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"from": "command"}}}`)
+	home := t.TempDir()
+	env := map[string]string{"CLAUDE_CONFIG_DIR": home}
+	_, _, err := claudeSpecFrom(path, nil, claude.Claude{Prompt: "p"}, noHelper, keysFrom(env, nil, noAsk))
+	if err == nil || !strings.Contains(err.Error(), "no apiKeyHelper") {
+		t.Errorf("no apiKeyHelper: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"apiKeyHelper": "echo from-helper"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, _, err := claudeSpecFrom(path, nil, claude.Claude{Prompt: "p"}, noHelper, keysFrom(env, nil, noAsk))
+	if err != nil || secretOf(spec, anthropic.GatewayCredential) != "from-helper" || len(spec.Renew) != 1 {
+		t.Errorf("apiKeyHelper: %v, renewed %+v", err, spec.Renew)
+	}
+}
+
 func TestClaudeGatewayRefused(t *testing.T) {
 	quiet(t)
 	gw := func(token string) string {

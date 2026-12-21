@@ -117,6 +117,16 @@ func TestUserConfigRefused(t *testing.T) {
 	if _, err := UserConfig(big); err == nil || !strings.Contains(err.Error(), "too much") {
 		t.Errorf("too many bytes: %v", err)
 	}
+	spread := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		write(t, filepath.Join(spread, "skills", name), "", 0o644)
+		if err := os.Truncate(filepath.Join(spread, "skills", name), maxUserConfigBytes/2+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := UserConfig(spread); err == nil || !strings.Contains(err.Error(), "too much") {
+		t.Errorf("too many bytes in all: %v", err)
+	}
 	many := t.TempDir()
 	for i := range maxUserConfigFiles + 1 {
 		write(t, filepath.Join(many, "commands", strconv.Itoa(i)), "", 0o644)

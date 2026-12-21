@@ -1,7 +1,10 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,6 +18,9 @@ import (
 // The team's settings stay as they are, but for env, where clam's variables
 // win over the team's own.
 func TestTeamSettings(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	team := []byte(`{"model": "opus", "permissions": {"deny": ["Bash(curl:*)"]}, "env": {"TEAM": "1", "ANTHROPIC_BASE_URL": "https://elsewhere.test", "DISABLE_UPDATES": "0"}}`)
 	b, err := teamSettings(team, env(map[string]string{"ANTHROPIC_BASE_URL": "https://llm.corp.test"}))
 	if err != nil {
@@ -35,6 +41,9 @@ func TestTeamSettings(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %s", b)
+	}
+	if !strings.Contains(logged.String(), `["ANTHROPIC_BASE_URL" "DISABLE_UPDATES"]`) {
+		t.Errorf("not told of the env replaced: %q", logged.String())
 	}
 	none, err := teamSettings(nil, env(nil))
 	if err != nil || !strings.Contains(string(none), `"CLAUDE_CODE_USE_VERTEX": ""`) {
