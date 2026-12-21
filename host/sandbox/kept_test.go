@@ -20,6 +20,12 @@ type volumes struct {
 	vols map[string]backend.Volume
 	// refuse is a name CreateVolume fails on.
 	refuse string
+	// labels are every image's.
+	labels map[string]string
+}
+
+func (v *volumes) ImageLabels(context.Context, string) (map[string]string, error) {
+	return v.labels, nil
 }
 
 func (v *volumes) Start(context.Context, backend.Spec) (backend.VM, error) {
