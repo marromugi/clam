@@ -265,6 +265,9 @@ func TestApplyKeep(t *testing.T) {
 	if err := a.Apply(&spec, []string{"storage"}, "ya29.a"); err != nil || len(spec.Keep) != 2 {
 		t.Fatalf("%v, keep %d", err, len(spec.Keep))
 	}
+	if every != Every {
+		t.Errorf("every %v, want Every", every)
+	}
 	every = 5 * time.Millisecond
 	t.Cleanup(func() { every = Every })
 	ctx, cancel := context.WithCancel(t.Context())
