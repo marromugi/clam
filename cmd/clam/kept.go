@@ -159,10 +159,13 @@ func parseShell(args []string) (name string, err error) {
 
 // shellOptions are what opens a shell in the kept sandbox name, made with r:
 // its options as `clam resume name` has them, with the shell in place of the
-// command or agent.
+// command or agent, and nothing pushed when it ends.
 func (r record) shellOptions(name string) (options, error) {
 	o, err := r.options(name, false, nil)
 	o.shell = true
+	if o.repo != nil {
+		o.repo.NoPush = true
+	}
 	return o, err
 }
 

@@ -476,7 +476,7 @@ func TestHelp(t *testing.T) {
 		"resume -h":        "clam resume name [-- command...]",
 		"help resume":      "-p",
 		"shell -h":         "clam shell name",
-		"help shell":       "kept sandbox's workspace",
+		"help shell":       "pushes nothing",
 		"list -h":          "clam list",
 		"delete -h":        "clam delete name...",
 		"claude --help":    "-key-helper",
@@ -618,6 +618,12 @@ func TestShellOptions(t *testing.T) {
 		got, err := r.shellOptions("clam-0123abcd")
 		if err != nil || !got.shell {
 			t.Errorf("%s: %+v, %v; want a shell", verb, got, err)
+		}
+		if got.repo != nil {
+			if !got.repo.NoPush {
+				t.Errorf("%s: a shell's work would be pushed", verb)
+			}
+			got.repo.NoPush = false
 		}
 		got.shell = false
 		if !reflect.DeepEqual(got, resumed) {
