@@ -172,8 +172,8 @@ func (r Repo) rules() []policy.Rule {
 // branch, pushes to it what the command left, committed or not, and what an
 // earlier run left unpushed.
 const cloneScript = `
-url=$1 ref=$2 branch=$3
-shift 3
+url=$1 ref=$2 branch=$3 push=$4
+shift 4
 if ! command -v git >/dev/null; then
 	echo "clam: the image has no git" >&2
 	exit 125
@@ -194,7 +194,7 @@ if [ "$(git config --file .git/config clam.cloned 2>/dev/null)" != true ]; then
 	fi
 	git config clam.cloned true || exit 125
 fi
-if [ -z "$branch" ]; then
+if [ -z "$branch" ] || [ -z "$push" ]; then
 	exec "$@"
 fi
 
@@ -223,11 +223,11 @@ exit $code
 
 // command is what runs args in a clone of r.
 func (r Repo) command(args []string) []string {
-	branch := r.Branch
+	push := "push"
 	if r.NoPush {
-		branch = ""
+		push = ""
 	}
-	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.Where() + ".git", r.Ref, branch}, args...)
+	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.Where() + ".git", r.Ref, r.Branch, push}, args...)
 }
 
 // Apply has spec's command run in a clone of r, and lets it fetch r and, with a

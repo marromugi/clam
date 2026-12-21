@@ -79,6 +79,12 @@ bin/clam claude -repo owner/name -push
 
 `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` are read from the environment, else the macOS keychain, else asked for. Both stay in the gateway VM.
 
+Or open a shell in a new sandbox, to look around or try things by hand (`clam.json` names the image):
+
+```bash
+bin/clam shell -dir ./project
+```
+
 Look at what is kept afterwards:
 
 ```bash
