@@ -16,12 +16,12 @@ import (
 )
 
 // Connector opens TCP connections for Judge to public addresses only, but for
-// PrivateHost. A request on its listener is one line, "host:port", answered by
+// PrivateHosts. A request on its listener is one line, "host:port", answered by
 // "ok" and then the connection's bytes, or by "refused: why".
 type Connector struct {
-	// PrivateHost, when set, is the one host name it also dials at a private
-	// address (Private), one the name resolves to.
-	PrivateHost string
+	// PrivateHosts are the host names it also dials at a private address
+	// (Private), one the name resolves to.
+	PrivateHosts []string
 	// Lookup resolves a host name; nil is net.DefaultResolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Reachable reports whether an address may be dialed; nil is Public.
@@ -125,12 +125,15 @@ func (c *Connector) dial(ctx context.Context, hostport string) (net.Conn, error)
 		reachable = Public
 	}
 	var addrs []netip.Addr
+	named := false // host is a name, not listed in PrivateHosts
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a}
 	} else {
-		if c.PrivateHost != "" && strings.EqualFold(host, c.PrivateHost) {
+		if slices.ContainsFunc(c.PrivateHosts, func(h string) bool { return strings.EqualFold(h, host) }) {
 			public := reachable
 			reachable = func(a netip.Addr) bool { return public(a) || Private(a) }
+		} else {
+			named = true
 		}
 		lookup := c.Lookup
 		if lookup == nil {
@@ -146,6 +149,9 @@ func (c *Connector) dial(ctx context.Context, hostport string) (net.Conn, error)
 		return nil, fmt.Errorf("%s: no address", host)
 	}
 	for _, a := range addrs {
+		if !reachable(a) && Private(a) && named {
+			return nil, fmt.Errorf("%s: %s is a private address; to reach it, add %q to privateHosts in clam.json", host, a, strings.ToLower(host))
+		}
 		if !reachable(a) {
 			return nil, fmt.Errorf("%s: %s is not public", host, a)
 		}

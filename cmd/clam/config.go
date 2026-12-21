@@ -42,6 +42,10 @@ type config struct {
 	Credentials []envCredential `json:"credentials"`
 	// Repo is where -repo is, and where its token comes from.
 	Repo repoConfig `json:"repo"`
+	// PrivateHosts are the hosts the gateway may reach at a private address,
+	// whatever rule, grant or repo a request to them is under. No host is
+	// one unless listed here.
+	PrivateHosts []string `json:"privateHosts"`
 	// Allow lets the agent GET single URLs, and all of a host over https.
 	Allow struct {
 		URLs  []string `json:"urls"`
@@ -244,11 +248,15 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 	if err != nil {
 		return sandbox.Spec{}, nil, err
 	}
+	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
+		return sandbox.Spec{}, nil, err
+	}
 	spec := sandbox.Spec{
-		Image:     c.Image,
-		PidsMax:   c.PidsMax,
-		MemoryMiB: c.MemoryMiB,
-		Grant:     protocol.Grant{URLs: c.Allow.URLs, Hosts: c.Allow.Hosts},
+		Image:        c.Image,
+		PidsMax:      c.PidsMax,
+		MemoryMiB:    c.MemoryMiB,
+		Grant:        protocol.Grant{URLs: c.Allow.URLs, Hosts: c.Allow.Hosts},
+		PrivateHosts: c.PrivateHosts,
 	}
 	if repo != nil {
 		if err := c.Repo.apply(repo); err != nil {

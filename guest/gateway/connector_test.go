@@ -132,10 +132,10 @@ func TestRetried(t *testing.T) {
 	}
 }
 
-// The repository's host alone is dialed at a private address, one its name
-// resolves to; loopback, link-local and the rest stay refused even for it,
-// and every other host stays public only.
-func TestConnectorPrivateHost(t *testing.T) {
+// A listed host alone is dialed at a private address, one its name resolves
+// to; loopback, link-local and the rest stay refused even for it, and every
+// other host stays public only, told which field would list it.
+func TestConnectorPrivateHosts(t *testing.T) {
 	names := map[string][]string{
 		"git.corp.test":   {"10.20.0.5"},
 		"other.corp.test": {"10.20.0.6"},
@@ -143,10 +143,10 @@ func TestConnectorPrivateHost(t *testing.T) {
 	}
 	var dialed []string
 	c := &Connector{
-		PrivateHost: "git.corp.test",
+		PrivateHosts: []string{"git.corp.test", "v6.corp.test"},
 		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
 			var out []netip.Addr
-			for _, a := range names[host] {
+			for _, a := range names[strings.ToLower(host)] {
 				out = append(out, netip.MustParseAddr(a))
 			}
 			return out, nil
@@ -157,33 +157,29 @@ func TestConnectorPrivateHost(t *testing.T) {
 			return c, nil
 		},
 	}
-	conn, err := c.dial(t.Context(), "git.corp.test:443")
-	if err != nil {
-		t.Fatalf("the repository's host: %v", err)
-	}
-	conn.Close()
-	if !slices.Equal(dialed, []string{"10.20.0.5:443"}) {
-		t.Errorf("dialed %q", dialed)
-	}
-	c.PrivateHost = "v6.corp.test"
-	if conn, err := c.dial(t.Context(), "v6.corp.test:443"); err != nil {
-		t.Errorf("fc00::/7: %v", err)
-	} else {
+	for _, hostport := range []string{"git.corp.test:443", "v6.corp.test:443", "GIT.corp.test:443"} {
+		conn, err := c.dial(t.Context(), hostport)
+		if err != nil {
+			t.Fatalf("%s: %v", hostport, err)
+		}
 		conn.Close()
 	}
+	if !slices.Equal(dialed, []string{"10.20.0.5:443", "[fd12::5]:443", "10.20.0.5:443"}) {
+		t.Errorf("dialed %q", dialed)
+	}
 
-	c.PrivateHost = "git.corp.test"
 	dialed = nil
-	refused := []string{"other.corp.test:443", "10.20.0.5:443", "v6.corp.test:443"}
+	_, err := c.dial(t.Context(), "other.corp.test:443")
+	if err == nil || !strings.Contains(err.Error(), `add "other.corp.test" to privateHosts`) {
+		t.Errorf("an unlisted host: %v", err)
+	}
+	if _, err := c.dial(t.Context(), "10.20.0.5:443"); err == nil || strings.Contains(err.Error(), "privateHosts") {
+		t.Errorf("a private address by itself: %v", err)
+	}
 	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "0.0.0.0", "224.0.0.1", "100.64.0.1", "::ffff:127.0.0.1"} {
 		names["git.corp.test"] = []string{"10.20.0.5", a}
 		if _, err := c.dial(t.Context(), "git.corp.test:443"); err == nil {
-			t.Errorf("the repository's host at %s: dialed", a)
-		}
-	}
-	for _, hostport := range refused {
-		if _, err := c.dial(t.Context(), hostport); err == nil {
-			t.Errorf("%s: dialed", hostport)
+			t.Errorf("a listed host at %s: dialed", a)
 		}
 	}
 	if len(dialed) != 0 {

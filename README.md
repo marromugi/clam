@@ -48,7 +48,7 @@ container build -t clam-git:latest images/git
 bin/clam run -config examples/github.json -repo owner/name -push -- /bin/sh -c 'date > clam-test.txt'
 ```
 
-`examples/gitlab.json` does the same for a GitLab of your company's, with the token the git on this Mac already uses for it (`glab auth login`, or any credential helper):
+`examples/gitlab.json` does the same for a GitLab of your company's, with the token the git on this Mac already uses for it (`glab auth login`, or any credential helper). It lists the host in `privateHosts`, for a GitLab on a private network; leave that out for one on a public address:
 
 ```bash
 bin/clam run -config examples/gitlab.json -repo group/sub/name -push -- /bin/sh -c 'date > clam-test.txt'
@@ -156,7 +156,11 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   - nothing, or `{"from": "keychain"}`: `GITHUB_TOKEN` or `GITLAB_TOKEN`, else the keychain, one token for each repository (`clam key set github owner/name`, `clam key set gitlab group/name`, with the host after the name when it is not `github.com` or `gitlab.com`), else asked for when the command pushes;
   - `{"fromEnv": "VAR"}`: the variable `VAR` of clam's own environment;
   - `{"from": "git-credential"}`: what `git credential fill` gives on this Mac for `https://<host>/<name>.git`, from whatever credential helpers your git uses (gh, glab, osxkeychain, your company's). It runs outside any repository, with no prompt in the terminal; a helper may open the browser. Such a token is often good for more than this repository, but the gateway adds it only to this repository's fetches and pushes. When the helper says when the token expires (`password_expiry_utc`), clam asks again ahead of that, and a fetch or push the host refuses with 401 is held for up to 240 seconds while clam asks for a new one; otherwise the token is taken once, when the sandbox starts.
-- A `host` other than `github.com` and `gitlab.com` may be on a private network this Mac reaches, such as over a VPN: the gateway reaches that host, and only it, at a private address (10/8, 172.16/12, 192.168/16, fc00::/7) its name resolves to. Loopback, link-local and other addresses stay refused, and every other host stays public only. The audit record keeps which host this is.
+- A `host` on a private network this Mac reaches, such as over a VPN, must be listed in `privateHosts` too.
+
+#### privateHosts
+
+The gateway reaches public addresses only, unless a host is in `privateHosts`: `"privateHosts": ["gitlab.corp.example"]`. For a host listed there, whatever rule, grant or `repo` a request to it is under, the gateway also reaches a private address (10/8, 172.16/12, 192.168/16, fc00::/7) its name resolves to. Loopback, link-local (the cloud metadata address included), multicast and the like stay refused even then, and so does an address named directly. Nothing is listed unless you list it, not even `repo`'s host; a request to an unlisted host at a private address is refused with an error naming the host to add. The audit record keeps the list. See `docs/private-hosts.md`.
 
 `mcpServers` are remote MCP servers, reached over Streamable HTTP (`"type": "http"`), named as the agent sees them. Each gets a rule for its URL's path alone, not the rest of its host, which lets the agent call the `tools` listed and no other. `clam claude` and `clam antigravity` tell the agent's harness of each server's URL, and nothing of its token: that stays in the gateway VM, which adds it as `Authorization: Bearer`, or in the header `token.header` names. The token comes from the variable `token.fromEnv` names, else from the macOS keychain (`clam key set mcp docs`), else it is asked for. A server that takes no token has no `token`. The URL is https, with no port, query or fragment.
 

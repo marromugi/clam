@@ -193,12 +193,8 @@ func TestGitLab(t *testing.T) {
 			t.Errorf("rule %+v", rule)
 		}
 	}
-	if spec.PrivateHost != "git.corp.test" {
-		t.Errorf("private host %q", spec.PrivateHost)
-	}
-	public := base()
-	if err := (Repo{Kind: gl, Name: "group/x"}).Apply(&public); err != nil || public.PrivateHost != "" {
-		t.Errorf("gitlab.com: private host %q, %v", public.PrivateHost, err)
+	if len(spec.PrivateHosts) != 0 {
+		t.Errorf("the repository's host made private by itself: %q", spec.PrivateHosts)
 	}
 	if !slices.Contains(spec.Command, "https://git.corp.test/group/sub/x.git") {
 		t.Errorf("command %q", spec.Command)

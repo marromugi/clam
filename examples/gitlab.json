@@ -2,5 +2,6 @@
   "image": "clam-git:latest",
   "memoryMiB": 1024,
   "pidsMax": 256,
-  "repo": {"host": "gitlab.example.com", "kind": "gitlab", "token": {"from": "git-credential"}}
+  "repo": {"host": "gitlab.example.com", "kind": "gitlab", "token": {"from": "git-credential"}},
+  "privateHosts": ["gitlab.example.com"]
 }

@@ -52,5 +52,5 @@ gateway-judge-no-private   | BreakGatewayJudge = TRUE                           
 gateway-judge-unkept       | BreakGatewayJudge = TRUE                           | AuditedBeforeSent
 gateway-judge-renews       | BreakGatewayJudge = TRUE                           | holds HostRunsNothingFromVm
 gateway-judge-unsplit      | BreakGatewayJudge = TRUE; GatewaySplit = FALSE     | NoPrivateReach
-gateway-judge-private-any  | BreakGatewayJudge = TRUE; PrivateForRepoOnly = FALSE | NoPrivateReach
+gateway-judge-private-any  | BreakGatewayJudge = TRUE; PrivateOnlyListed = FALSE | NoPrivateReach
 gateway-shared-judge-taken | BreakGatewayJudge = TRUE; GatewayPerSandbox = FALSE | StaysInSandbox

@@ -124,7 +124,7 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 	conn := &gateway.Connector{
 		// A GitLab of its own on a private network, as clam.json's repo may
 		// name.
-		PrivateHost: "git.corp.test",
+		PrivateHosts: []string{"git.corp.test"},
 		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
 			switch host {
 			case "example.com", "docs.test", "www.docs.test", "evil.test", "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com":

@@ -207,8 +207,7 @@ func (r Repo) command(args []string) []string {
 }
 
 // Apply has spec's command run in a clone of r, and lets it fetch r and, with a
-// Branch, push to it. A host other than its kind's public one may be at a
-// private address. It goes after whatever sets the command.
+// Branch, push to it. It goes after whatever sets the command.
 func (r Repo) Apply(spec *sandbox.Spec) error {
 	if err := r.Validate(); err != nil {
 		return err
@@ -218,9 +217,6 @@ func (r Repo) Apply(spec *sandbox.Spec) error {
 	}
 	spec.Command = r.command(spec.Command)
 	spec.Allow(r.rules()...)
-	if r.host() != r.Kind.Host {
-		spec.PrivateHost = r.host()
-	}
 	return nil
 }
 

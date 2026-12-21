@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,14 +92,14 @@ func TestDecideKeepsFirst(t *testing.T) {
 		}
 	}
 	kept := &audit.Memory{}
-	j := &Judge{Audit: kept, PrivateHost: "git.corp.test"}
+	j := &Judge{Audit: kept, PrivateHosts: []string{"git.corp.test"}}
 	j.Decide(context.Background(), req)
 	j.Decide(context.Background(), req)
 	var kinds []string
 	for _, e := range kept.Entries() {
 		switch {
 		case e.Rules != nil:
-			if e.Rules.PrivateHost != "git.corp.test" {
+			if !slices.Equal(e.Rules.PrivateHosts, []string{"git.corp.test"}) {
 				t.Errorf("rules kept without the private host: %+v", e.Rules)
 			}
 			kinds = append(kinds, "rules")

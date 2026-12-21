@@ -82,8 +82,8 @@ type Spec struct {
 	Rules       []policy.Rule
 	Credentials []policy.Credential
 	Secrets     []protocol.Secret
-	// PrivateHost is the one host the gateway may reach at a private address.
-	PrivateHost string
+	// PrivateHosts are the hosts the gateway may reach at a private address.
+	PrivateHosts []string
 	// Grant is in effect before the agent starts. Its sender is the agent.
 	Grant protocol.Grant
 
@@ -174,13 +174,13 @@ func (s Spec) secretShown() error {
 // trusting ca.
 func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 	gateway = policy.Gateway{
-		Channel:     policy.Identity{UID: 800, GID: 800},
-		Fronts:      map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
-		Judge:       policy.Identity{UID: 802, GID: 802},
-		Connector:   policy.Identity{UID: 803, GID: 803},
-		Rules:       s.Rules,
-		Credentials: s.Credentials,
-		PrivateHost: s.PrivateHost,
+		Channel:      policy.Identity{UID: 800, GID: 800},
+		Fronts:       map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
+		Judge:        policy.Identity{UID: 802, GID: 802},
+		Connector:    policy.Identity{UID: 803, GID: 803},
+		Rules:        s.Rules,
+		Credentials:  s.Credentials,
+		PrivateHosts: s.PrivateHosts,
 	}
 	var servers []policy.Server
 	for i, m := range s.Servers {

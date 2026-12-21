@@ -20,7 +20,7 @@ func TestGatewayValidate(t *testing.T) {
 		t.Errorf("MCP rule refused: %v", err)
 	}
 	private := good()
-	private.PrivateHost = "git.corp.test"
+	private.PrivateHosts = []string{"git.corp.test", "llm.corp.test"}
 	if err := private.Validate(); err != nil {
 		t.Errorf("a private host refused: %v", err)
 	}
@@ -41,10 +41,12 @@ func TestGatewayValidate(t *testing.T) {
 		"upper case host":            func(g *Gateway) { g.Rules[0].Host = "Example.com" },
 		"no methods":                 func(g *Gateway) { g.Rules[0].Methods = nil },
 		"lower case method":          func(g *Gateway) { g.Rules[0].Methods = []string{"get"} },
+		"private host empty":         func(g *Gateway) { g.PrivateHosts = []string{""} },
+		"private host a wildcard":    func(g *Gateway) { g.PrivateHosts = []string{"*.corp.test"} },
 		"root channel":               func(g *Gateway) { g.Channel.UID = 0 },
-		"private host an address":    func(g *Gateway) { g.PrivateHost = "10.0.0.5" },
-		"private host upper case":    func(g *Gateway) { g.PrivateHost = "Git.corp.test" },
-		"private host with a port":   func(g *Gateway) { g.PrivateHost = "git.corp.test:443" },
+		"private host an address":    func(g *Gateway) { g.PrivateHosts = []string{"10.0.0.5"} },
+		"private host upper case":    func(g *Gateway) { g.PrivateHosts = []string{"Git.corp.test"} },
+		"private host with a port":   func(g *Gateway) { g.PrivateHosts = []string{"git.corp.test:443"} },
 		"unknown credential":         func(g *Gateway) { g.Rules[0].Credential = "other" },
 		"credential of another host": func(g *Gateway) { g.Credentials[0].Host = "example.org" },
 		"credential over http":       func(g *Gateway) { g.Rules[0].Scheme = "http" },

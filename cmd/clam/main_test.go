@@ -809,3 +809,22 @@ func TestRepoToken(t *testing.T) {
 		})
 	}
 }
+
+// privateHosts goes to the gateway as listed, and nothing else is added: not
+// even the repository's own host.
+func TestPrivateHosts(t *testing.T) {
+	repo := gitrepo.Repo{Name: "g/x"}
+	spec, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"host": "git.corp.test", "kind": "gitlab"}}`), "", &repo, getenv)
+	if err != nil || len(spec.PrivateHosts) != 0 {
+		t.Errorf("unlisted: %q, %v", spec.PrivateHosts, err)
+	}
+	spec, _, err = readConfig(strings.NewReader(`{"image": "i", "privateHosts": ["git.corp.test", "llm.corp.test"]}`), "", nil, getenv)
+	if err != nil || !slices.Equal(spec.PrivateHosts, []string{"git.corp.test", "llm.corp.test"}) {
+		t.Errorf("listed: %q, %v", spec.PrivateHosts, err)
+	}
+	for _, h := range []string{`"10.0.0.5"`, `"Git.corp.test"`, `"*.corp.test"`, `""`} {
+		if _, _, err := readConfig(strings.NewReader(`{"image": "i", "privateHosts": [`+h+`]}`), "", nil, getenv); err == nil {
+			t.Errorf("%s: accepted", h)
+		}
+	}
+}

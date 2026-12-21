@@ -76,7 +76,7 @@ func main() {
 			runJudge(os.Args[2])
 			return
 		case "--connector":
-			runConnector(os.Args[2])
+			runConnector(os.Args[2:])
 			return
 		}
 	}
@@ -168,7 +168,7 @@ func run(policyPath string) error {
 		return fmt.Errorf("channel: %w", err)
 	}
 	processes := slices.Concat([]process{
-		{"connector", g.Connector, []string{"--connector", g.PrivateHost}, []*os.File{connectLn}, true},
+		{"connector", g.Connector, append([]string{"--connector"}, g.PrivateHosts...), []*os.File{connectLn}, true},
 		judge,
 	}, fronts, []process{
 		{"channel", g.Channel, append([]string{"--channel"}, senders(g)...), []*os.File{channel}, false},
@@ -312,7 +312,7 @@ func runJudge(policyPath string) {
 	}
 	stream := &gateway.AuditStream{}
 	go func() { log.Fatalf("judge: audit: %v", stream.Serve(listener(4, "audit"))) }()
-	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, PrivateHost: g.PrivateHost, Dial: gateway.DialVia(connectSocket), Audit: stream}
+	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, PrivateHosts: g.PrivateHosts, Dial: gateway.DialVia(connectSocket), Audit: stream}
 	for i, sender := range senders(g) {
 		l := listener(uintptr(5+i), "judge "+sender)
 		go func() { log.Fatalf("judge: %s: %v", sender, j.Serve(sender, l)) }()
@@ -320,12 +320,12 @@ func runJudge(policyPath string) {
 	log.Fatalf("judge: control: %v", j.ServeControl(listener(3, "control")))
 }
 
-// runConnector serves the connector socket on fd 3, reaching privateHost, if
-// set, at a private address too.
-func runConnector(privateHost string) {
+// runConnector serves the connector socket on fd 3, reaching privateHosts at
+// a private address too.
+func runConnector(privateHosts []string) {
 	// The VM's DNS answers its first query seconds late, whatever the name:
 	// asked now, it is ready by the agent's first request.
 	go net.DefaultResolver.LookupNetIP(context.Background(), "ip", "clam.invalid")
-	c := &gateway.Connector{PrivateHost: privateHost}
+	c := &gateway.Connector{PrivateHosts: privateHosts}
 	log.Fatalf("connector: %v", c.Serve(listener(3, "connector")))
 }
