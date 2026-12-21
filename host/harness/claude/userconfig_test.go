@@ -92,11 +92,14 @@ func TestUserConfig(t *testing.T) {
 		t.Errorf("settings %v, want %v", settings, wantSettings)
 	}
 	every := map[string]any{"model": "opus"}
-	for _, k := range hostOnly {
+	for _, k := range []string{
+		"hooks", "statusLine", "fileSuggestion", "enabledPlugins", "extraKnownMarketplaces", "forceLoginMethod", "forceLoginOrgUUID",
+		"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "customHeadersHelper", "gcpAuthRefresh", "otelHeadersHelper",
+	} {
 		every[k] = "x"
 	}
 	env := map[string]any{"LANG": "C"}
-	for _, k := range hostOnlyEnv {
+	for _, k := range credentialEnv {
 		env[k] = "x"
 	}
 	every["env"] = env
@@ -213,4 +216,11 @@ func TestCopyScript(t *testing.T) {
 	if read("CLAUDE.md") != "the agent's" {
 		t.Errorf("with no folder to copy, CLAUDE.md %q", read("CLAUDE.md"))
 	}
+}
+
+// credentialEnv are the variables of settings env that hold a credential.
+var credentialEnv = []string{
+	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS",
+	"ANTHROPIC_FOUNDRY_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+	"GOOGLE_APPLICATION_CREDENTIALS",
 }

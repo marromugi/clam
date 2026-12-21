@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -232,13 +231,6 @@ func readTeamFile(dir string, name *string) ([]byte, error) {
 	path := *name
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(dir, path)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: want a file", path)
 	}
 	return claude.ReadAtMost(path, maxTeamFile)
 }

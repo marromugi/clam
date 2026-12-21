@@ -57,3 +57,17 @@ func TestPrepareRootBinds(t *testing.T) {
 		}
 	}
 }
+
+// A top-level folder that is a link in the image would take the bind out of
+// the root.
+func TestPrepareRootBindUnderLink(t *testing.T) {
+	const top = "/clam-bind-test-link"
+	if err := os.Symlink(t.TempDir(), top); err != nil {
+		t.Skipf("no link at %s: %v", top, err)
+	}
+	t.Cleanup(func() { os.Remove(top) })
+	err := prepareRoot(Root{Name: "bind-test", Binds: []Bind{{From: t.TempDir(), To: top + "/x"}}}, 1000, 1000)
+	if err == nil || !strings.Contains(err.Error(), "no folder") {
+		t.Errorf("bind under a link: %v", err)
+	}
+}

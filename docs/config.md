@@ -272,7 +272,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - rule と credential の各表の形に合わない値（大文字のホスト、小文字のメソッド、`/` で始まらないパス、種類の合わないフィールドなど）
 - 1 つの資格情報を 2 つの送り主の rule が使う
 - 資格情報の値が、エージェントや MCP サーバーのコマンド・環境変数に含まれている
-- `claude.managedSettings` が JSON のオブジェクトでない、資格情報を取るコマンドの設定、`env` の資格情報か `permissions.disableBypassPermissionsMode` がある、ファイルが無いか 1 MiB を超える（`clam claude` の時）
+- `claude.managedSettings` が JSON のオブジェクトでない、資格情報を取るコマンドの設定、`env` の資格情報か `permissions.disableBypassPermissionsMode` がある、ファイルが無い、普通のファイルでない、1 MiB を超える（`clam claude` の時）
 - `clam claude` で、`env` に clam が Claude Code に決める変数か鍵の代わりの値の変数がある
 - `~/.claude` から写すものが 10000 ファイルか 64 MiB を超える、リンクが輪になっている、`settings.json` が JSON のオブジェクトでない（`clam claude` の時）
 - `tools` があり、イメージの `clam.tools` ラベルがその tool を名指ししていない（このマシンに無いイメージは先に取ってきてから読む）。VM を始める前に止まる

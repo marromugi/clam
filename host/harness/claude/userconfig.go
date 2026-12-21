@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"clam/host/sandbox"
 )
@@ -113,17 +114,25 @@ func (t *taker) take(path, name string, depth int) error {
 	return nil
 }
 
-// errTooBig is ReadAtMost's error for a file over its bound.
+// errTooBig is readAtMost's error for a file over its bound.
 var errTooBig = errors.New("too big")
 
-// readAtMost is the file at path, or errTooBig when it has more than max
-// bytes.
+// readAtMost is the regular file at path, or errTooBig when it has more than
+// max bytes. It opens without waiting, so a pipe put in the file's place is
+// refused rather than read.
 func readAtMost(path string, max int) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: want a file, not %s", path, info.Mode().Type())
+	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
 		return nil, err
