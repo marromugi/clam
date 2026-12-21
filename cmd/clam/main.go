@@ -10,6 +10,8 @@
 //	clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
 //	clam resume [-p] name [prompt]
 //	clam resume name [-- command...]
+//	clam shell -repo owner/name [-ref branch] [-push] [-config clam.json]
+//	clam shell -dir folder [-config clam.json]
 //	clam shell name
 //	clam list
 //	clam delete name...
@@ -32,8 +34,8 @@
 // The sandbox's workspace and home are kept once it ends: clam resume starts
 // new VMs on them, with the same options and keys looked up again, and runs
 // the command again or, for an agent, opens it again. clam list shows what is
-// kept, clam delete takes it away. clam shell opens a shell in a kept
-// sandbox's workspace, in this terminal, in the agent's place.
+// kept, clam delete takes it away. clam shell opens a shell in this terminal,
+// in the agent's place, in a new sandbox or a kept one.
 //
 // clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
@@ -104,7 +106,9 @@ var commands = []command{
   clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]`},
 	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran.", `  clam resume [-p] name [prompt]
   clam resume name [-- command...]`},
-	{"shell", "Open a shell in a kept sandbox's workspace, in this terminal, where its agent or command would run. It pushes nothing: the sandbox is kept, and the next `clam resume` that ends pushes what the shell left.", `  clam shell name`},
+	{"shell", "Open a shell in this terminal, in a new sandbox or a kept one, where its agent or command would run. It pushes nothing: the sandbox is kept, and with -push the next `clam resume` that ends pushes what the shell left.", `  clam shell -repo owner/name [-ref branch] [-push] [-config clam.json]
+  clam shell -dir folder [-config clam.json]
+  clam shell name`},
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
@@ -262,7 +266,11 @@ func parse(verb string, args []string) (options, error) {
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of, without what git ignores there or .git")
 	flags.StringVar(&repo.Name, "repo", "", "repository the command gets a clone of: owner/name, or group/sub/name on GitLab; clam.json's repo says on which host")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
-	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")
+	pushes := "push the work to a new branch " + branchPrefix + "<time>-<number>"
+	if verb == "shell" {
+		pushes = "name a new branch " + branchPrefix + "<time>-<number>, which the next clam resume that ends pushes the work to"
+	}
+	flags.BoolVar(&push, "push", false, pushes)
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		var options strings.Builder
 		flags.SetOutput(&options)
@@ -277,7 +285,11 @@ func parse(verb string, args []string) (options, error) {
 	case o.dir != "" && (repo.Ref != "" || push):
 		return o, errors.New("-ref and -push go only with -repo")
 	}
-	if err := o.takeArgs(flags.Args(), printing, prompt); err != nil {
+	if verb == "shell" {
+		if len(flags.Args()) > 0 {
+			return o, fmt.Errorf("`clam shell` takes no command; `clam run` runs one")
+		}
+	} else if err := o.takeArgs(flags.Args(), printing, prompt); err != nil {
 		return o, err
 	}
 	if o.config != "" {
@@ -341,6 +353,9 @@ func start(o options) (code int, err error) {
 	inTerminal := o.shell || o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		if o.shell {
+			if o.kept == "" {
+				return failed, errors.New("not in a terminal; `clam run` runs a command without one")
+			}
 			return failed, errors.New("not in a terminal; `clam resume name -- command` runs a command without one")
 		}
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
@@ -464,7 +479,11 @@ func start(o options) (code int, err error) {
 	defer func() {
 		stopErr := s.Stop()
 		if stopErr == nil {
-			say.Note(fmt.Sprintf("Kept as %s: `clam resume %[1]s` goes on with it, `clam delete %[1]s` deletes it", spec.Name))
+			again := "`clam resume %[1]s` goes on with it"
+			if o.verb == "shell" {
+				again = "`clam shell %[1]s` opens it again"
+			}
+			say.Note(fmt.Sprintf("Kept as %s: "+again+", `clam delete %[1]s` deletes it", spec.Name))
 		}
 		if stopErr != nil {
 			code, err = failed, errors.Join(err, stopErr)

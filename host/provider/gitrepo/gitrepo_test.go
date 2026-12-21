@@ -88,6 +88,8 @@ func TestCloneScript(t *testing.T) {
 	for _, c := range []struct {
 		name, ref, branch, command string
 		code                       int
+		// noPush has the first run made with NoPush, as a new `clam shell` is.
+		noPush bool
 		// again, when set, is the command of a second run in the same
 		// folder, as a resumed sandbox has it, ending with againCode.
 		again     string
@@ -115,6 +117,12 @@ func TestCloneScript(t *testing.T) {
 		{name: "resumed", branch: "clam/work", command: "echo new > a.txt", again: "grep new a.txt && echo newer > a.txt", refs: "clam/work main old", file: "newer\n"},
 		{name: "resumed in a shell", branch: "clam/work", command: "echo new > a.txt", again: "echo newer > a.txt", againNoPush: true,
 			refs: "clam/work main old", file: "new\n"},
+		{name: "made in a shell, resumed", branch: "clam/work", command: "echo new > a.txt", noPush: true,
+			again: "grep new a.txt && echo newer > a.txt", refs: "clam/work main old", file: "newer\n"},
+		{name: "made in a shell, committed there, resumed", branch: "clam/work", command: "echo new > a.txt; git commit -qam x", noPush: true,
+			again: "true", refs: "clam/work main old", file: "new\n"},
+		{name: "made in a shell, resumed with nothing done", branch: "clam/work", command: "true", noPush: true,
+			again: "true", say: "clam: nothing to push", refs: "main old"},
 		{name: "resumed with nothing done", branch: "clam/work", command: "echo new > a.txt", again: "exit 4", againCode: 4, say: "clam: nothing to push", refs: "clam/work main old", file: "new\n"},
 		{name: "resumed after a refused push", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed,
 			again: `git remote set-url origin "$REMOTE"`, refs: "clam/work main old", file: "new\n"},
@@ -161,7 +169,7 @@ func TestCloneScript(t *testing.T) {
 				}
 				return out
 			}
-			out := script(c.command, c.code, false)
+			out := script(c.command, c.code, c.noPush)
 			if c.again != "" {
 				second := script(c.again, c.againCode, c.againNoPush)
 				if !strings.Contains(second, c.say) {

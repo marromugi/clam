@@ -70,6 +70,14 @@ func (r record) options(name string, printing bool, args []string) (options, err
 	case "antigravity":
 		o.agy = &antigravity.Agy{Model: r.Model, Print: printing}
 		prompt = &o.agy.Prompt
+	case "shell":
+		if printing {
+			return o, fmt.Errorf("%s was made for a shell, not an agent: -p goes only with an agent", name)
+		}
+		if len(args) == 0 {
+			return o, fmt.Errorf("%s was made by `clam shell`: `clam shell %[1]s` opens it again, and `clam resume %[1]s -- command` runs a command", name)
+		}
+		return o, o.takeArgs(args, nil, nil)
 	case "run":
 		if printing {
 			return o, fmt.Errorf("%s ran a command, not an agent: -p goes only with an agent", name)
@@ -144,24 +152,40 @@ func keptRecord(name string) (record, error) {
 	return r, nil
 }
 
-// parseShell reads the arguments of `clam shell`: the sandbox's name alone.
-func parseShell(args []string) (name string, err error) {
+// parseShell reads the arguments of `clam shell`: a kept sandbox's name
+// alone, or the options of a new sandbox, as `clam run` has them, with no
+// command.
+func parseShell(args []string) (name string, o options, err error) {
 	switch {
-	case len(args) > 0 && isHelp(args[0]):
-		return "", commandHelp("shell", "")
+	case len(args) > 0 && strings.HasPrefix(args[0], "-") && !isHelp(args[0]):
+		o, err = parse("shell", args)
+		if err == nil {
+			o.shell = true
+			if o.repo != nil {
+				o.repo.NoPush = true
+			}
+		}
+		return "", o, err
 	case len(args) == 0:
-		return "", errors.New("which sandbox? `clam list` shows them")
+		return "", o, errors.New("which sandbox? `clam list` shows them; `clam shell -dir folder` or `clam shell -repo owner/name` makes a new one")
+	case isHelp(args[0]):
+		_, err = parse("shell", args[:1])
+		return "", o, err
 	case len(args) > 1:
-		return "", fmt.Errorf("`clam shell` takes a sandbox's name alone; `clam resume %s -- command` runs a command", args[0])
+		return "", o, fmt.Errorf("`clam shell` takes a sandbox's name alone; `clam resume %s -- command` runs a command", args[0])
 	}
-	return args[0], nil
+	return args[0], o, nil
 }
 
 // shellOptions are what opens a shell in the kept sandbox name, made with r:
 // its options as `clam resume name` has them, with the shell in place of the
 // command or agent, and nothing pushed when it ends.
 func (r record) shellOptions(name string) (options, error) {
-	o, err := r.options(name, false, nil)
+	var args []string // a command's sandbox runs its own; a shell's has none
+	if r.Verb == "shell" {
+		args = sandbox.Shell
+	}
+	o, err := r.options(name, false, args)
 	o.shell = true
 	if o.repo != nil {
 		o.repo.NoPush = true
@@ -170,17 +194,20 @@ func (r record) shellOptions(name string) (options, error) {
 }
 
 func shell(args []string) (int, error) {
-	name, err := parseShell(args)
+	name, o, err := parseShell(args)
 	if help := helpText(""); errors.As(err, &help) {
 		return 0, err
 	} else if err != nil {
 		return failed, err
 	}
+	if name == "" {
+		return start(o)
+	}
 	r, err := keptRecord(name)
 	if err != nil {
 		return failed, err
 	}
-	o, err := r.shellOptions(name)
+	o, err = r.shellOptions(name)
 	if err != nil {
 		return failed, err
 	}
@@ -207,7 +234,7 @@ func runList(args []string, stdout io.Writer) error {
 // writeList prints the kept sandboxes as a table, or says there are none.
 func writeList(stdout io.Writer, kept []sandbox.Kept) error {
 	if len(kept) == 0 {
-		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam claude` and `clam antigravity` keep one when they end.")
+		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam antigravity` keep one when they end.")
 		return err
 	}
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)

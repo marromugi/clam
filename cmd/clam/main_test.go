@@ -583,16 +583,61 @@ func TestParseResume(t *testing.T) {
 }
 
 func TestParseShell(t *testing.T) {
-	if name, err := parseShell([]string{"clam-0123abcd"}); name != "clam-0123abcd" || err != nil {
+	t.Chdir(t.TempDir())
+	if name, _, err := parseShell([]string{"clam-0123abcd"}); name != "clam-0123abcd" || err != nil {
 		t.Errorf("one name: %q, %v", name, err)
 	}
 	for args, want := range map[string]string{
 		"":                    "which sandbox",
 		"clam-0123abcd ls":    "clam resume clam-0123abcd -- command",
 		"clam-0123abcd -- ls": "clam resume clam-0123abcd -- command",
+		"-dir . ls":           "takes no command",
+		"-dir . -- ls":        "takes no command",
+		"-dir . -repo me/x":   "not both",
+		"-dir . -push":        "only with -repo",
+		"-nope":               "not defined",
 	} {
-		if _, err := parseShell(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
+		if _, _, err := parseShell(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("clam shell %s: %v, want %q", args, err, want)
+		}
+	}
+	if _, _, err := parseShell([]string{"-h"}); !strings.Contains(fmt.Sprint(err), "-push") {
+		t.Errorf("clam shell -h: %v, want the options", err)
+	}
+}
+
+// A new shell's sandbox is made as `clam run`'s would be, with the shell in
+// place of a command and nothing pushed when it ends.
+func TestParseShellNew(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"-dir", "."},
+		{"-repo", "me/x", "-ref", "main", "-push", "-config", "c.json"},
+	} {
+		name, o, err := parseShell(args)
+		if err != nil || name != "" {
+			t.Fatalf("clam shell %v: %q, %v", args, name, err)
+		}
+		if !o.shell || o.verb != "shell" || o.command != nil {
+			t.Errorf("clam shell %v: %+v, want a new shell", args, o)
+		}
+		if o.repo != nil && (!o.repo.NoPush || o.repo.Branch == "") {
+			t.Errorf("clam shell %v: %+v, want a branch for the next run and no push now", args, o.repo)
+		}
+		r := o.record(time.Now())
+		if _, err := r.options("clam-0123abcd", false, nil); err == nil || !strings.Contains(err.Error(), "clam shell clam-0123abcd") {
+			t.Errorf("clam resume of a shell's sandbox with no command: %v", err)
+		}
+		resumed, err := r.options("clam-0123abcd", false, []string{"make", "test"})
+		if err != nil || !reflect.DeepEqual(resumed.command, []string{"make", "test"}) || resumed.shell {
+			t.Errorf("clam resume of a shell's sandbox with a command: %+v, %v", resumed, err)
+		}
+		if resumed.repo != nil && (resumed.repo.NoPush || resumed.repo.Branch != o.repo.Branch) {
+			t.Errorf("clam resume of a shell's sandbox: %+v, want it to push to %s", resumed.repo, o.repo.Branch)
+		}
+		again, err := r.shellOptions("clam-0123abcd")
+		if err != nil || !again.shell || again.repo != nil && !again.repo.NoPush {
+			t.Errorf("clam shell of a shell's sandbox: %+v, %v", again, err)
 		}
 	}
 }

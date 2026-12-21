@@ -10,6 +10,7 @@ On a Mac with [Apple Container](https://github.com/apple/container) running:
 tools/build
 bin/clam run -repo owner/name -push -- ./agent.sh
 bin/clam run -dir ./project -- ./agent.sh
+bin/clam shell -dir ./project           # a new sandbox, with a shell in this terminal
 ```
 
 When Apple Container is not installed or not running, clam says how to install or start it; in a terminal it offers to run `brew install container` (when Homebrew is there) and `container system start` itself.
@@ -40,7 +41,7 @@ Each sandbox has an audit record on this Mac, `~/Library/Application Support/cla
 
 `clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time.
 
-`clam shell` starts a kept sandbox as `clam resume` would, with the same options and keys, and opens a shell in `/workspace` in this terminal in place of the command or agent: `bash` where the image has it, else `sh`. The shell runs where the agent runs, as the same user and with the same limits, and reaches what the agent may reach. `exit` ends it; Ctrl-] leaves at once. Either way the sandbox is kept, and nothing is pushed, even with `-push`: the next `clam resume` run that ends pushes what the shell left.
+`clam shell name` starts a kept sandbox as `clam resume` would, with the same options and keys, and opens a shell in `/workspace` in this terminal in place of the command or agent: `bash` where the image has it, else `sh`. `clam shell -dir folder` or `clam shell -repo owner/name` makes a new sandbox, with the options of `clam run` and no command, and opens the shell in it; `clam shell name` opens it again, and `clam resume name -- command` runs a command in it. The shell runs where the agent runs, as the same user and with the same limits, and reaches what the agent may reach. `exit` ends it; Ctrl-] leaves at once. Either way the sandbox is kept, and nothing is pushed, even with `-push`: the next `clam resume` run that ends pushes what the shell left.
 
 With `-repo` the clone is not made again. With `-push` every run that ends pushes what it left to the same branch; one ended by Ctrl-C or Ctrl-], or a `clam shell`, pushes nothing, and the next run that ends pushes its work too. A sandbox whose clone failed is not kept.
 
