@@ -172,10 +172,8 @@ func TestParseEmpty(t *testing.T) {
 			t.Errorf("clam %s %q: kept as %+v", verb, args, r)
 		}
 	}
-	for verb, args := range map[string][]string{"run": {"--", "true"}, "shell": nil} {
-		if _, err := parse(verb, args); err == nil || !strings.Contains(err.Error(), "want -dir or -repo") {
-			t.Errorf("clam %s %q: %v, want -dir or -repo", verb, args, err)
-		}
+	if _, err := parse("run", []string{"--", "true"}); err == nil || !strings.Contains(err.Error(), "want -dir or -repo") {
+		t.Errorf("clam run -- true: %v, want -dir or -repo", err)
 	}
 	var out strings.Builder
 	if err := writeList(&out, []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"claude"}`}}, false); err != nil || !strings.Contains(out.String(), "(empty)") {
@@ -614,7 +612,6 @@ func TestParseShell(t *testing.T) {
 		t.Errorf("one name: %q, %v", name, err)
 	}
 	for args, want := range map[string]string{
-		"":                    "which sandbox",
 		"clam-0123abcd ls":    "clam resume clam-0123abcd -- command",
 		"clam-0123abcd -- ls": "clam resume clam-0123abcd -- command",
 		"-dir . ls":           "takes no command",
@@ -637,6 +634,8 @@ func TestParseShell(t *testing.T) {
 func TestParseShellNew(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
+		nil,
+		{"-config", "c.json"},
 		{"-dir", "."},
 		{"-repo", "me/x", "-ref", "main", "-push", "-config", "c.json"},
 	} {

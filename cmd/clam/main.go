@@ -12,8 +12,9 @@
 //	clam antigravity [-model name] [-config file] [-p] [prompt]
 //	clam resume [-p] name [prompt]
 //	clam resume name [-- command...]
-//	clam shell -repo owner/name [-ref branch] [-push] [-config clam.json]
-//	clam shell -dir folder [-config clam.json]
+//	clam shell -repo owner/name [-ref branch] [-push] [-config file]
+//	clam shell -dir folder [-config file]
+//	clam shell [-config file]
 //	clam shell name
 //	clam list
 //	clam delete [name...]
@@ -93,6 +94,9 @@ const (
 	interrupted = 130
 )
 
+// shellImage is a shell's image when no clam.json names one.
+const shellImage = "alpine:3.22"
+
 // branchPrefix starts the name of the branch -push makes.
 const branchPrefix = "clam/"
 
@@ -110,8 +114,9 @@ var commands = []command{
   clam antigravity [-model name] [-config file] [-p] [prompt]`},
 	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran.", `  clam resume [-p] name [prompt]
   clam resume name [-- command...]`},
-	{"shell", "Open a shell in this terminal, in a new sandbox or a kept one, where its agent or command would run. It pushes nothing: the sandbox is kept, and with -push the next `clam resume` that ends pushes what the shell left.", `  clam shell -repo owner/name [-ref branch] [-push] [-config clam.json]
-  clam shell -dir folder [-config clam.json]
+	{"shell", "Open a shell in this terminal, in a new sandbox or a kept one, where its agent or command would run; with no option or name, in a new one whose workspace starts empty. It pushes nothing: the sandbox is kept, and with -push the next `clam resume` that ends pushes what the shell left.", `  clam shell -repo owner/name [-ref branch] [-push] [-config file]
+  clam shell -dir folder [-config file]
+  clam shell [-config file]
   clam shell name`},
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them; with no name, choose them from a list in this terminal and say yes.", `  clam delete [name...]`},
@@ -264,6 +269,8 @@ func parse(verb string, args []string) (options, error) {
 		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
 		flags.BoolVar(&ag.Print, "p", false, "work on the prompt and end, in place of opening agy")
 		flags.StringVar(&ag.Model, "model", "", "model for agy to use, as agy lists it, such as \"Gemini 3.6 Flash (Low)\" (default its own)")
+	case "shell":
+		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach, or another image (default "+shellImage+")")
 	default:
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
 	}
@@ -286,7 +293,7 @@ func parse(verb string, args []string) (options, error) {
 	switch {
 	case o.dir != "" && repo.Name != "":
 		return o, errors.New("want -dir or -repo, not both")
-	case o.dir == "" && repo.Name == "" && printing == nil:
+	case o.dir == "" && repo.Name == "" && verb == "run":
 		return o, errors.New("want -dir or -repo")
 	case repo.Name == "" && (repo.Ref != "" || push):
 		return o, errors.New("-ref and -push go only with -repo")
@@ -395,7 +402,11 @@ func start(o options) (code int, err error) {
 		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
 	} else {
-		spec, _, err = configSpec(o.config, "", o.repo, userKeys())
+		image := ""
+		if o.shell {
+			image = shellImage
+		}
+		spec, _, err = configSpec(o.config, image, o.repo, userKeys())
 		spec.Command = o.command
 		if err == nil && o.repo != nil {
 			err = useRepoToken(&spec, o.repo, userKeys())
