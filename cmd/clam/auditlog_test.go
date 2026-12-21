@@ -70,6 +70,9 @@ func TestDescribeRules(t *testing.T) {
 	if !strings.HasSuffix(got, "rules: 0, credentials: clam-gitlab, privateHosts: git.corp.test, llm.corp.test") {
 		t.Errorf("%q", got)
 	}
+	if got := describe(audit.Entry{Rules: &audit.Rules{PrivateHosts: []string{"git.corp.test"}}}); !strings.HasSuffix(got, "privateHosts: git.corp.test") {
+		t.Errorf("one host: %q", got)
+	}
 	if got := describe(audit.Entry{Rules: &audit.Rules{}}); strings.Contains(got, "privateHosts") {
 		t.Errorf("%q", got)
 	}

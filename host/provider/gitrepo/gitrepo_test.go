@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"clam/host/sandbox"
 )
@@ -232,5 +233,13 @@ func TestRepoGitCredential(t *testing.T) {
 		if [2]string{g.Host, g.Path} != want {
 			t.Errorf("%+v: %s %s", r, g.Host, g.Path)
 		}
+	}
+}
+
+// A repository's token is renewed 5 minutes before it expires, and no more
+// than once a minute: within HoldSeconds, so a held request gets the new one.
+func TestRenewTimes(t *testing.T) {
+	if Ahead != 5*time.Minute || Apart != time.Minute || Apart >= HoldSeconds*time.Second {
+		t.Errorf("Ahead %v, Apart %v, HoldSeconds %d", Ahead, Apart, HoldSeconds)
 	}
 }

@@ -83,6 +83,8 @@ func TestReadConfigRepo(t *testing.T) {
 	for _, config := range []string{
 		`{"credential": "gh"}`, `{"host": "git.corp.test"}`, `{"kind": "bitbucket"}`, `{"host": "Git.corp.test", "kind": "gitlab"}`,
 		`{"token": {}}`, `{"token": {"from": "env"}}`, `{"token": {"fromEnv": "T", "from": "keychain"}}`,
+		`{"token": {"fromEnv": "T", "from": "git-credential"}}`, `{"token": {"fromEnv": ""}}`,
+		`{"host": "gitlab", "kind": "gitlab"}`, `{"host": "git.corp.test.", "kind": "gitlab"}`,
 	} {
 		repo := gitrepo.Repo{Name: "me/x"}
 		if _, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": `+config+`}`), "", &repo, getenv); err == nil {
@@ -362,6 +364,7 @@ func TestReadConfigRefuses(t *testing.T) {
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
 		"value no header holds":        cred + `, "fromEnv": "BAD"}]}`,
 		"held, and not renewed":        cred + `, "fromEnv": "TOKEN", "holdSeconds": 30}]}`,
+		"held for no time":             cred + `, "fromEnv": "TOKEN", "holdSeconds": 0}]}`,
 		"env name":                     `{"image": "i", "env": {"A=B": "c"}}`,
 		"MCP server of no type":        `{"image": "i", "mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
 		"MCP server of a type unknown": `{"image": "i", "mcpServers": {"s": {"type": "sse", "url": "https://m.test/mcp"}}}`,
