@@ -311,6 +311,7 @@ func TestResume(t *testing.T, b backend.Backend, image string) {
 // that signal, and that it hangs up when the host goes away.
 func TestTerminal(t *testing.T, b backend.Backend, image string) {
 	ctx := context.Background()
+	// start runs command in sh, or sandbox.Shell for "".
 	start := func(command string) (*sandbox.Sandbox, net.Conn) {
 		dir := t.TempDir()
 		shown := make(chan net.Conn, 1)
@@ -320,6 +321,9 @@ func TestTerminal(t *testing.T, b backend.Backend, image string) {
 			Env:     []string{"PATH=/usr/bin:/bin"},
 			PidsMax: 64, MemoryMiB: 256,
 			Terminal: func(c net.Conn) { shown <- c },
+		}
+		if command == "" {
+			spec.Command = sandbox.Shell
 		}
 		if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
 			t.Fatal(err)
@@ -386,6 +390,14 @@ func TestTerminal(t *testing.T, b backend.Backend, image string) {
 	expect("up")
 	c.Close()
 	ended(s, 128+1) // SIGHUP
+
+	s, c = start("")
+	out = nil
+	protocol.WriteSize(c, protocol.Size{Rows: 24, Cols: 80})
+	protocol.WriteInput(c, []byte("echo in:$(pwd):$(id -u)\r"))
+	expect("in:" + sandbox.Workspace + ":1000\r\n")
+	protocol.WriteInput(c, []byte("exit 7\r"))
+	ended(s, 7)
 }
 
 // TestClaude checks that Claude Code starts, and gets an answer from the
