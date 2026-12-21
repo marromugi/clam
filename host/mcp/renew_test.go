@@ -22,6 +22,7 @@ import (
 	"clam/audit"
 	"clam/guest/gateway"
 	"clam/host/backend"
+	"clam/host/credential"
 	"clam/host/mcp"
 	"clam/host/mcp/oauth"
 	"clam/host/mcp/oauth/oauthtest"
@@ -81,7 +82,7 @@ func startRenewing(t *testing.T, srv *oauthtest.Server, k *oauth.Keeper, first o
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	go mcp.Renew(ctx, vm, []mcp.Remote{{Name: "docs", OAuth: &mcp.Renewed{Keeper: k, First: first}}})
+	go credential.Renew(ctx, sandbox.Secrets{VM: vm}, mcp.Renewing([]mcp.Remote{{Name: "docs", OAuth: &mcp.Renewed{Keeper: k, First: first}}}))
 	return renewing{j}
 }
 
@@ -194,7 +195,7 @@ func TestRenewPacesTheGateway(t *testing.T) {
 	k, first := keeper(t, srv)
 	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
 	defer cancel()
-	mcp.Renew(ctx, gatewayVM{socket: l.Addr().String()}, []mcp.Remote{{Name: "docs", OAuth: &mcp.Renewed{Keeper: k, First: first}}})
+	credential.Renew(ctx, sandbox.Secrets{VM: gatewayVM{socket: l.Addr().String()}}, mcp.Renewing([]mcp.Remote{{Name: "docs", OAuth: &mcp.Renewed{Keeper: k, First: first}}}))
 	if n := asked.Load(); n > 3 {
 		t.Errorf("asked %d times in 2.5s", n)
 	}

@@ -63,7 +63,7 @@ func TestAddCA(t *testing.T) {
 func TestEnv(t *testing.T) {
 	given := []string{"PATH=/bin", "HTTPS_PROXY=http://mine"}
 	env := Env(given, "127.0.0.1:3128", "/bundle")
-	for _, want := range []string{"PATH=/bin", "HTTPS_PROXY=http://mine", "https_proxy=http://127.0.0.1:3128", "SSL_CERT_FILE=/bundle", "NODE_EXTRA_CA_CERTS=" + CAFile} {
+	for _, want := range []string{"PATH=/bin", "HTTPS_PROXY=http://mine", "https_proxy=http://127.0.0.1:3128", "SSL_CERT_FILE=/bundle", "CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=/bundle", "NODE_EXTRA_CA_CERTS=" + CAFile} {
 		if !slices.Contains(env, want) {
 			t.Errorf("no %s in %q", want, env)
 		}

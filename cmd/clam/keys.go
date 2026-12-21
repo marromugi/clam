@@ -11,7 +11,8 @@ import (
 	"clam/host/keychain"
 	"clam/host/mcp"
 	"clam/host/provider/anthropic"
-	"clam/host/provider/github"
+	"clam/host/provider/gitlab"
+	"clam/host/provider/gitrepo"
 	"clam/host/provider/google"
 	"clam/host/terminal"
 	"clam/protocol"
@@ -43,10 +44,14 @@ func userPrompt() keyPrompt {
 func askKey(k credential.Key) (string, error) { return userPrompt().ask(k) }
 
 func (p keyPrompt) ask(k credential.Key) (string, error) {
-	if !p.terminal {
-		return "", fmt.Errorf("$%s is not set: want %s, and there is no terminal to ask in", k.Env, k.What)
+	missing := fmt.Sprintf("$%s is not set", k.Env)
+	if k.Env == "" {
+		missing = "none is kept in the keychain (see clam key set), and clam.json names no variable for it"
 	}
-	say.Warn(fmt.Sprintf("$%s is not set", k.Env))
+	if !p.terminal {
+		return "", fmt.Errorf("%s: want %s, and there is no terminal to ask in", missing, k.What)
+	}
+	say.Warn(missing)
 	value, err := p.typeKey(k)
 	if err != nil {
 		return "", err
@@ -100,14 +105,20 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 		return args[0], anthropic.PlanToken, nil
 	case args[1] == "gemini" && len(args) == 2:
 		return args[0], google.APIKey, nil
-	case args[1] == "github" && len(args) == 3:
-		return args[0], github.Token(args[2]), (github.Repo{Name: args[2]}).Validate()
+	case args[1] == "gitlab" && len(args) == 2:
+		return args[0], gitlab.Token, nil
+	case repoKinds[args[1]].Name != "" && (len(args) == 3 || len(args) == 4):
+		r := gitrepo.Repo{Kind: repoKinds[args[1]], Name: args[2]}
+		if len(args) == 4 {
+			r.Host = args[3]
+		}
+		return args[0], r.Key(), r.ValidName()
 	case args[1] == "mcp" && len(args) == 3:
 		return args[0], mcp.Key(args[2], ""), mcp.ValidName(args[2])
 	case args[1] == "mcp-client" && len(args) == 3:
 		return args[0], mcp.ClientSecretKey(args[2], ""), mcp.ValidName(args[2])
 	}
-	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `claude-subscription`, `gemini`, `github owner/name`, `mcp server` or `mcp-client server`")
+	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `claude-subscription`, `gemini`, `gitlab`, `github owner/name [host]`, `gitlab group/name [host]`, `mcp server` or `mcp-client server`")
 }
 
 func runKey(args []string) error {

@@ -15,12 +15,15 @@
 //	clam key set|delete anthropic
 //	clam key set|delete claude-subscription
 //	clam key set|delete gemini
-//	clam key set|delete github owner/name
+//	clam key set|delete gitlab
+//	clam key set|delete github owner/name [host]
+//	clam key set|delete gitlab group/name [host]
 //	clam key set|delete mcp server
+//	clam schema > clam.schema.json
 //
 // clam <command> -h prints how to use one command.
 //
-// The command runs in a clone of the GitHub repository, made in the VM, or in
+// The command runs in a clone of the GitHub or GitLab repository, made in the VM, or in
 // a copy of the folder without what git ignores there or .git. With -push its
 // work ends up on a new branch under clam/. clam prints what the command
 // prints and exits with its exit code.
@@ -68,12 +71,14 @@ import (
 
 	hostaudit "clam/host/audit"
 	"clam/host/backend/applecontainer"
+	"clam/host/credential"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
-	"clam/host/provider/github"
+	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
 	"clam/host/terminal"
+	"clam/protocol"
 )
 
 // Exit codes of clam's own; any other is the command's.
@@ -103,10 +108,13 @@ var commands = []command{
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete claude-subscription
   clam key set|delete gemini
-  clam key set|delete github owner/name
+  clam key set|delete gitlab
+  clam key set|delete github owner/name [host]
+  clam key set|delete gitlab group/name [host]
   clam key set|delete mcp server
   clam key set|delete mcp-client server`},
 	{"mcp", "Authorize clam with an MCP server of clam.json that takes OAuth, in the browser.", `  clam mcp login [-config clam.json] server`},
+	{"schema", "Print the JSON Schema of clam.json, for an editor to check the file with.", `  clam schema > clam.schema.json`},
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -167,6 +175,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		if err = runMCP(args[1:]); err != nil {
 			code = failed
 		}
+	case args[0] == "schema":
+		if err = runSchema(args[1:], stdout); err != nil {
+			code = failed
+		}
 	case args[0] == "list":
 		if err = runList(args[1:], stdout); err != nil {
 			code = failed
@@ -192,6 +204,9 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		say.Fail(err.Error())
+		if tips := (withTips{}); errors.As(err, &tips) {
+			say.Tips(tips.tips)
+		}
 	}
 	return code
 }
@@ -199,10 +214,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 // options are what the command line says.
 type options struct {
 	verb    string
-	config  string       // absolute, or empty
-	dir     string       // absolute; empty with repo, and when resuming
-	repo    *github.Repo // nil with dir
-	kept    string       // the kept sandbox resumed; empty for a new one
+	config  string        // absolute, or empty
+	dir     string        // absolute; empty with repo, and when resuming
+	repo    *gitrepo.Repo // nil with dir
+	kept    string        // the kept sandbox resumed; empty for a new one
 	command []string
 	claude  *claude.Claude   // in place of command; nil but for `clam claude`
 	agy     *antigravity.Agy // in place of command; nil but for `clam antigravity`
@@ -212,7 +227,7 @@ type options struct {
 // parse reads the arguments of `clam run`, `clam claude` or `clam antigravity`.
 func parse(verb string, args []string) (options, error) {
 	o := options{verb: verb}
-	var repo github.Repo
+	var repo gitrepo.Repo
 	var push bool
 	var cl claude.Claude
 	var ag antigravity.Agy
@@ -238,7 +253,7 @@ func parse(verb string, args []string) (options, error) {
 		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
 	}
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of, without what git ignores there or .git")
-	flags.StringVar(&repo.Name, "repo", "", "GitHub repository, owner/name, the command gets a clone of")
+	flags.StringVar(&repo.Name, "repo", "", "repository the command gets a clone of: owner/name, or group/sub/name on GitLab; clam.json's repo says on which host")
 	flags.StringVar(&repo.Ref, "ref", "", "branch or tag of -repo to start from (default the repository's)")
 	flags.BoolVar(&push, "push", false, "push the work to a new branch "+branchPrefix+"<time>-<number>")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -320,6 +335,9 @@ func start(o options) (code int, err error) {
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
 	}
+	if err := containerReady(); err != nil {
+		return failed, err
+	}
 
 	var spec sandbox.Spec
 	var helper *claude.Helper // nil when the key is one that stays
@@ -348,6 +366,9 @@ func start(o options) (code int, err error) {
 	} else {
 		spec, _, err = configSpec(o.config, "", o.repo, userKeys())
 		spec.Command = o.command
+		if err == nil && o.repo != nil {
+			err = useRepoToken(&spec, o.repo, userKeys())
+		}
 		stdout = &plain{w: os.Stdout}
 	}
 	if err != nil {
@@ -435,17 +456,15 @@ func start(o options) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
-	if len(spec.Renew) > 0 {
+	defer startKeeps(ctx, func(ctx context.Context, sec protocol.Secret) error { return sandbox.GiveSecret(ctx, s.Gateway, sec) }, spec.Keep)()
+	renewed := spec.Renew
+	if helper != nil {
+		renewed = append(renewed, helper.Renewed(o.claude.Key.Value))
+	}
+	if len(renewed) > 0 {
 		renewing, end := context.WithCancel(ctx)
 		defer end()
-		for _, renew := range spec.Renew {
-			go renew(renewing, s)
-		}
-	}
-	if helper != nil {
-		refreshing, end := context.WithCancel(ctx)
-		defer end()
-		go helper.Refresh(refreshing, func(ctx context.Context, key string) error { return anthropic.GiveKey(ctx, s, key) })
+		go credential.Renew(renewing, sandbox.Secrets{VM: s.Gateway}, renewed)
 	}
 	if shown != nil {
 		err = show(ctx, s, shown)
@@ -503,4 +522,13 @@ func terminalEnv(getenv func(string) string) []string {
 		}
 	}
 	return env
+}
+
+// startKeeps starts each of keeps with give, and returns what ends them.
+func startKeeps(ctx context.Context, give func(context.Context, protocol.Secret) error, keeps []func(context.Context, func(context.Context, protocol.Secret) error)) (end func()) {
+	ctx, end = context.WithCancel(ctx)
+	for _, keep := range keeps {
+		go keep(ctx, give)
+	}
+	return end
 }

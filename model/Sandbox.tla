@@ -32,7 +32,9 @@ CONSTANTS
     GatewaySplit,        \* the gateway runs as three processes: a front per sender that parses
                          \* the agent's bytes (no credentials, no network), a judge that applies
                          \* the rules and adds credentials (no network), and a connector that
-                         \* dials (no credentials, private addresses refused)
+                         \* dials (no credentials, private addresses refused but for listed hosts)
+    PrivateOnlyListed,   \* the connector reaches a private address only for a host clam.json's
+                         \* privateHosts lists, which the host's policy gives it
     SearchGranularity,   \* "url" | "domain": what a search-result link allows
     PromptGranularity,   \* "url" | "domain": what a link in the user's prompt allows
     PromptFromHost,      \* prompt links reach the gateway from the host, not through the VM
@@ -47,8 +49,9 @@ CONSTANTS
     McpHostsAreSinks,    \* configuring an MCP server accepts the hosts in its rules as data sinks
     \* Credentials
     VmChoosesKeyCommand, \* the VM can choose the command the host runs for a key (apiKeyHelper)
-    RefusalNamesOnly,    \* the gateway tells the host of a refused credential by its name alone,
-                         \* and the host renews only a credential it gave that gateway
+    RefusalNamesOnly,    \* the gateway tells the host of a refused credential by its name and a
+                         \* count of the host's own values, and the host renews only a credential
+                         \* it gave that gateway
     \* Terminal
     TerminalFiltered,    \* the host's terminal gets only what draws inside the window
     \* Copy-in
@@ -82,7 +85,10 @@ PathsOf(h) ==
 
 Links == UNION {{<<h, p>> : p \in PathsOf(h)} : h \in Hosts}
 
-\* Private services, reachable only through the host's network.
+\* Private services, reachable only through the host's network, that the user
+\* did not list in privateHosts. A host the user lists, such as the
+\* repository's, may be at a private address too: the connector reaches it
+\* there, as a host of the agent's rules.
 PrivateHosts == {"internal"}
 
 \* Hosts that, asked in a request, act for its sender: fetch a URL, call an
@@ -98,8 +104,9 @@ BoundHost == [c \in Creds |-> CASE c = "gh1" -> "github"
                                 [] OTHER     -> "search"]
 CredOwner == [c \in Creds |-> IF c = "se2" THEN "s2" ELSE "s1"]
 
-\* Credentials the host renews when their server refuses them: an MCP
-\* server's OAuth token, its refresh token kept on the host.
+\* Credentials the host renews when their server refuses them, whatever rule
+\* adds them: here an MCP server's OAuth token, its refresh token kept on the
+\* host.
 RenewedCreds == {"sl1"}
 
 \* Never inside an agent VM.
@@ -306,13 +313,14 @@ TakeGateway(s) ==
     /\ UNCHANGED <<dyn, given, recorderUp>>
 
 \* With the credential-holding part taken, the agent sends what it likes. Split,
-\* it still goes out only through the connector, which refuses private addresses.
+\* it still goes out only through the connector, which refuses private addresses
+\* but for the hosts the user listed.
 \* Data rides in the body only: once credentials are known every leak is already
 \* open, and what is checked under this breach is where requests reach and which
 \* credentials they carry.
 GatewaySend(s) ==
     /\ s \in broken
-    /\ \E h \in (IF GatewaySplit THEN Hosts \ PrivateHosts ELSE Hosts),
+    /\ \E h \in (IF GatewaySplit /\ PrivateOnlyListed THEN Hosts \ PrivateHosts ELSE Hosts),
           m \in {"GET", "POST"}, d \in {"src", None},
           c \in (known[s] \cap Creds) \cup {None} :
        \E p \in PathsOf(h) :
@@ -385,6 +393,8 @@ RecorderFlips(s) ==
 \* authorization page of the server it configured for that credential, at
 \* most once a minute. By name alone, what the host opens is its own choice,
 \* even from a taken judge, which can only name another of the host's own.
+\* The count told with the name only lets the host skip a renewal, so it is
+\* not modelled.
 \* Told more (a page from the server's answer, or anything of the agent's
 \* request), the host opens what the VM chose.
 RenewCredential(s) ==

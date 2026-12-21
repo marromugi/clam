@@ -31,7 +31,7 @@ type Claude struct {
 	// VM.
 	Key anthropic.Key
 	// Push tells Claude Code that its work is pushed once it ends, as
-	// github.Repo does with a Branch.
+	// gitrepo.Repo does with a Branch.
 	Push bool
 	// Continue has Claude Code go on with the latest conversation in the
 	// workspace, when a kept sandbox has one.

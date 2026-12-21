@@ -131,3 +131,79 @@ func TestRetried(t *testing.T) {
 		t.Errorf("cancelled: %v after %d calls", err, calls)
 	}
 }
+
+// A listed host alone is dialed at a private address, one its name resolves
+// to; loopback, link-local and the rest stay refused even for it, and every
+// other host stays public only, told which field would list it.
+func TestConnectorPrivateHosts(t *testing.T) {
+	names := map[string][]string{
+		"git.corp.test":   {"10.20.0.5"},
+		"other.corp.test": {"10.20.0.6"},
+		"v6.corp.test":    {"fd12::5"},
+	}
+	var dialed []string
+	c := &Connector{
+		PrivateHosts: []string{"git.corp.test", "v6.corp.test"},
+		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			var out []netip.Addr
+			for _, a := range names[strings.ToLower(host)] {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
+		},
+		DialAddr: func(_ context.Context, a netip.AddrPort) (net.Conn, error) {
+			dialed = append(dialed, a.String())
+			c, _ := net.Pipe()
+			return c, nil
+		},
+	}
+	for _, hostport := range []string{"git.corp.test:443", "v6.corp.test:443", "GIT.corp.test:443"} {
+		conn, err := c.dial(t.Context(), hostport)
+		if err != nil {
+			t.Fatalf("%s: %v", hostport, err)
+		}
+		conn.Close()
+	}
+	if !slices.Equal(dialed, []string{"10.20.0.5:443", "[fd12::5]:443", "10.20.0.5:443"}) {
+		t.Errorf("dialed %q", dialed)
+	}
+
+	dialed = nil
+	for _, hostport := range []string{"other.corp.test:443", "Other.Corp.test:443"} {
+		_, err := c.dial(t.Context(), hostport)
+		if err == nil || !strings.Contains(err.Error(), `add "other.corp.test" to privateHosts`) {
+			t.Errorf("an unlisted host, %s: %v", hostport, err)
+		}
+	}
+	// Listing would not help a host at loopback or link-local.
+	for _, a := range []string{"127.0.0.1", "169.254.169.254"} {
+		names["near.corp.test"] = []string{a}
+		if _, err := c.dial(t.Context(), "near.corp.test:443"); err == nil || strings.Contains(err.Error(), "privateHosts") {
+			t.Errorf("an unlisted host at %s: %v", a, err)
+		}
+	}
+	if _, err := c.dial(t.Context(), "10.20.0.5:443"); err == nil || strings.Contains(err.Error(), "privateHosts") {
+		t.Errorf("a private address by itself: %v", err)
+	}
+	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "0.0.0.0", "224.0.0.1", "100.64.0.1", "::ffff:127.0.0.1"} {
+		names["git.corp.test"] = []string{"10.20.0.5", a}
+		if _, err := c.dial(t.Context(), "git.corp.test:443"); err == nil {
+			t.Errorf("a listed host at %s: dialed", a)
+		}
+	}
+	if len(dialed) != 0 {
+		t.Errorf("dialed %q", dialed)
+	}
+}
+
+func TestPrivate(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"10.1.2.3": true, "172.16.0.1": true, "192.168.65.1": true, "fd00::1": true, "::ffff:10.0.0.1": true,
+		"127.0.0.1": false, "169.254.169.254": false, "fe80::1": false, "0.0.0.0": false, "224.0.0.1": false,
+		"100.64.0.1": false, "93.184.215.14": false, "::": false,
+	} {
+		if got := Private(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("Private(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}

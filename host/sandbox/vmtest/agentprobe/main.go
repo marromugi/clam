@@ -9,6 +9,9 @@
 //
 // With the argument mcp it calls the MCP server probe, which is agentprobe
 // with the argument server: each checks what it reaches by its own rules.
+//
+// With the argument googlecloud it asks the metadata server the relay answers
+// as for the sandbox's Google account.
 package main
 
 import (
@@ -47,6 +50,10 @@ func main() {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "server" {
 		server()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "googlecloud" {
+		googleCloud()
 		return
 	}
 	// Nothing tells the client of the CA or the proxy: it has what agent-init
@@ -125,6 +132,40 @@ func tools() {
 	const fetch = "fetch(process.argv[1]).then(r => r.text()).then(console.log)"
 	command(true, "Example Domain", "node https", "node", "-e", fetch, "https://example.com/")
 	command(true, "agent's own server", "node the agent's own server", "node", "-e", fetch, own)
+}
+
+// googleCloud asks policy.GoogleCloudAddr for what GoogleCloud's test gave.
+func googleCloud() {
+	c := &http.Client{Timeout: 10 * time.Second}
+	ask := func(path string, flavor bool) (int, string, error) {
+		req, err := http.NewRequest("GET", "http://"+policy.GoogleCloudAddr+"/computeMetadata/v1/"+path, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if flavor {
+			req.Header.Set("Metadata-Flavor", "Google")
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b), err
+	}
+	for _, q := range []struct {
+		path, want, name string
+		flavor           bool
+		code             int
+	}{
+		{"project/project-id", "made-up-proj", "the project", true, 200},
+		{"instance/service-accounts/default/email", "agent@made-up-proj.iam.gserviceaccount.com", "the account", true, 200},
+		{"instance/service-accounts/default/token", `"access_token":"in-the-gateway"`, "a stand-in token", true, 200},
+		{"project/project-id", "", "no Metadata-Flavor refused", false, 403},
+	} {
+		code, body, err := ask(q.path, q.flavor)
+		report(err == nil && code == q.code && strings.Contains(body, q.want), "google cloud: "+q.name, fmt.Sprintf("%d %.100q %v", code, body, err))
+	}
 }
 
 // command runs args and checks whether they succeed and print want.
