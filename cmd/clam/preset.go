@@ -31,7 +31,9 @@ type presetUse struct {
 // preset is a presets/<name>.json file: rules as clam.json writes them, in
 // which {repo} stands for -repo's owner/name. It names no credential.
 type preset struct {
-	Rules []policy.Rule `json:"rules"`
+	// Schema is the JSON Schema an editor checks the file with.
+	Schema string        `json:"$schema"`
+	Rules  []policy.Rule `json:"rules"`
 }
 
 // repoPlaceholder is the only text a preset's rules have replaced.

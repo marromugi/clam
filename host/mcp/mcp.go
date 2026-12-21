@@ -43,7 +43,10 @@ const ToolTimeout = (HoldSeconds + 60) * time.Second
 // sandbox's credentials.
 func credentialName(server string) string { return "mcp-" + server }
 
-var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+// NamePattern is what a server's name must match.
+const NamePattern = `^[A-Za-z0-9][A-Za-z0-9_-]*$`
+
+var name = regexp.MustCompile(NamePattern)
 
 // Key is where the token of the server called name is looked for: in env,
 // else kept in the keychain.

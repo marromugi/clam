@@ -150,6 +150,8 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 
 Each is a file in `cmd/clam/presets`, and the rules it gives for `-repo owner/name` are pinned in `cmd/clam/testdata/presets`.
 
+`clam schema > clam.schema.json` writes clam.json's JSON Schema, made from the types clam reads it into, and `"$schema": "./clam.schema.json"` in clam.json has an editor complete and check fields with it; clam skips `$schema`. The schema helps editing: what clam refuses is what decides. The fields are in [docs/config.md](docs/config.md).
+
 `repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
 
 `mcpServers` are remote MCP servers, reached over Streamable HTTP (`"type": "http"`), named as the agent sees them. Each gets a rule for its URL's path alone, not the rest of its host, which lets the agent call the `tools` listed and no other. `clam claude` and `clam antigravity` tell the agent's harness of each server's URL, and nothing of its token: that stays in the gateway VM, which adds it as `Authorization: Bearer`, or in the header `token.header` names. The token comes from the variable `token.fromEnv` names, else from the macOS keychain (`clam key set mcp docs`), else it is asked for. A server that takes no token has no `token`. The URL is https, with no port, query or fragment.

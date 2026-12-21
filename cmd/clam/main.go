@@ -17,6 +17,7 @@
 //	clam key set|delete gemini
 //	clam key set|delete github owner/name
 //	clam key set|delete mcp server
+//	clam schema > clam.schema.json
 //
 // clam <command> -h prints how to use one command.
 //
@@ -107,6 +108,7 @@ var commands = []command{
   clam key set|delete mcp server
   clam key set|delete mcp-client server`},
 	{"mcp", "Authorize clam with an MCP server of clam.json that takes OAuth, in the browser.", `  clam mcp login [-config clam.json] server`},
+	{"schema", "Print the JSON Schema of clam.json, for an editor to check the file with.", `  clam schema > clam.schema.json`},
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -165,6 +167,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		}
 	case args[0] == "mcp":
 		if err = runMCP(args[1:]); err != nil {
+			code = failed
+		}
+	case args[0] == "schema":
+		if err = runSchema(args[1:], stdout); err != nil {
 			code = failed
 		}
 	case args[0] == "list":

@@ -1,4 +1,5 @@
 {
+  "$schema": "../schema/preset.schema.json",
   "rules": [
     {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/issues"},
     {"host": "api.github.com", "methods": ["GET"], "pathPrefix": "/repos/{repo}/pulls"},

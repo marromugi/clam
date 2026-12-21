@@ -1,0 +1,105 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"testing"
+
+	"clam/policy"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func compileSchema(t *testing.T, path string) *jsonschema.Schema {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := jsonschema.NewCompiler().Compile(abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func validate(s *jsonschema.Schema, doc []byte) error {
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
+	if err != nil {
+		return err
+	}
+	return s.Validate(v)
+}
+
+var jsonBlock = regexp.MustCompile("(?s)```json\n(.*?)```")
+
+// TestSchemaExamples has the schemas take every clam.json the docs show and
+// every preset clam has, and refuse files that readConfig, or the gateway's
+// Validate, refuses for their shape.
+func TestSchemaExamples(t *testing.T) {
+	config := compileSchema(t, "schema/clam.schema.json")
+	n := 0
+	for _, doc := range []string{"../../README.md", "../../docs/config.md"} {
+		b, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range jsonBlock.FindAllSubmatch(b, -1) {
+			n++
+			if err := validate(config, m[1]); err != nil {
+				t.Errorf("%s: %s\n%v", doc, m[1], err)
+			}
+		}
+	}
+	if n == 0 {
+		t.Error("no examples in the docs")
+	}
+
+	preset := compileSchema(t, "schema/preset.schema.json")
+	for _, name := range presetNames() {
+		b, err := presetFiles.ReadFile("presets/" + name + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validate(preset, b); err != nil {
+			t.Errorf("preset %s: %v", name, err)
+		}
+	}
+
+	for name, c := range map[string]string{
+		"stdio server with a url":      `{"mcpServers": {"s": {"type": "stdio", "command": "x", "url": "https://m.test/mcp"}}}`,
+		"http server with a command":   `{"mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "command": "x"}}}`,
+		"MCP server of no type":        `{"mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
+		"MCP server of a type unknown": `{"mcpServers": {"s": {"type": "sse", "url": "https://m.test/mcp"}}}`,
+		"MCP token and oauth":          `{"mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {"fromEnv": "T"}, "oauth": {}}}}`,
+		"credential kind unknown":      `{"credentials": [{"name": "a", "host": "h", "kind": "cookie", "fromEnv": "T"}]}`,
+		"misspelt field":               `{"rule": []}`,
+		"rule's sender":                `{"rules": [{"sender": "agent", "host": "h", "methods": ["GET"], "pathPrefix": "/"}]}`,
+		"upper case host":              `{"rules": [{"host": "H", "methods": ["GET"], "pathPrefix": "/"}]}`,
+		"lower case method":            `{"rules": [{"host": "h", "methods": ["get"], "pathPrefix": "/"}]}`,
+		"path not from /":              `{"rules": [{"host": "h", "methods": ["GET"], "pathPrefix": "x"}]}`,
+		"no such preset":               `{"presets": [{"name": "github-write"}]}`,
+	} {
+		if !json.Valid([]byte(c)) {
+			t.Fatalf("%s: not JSON", name)
+		}
+		if validate(config, []byte(c)) == nil {
+			t.Errorf("%s: the schema takes it", name)
+		}
+		spec, _, err := readConfig(bytes.NewReader([]byte(`{"image": "i", `+c[1:])), "", nil, getenv)
+		if err == nil {
+			g := policy.Gateway{Channel: policy.Identity{UID: 1, GID: 1}, Fronts: map[string]policy.Identity{"agent": {UID: 2, GID: 2}}, Judge: policy.Identity{UID: 3, GID: 3},
+				Connector: policy.Identity{UID: 4, GID: 4}, Rules: spec.Rules, Credentials: spec.Credentials}
+			err = g.Validate()
+		}
+		if err == nil {
+			t.Errorf("%s: Go's checks take it", name)
+		}
+	}
+	if err := validate(preset, []byte(`{"rules": [{"host": "h", "methods": ["GET"], "pathPrefix": "/", "credential": "c"}]}`)); err == nil {
+		t.Error("the preset schema takes a credential")
+	}
+}

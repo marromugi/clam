@@ -8,10 +8,25 @@
 - 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam antigravity` ではそれも既定のイメージがある。
 - 資格情報の値はファイルに書かない。`fromEnv` が名指す clam 自身の環境変数から読み、値はゲートウェイ VM にだけ渡る。エージェントにも MCP サーバーにも見えない。
 
+## エディタで使う
+
+`clam schema` が、使っている clam に合う `clam.json` の JSON Schema（draft-07）を書き出す。`clam.json` の隣に置いて `$schema` で指すと、VS Code などのエディタがフィールドの補完と形の確認をする。
+
+```sh
+clam schema > clam.schema.json
+```
+
+`clam.json` の先頭に `"$schema": "./clam.schema.json"` を書く。clam は `$schema` を読み飛ばす。ファイルに書きたくなければ、エディタの設定（VS Code なら `json.schemas`）で `clam.json` に結び付けてもよい。
+
+スキーマは Go の型から作り、`cmd/clam/schema/clam.schema.json` に置いてバイナリに埋め込む。preset のファイルのスキーマは `cmd/clam/schema/preset.schema.json` で、`cmd/clam/presets` の各ファイルが `$schema` で指している。型を変えたら `go test ./cmd/clam -run TestSchemaPinned -update` で書き直す。スキーマは編集の助けで、読み込みの可否を決めるのは clam の検査（このページの「読み込みで拒否されるもの」）。スキーマが通しても clam が拒否するもの（重複した資格情報の名前、資格情報と rule のホストの食い違いなど）がある。
+
+`mcpServers` の各サーバーは `type` で種類が決まり、その種類のフィールドしか書けない。スキーマでは `type` ごとの `if`/`then` で書いてあり、エディタは種類に無いフィールドをそのフィールドの名前で指摘する。
+
 ## 全体
 
 ```json
 {
+  "$schema": "./clam.schema.json",
   "image": "alpine:3.22",
   "memoryMiB": 4096,
   "pidsMax": 1024,
@@ -40,6 +55,7 @@
 
 | フィールド | 型 | 既定 | 中身 |
 | --- | --- | --- | --- |
+| `$schema` | 文字列 | なし | エディタが使う JSON Schema。clam は読み飛ばす |
 | `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam antigravity` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
 | `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |

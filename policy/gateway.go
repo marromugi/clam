@@ -59,6 +59,9 @@ const (
 	HeaderAndBearer Kind = "header-and-bearer"
 )
 
+// Kinds are every Kind.
+var Kinds = []Kind{Bearer, Basic, Header, HeaderAndBearer}
+
 // named tells whether k needs the header's name.
 func (k Kind) named() bool { return k == Header || k == HeaderAndBearer }
 
@@ -68,7 +71,7 @@ func (c Credential) validate() error {
 		return errors.New("no name")
 	case c.Host == "" || c.Host != strings.ToLower(c.Host):
 		return fmt.Errorf("host %q must be lower case and set", c.Host)
-	case c.Kind != Bearer && c.Kind != Basic && !c.Kind.named():
+	case !slices.Contains(Kinds, c.Kind):
 		return fmt.Errorf("kind %q", c.Kind)
 	case (c.Kind == Basic) != (c.User != "") || strings.Contains(c.User, ":"):
 		return fmt.Errorf("user %q: want one, with no colon, for basic only", c.User)
@@ -80,12 +83,18 @@ func (c Credential) validate() error {
 	return nil
 }
 
-var headerName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+// HeaderNamePattern is what a Credential's Header must match.
+const HeaderNamePattern = `^[A-Za-z0-9-]+$`
+
+var headerName = regexp.MustCompile(HeaderNamePattern)
 
 // mcpMethods are the HTTP methods of MCP's Streamable HTTP transport.
 var mcpMethods = []string{"POST", "GET", "DELETE"}
 
-var resultPath = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[\])?(\.[A-Za-z0-9_-]+(\[\])?)*$`)
+// ResultLinksPattern is what each of a Rule's ResultLinks must match.
+const ResultLinksPattern = `^[A-Za-z0-9_-]+(\[\])?(\.[A-Za-z0-9_-]+(\[\])?)*$`
+
+var resultPath = regexp.MustCompile(ResultLinksPattern)
 
 // Rule lets one sender send one kind of request.
 type Rule struct {
