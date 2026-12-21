@@ -99,13 +99,14 @@ func TestReadConfigPresetRefused(t *testing.T) {
 		json string
 		repo *gitrepo.Repo
 	}{
-		"no -repo":        {`{"image": "i", "presets": [{"name": "github-read"}]}`, nil},
-		"no such preset":  {`{"image": "i", "presets": [{"name": "github-write"}]}`, repo},
-		"a path":          {`{"image": "i", "presets": [{"name": "../presets/github-read"}]}`, repo},
-		"misspelt field":  {`{"image": "i", "presets": [{"name": "github-read", "credentials": "x"}]}`, repo},
-		"a name, no list": {`{"image": "i", "presets": "github-read"}`, repo},
-		"gitlab -repo":    {`{"image": "i", "repo": {"kind": "gitlab"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
-		"another host":    {`{"image": "i", "repo": {"host": "git.corp.test", "kind": "github"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
+		"no -repo":                  {`{"image": "i", "presets": [{"name": "github-read"}]}`, nil},
+		"no such preset":            {`{"image": "i", "presets": [{"name": "github-write"}]}`, repo},
+		"a path":                    {`{"image": "i", "presets": [{"name": "../presets/github-read"}]}`, repo},
+		"misspelt field":            {`{"image": "i", "presets": [{"name": "github-read", "credentials": "x"}]}`, repo},
+		"a name, no list":           {`{"image": "i", "presets": "github-read"}`, repo},
+		"gitlab -repo":              {`{"image": "i", "repo": {"kind": "gitlab"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
+		"gitlab kind on github.com": {`{"image": "i", "repo": {"host": "github.com", "kind": "gitlab"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
+		"another host":              {`{"image": "i", "repo": {"host": "git.corp.test", "kind": "github"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
 	} {
 		if _, _, err := readConfig(strings.NewReader(c.json), "", c.repo, getenv); err == nil {
 			t.Errorf("%s: accepted", name)

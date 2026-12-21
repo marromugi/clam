@@ -1,6 +1,7 @@
 package credential_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ func newFakeGit(t *testing.T) fakeGit {
 	script := fmt.Sprintf(`#!/bin/sh
 cd %q
 [ -e fail ] && { echo "helper says no" >&2; exit 1; }
+[ -e "fail-$2" ] && { echo "helper says no to $2" >&2; exit 1; }
+[ -e slow ] && { echo "in $$" >> during; sleep 0.3; echo "out $$" >> during; }
 { echo "$1 $2 pwd=$OLDPWD prompt=$GIT_TERMINAL_PROMPT dir=$GIT_DIR$GIT_WORK_TREE$GIT_COMMON_DIR"; cat; echo .; } >> log
 [ "$2" = fill ] && cat answer
 exit 0
@@ -155,5 +158,87 @@ func TestGitCredentialRenewed(t *testing.T) {
 	go credential.Renew(t.Context(), gw, []credential.Renewed{{Name: "clam-gitlab", Renewer: r, First: first}})
 	if got := given(t, gw); got != [2]string{"clam-gitlab", "t2"} {
 		t.Errorf("given %q", got)
+	}
+}
+
+// A reject that fails is an error, and no fill follows.
+func TestGitCredentialRejectFails(t *testing.T) {
+	g := newFakeGit(t)
+	src := g.source(t)
+	g.answer(t, "password=old\n")
+	if _, err := src.Get(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(g.dir, "fail-reject"), nil, 0o600)
+	if _, err := src.Get(t.Context(), "old"); err == nil || !strings.Contains(err.Error(), "helper says no to reject") {
+		t.Errorf("%v", err)
+	}
+	if n := strings.Count(g.log(t), "credential fill"); n != 1 {
+		t.Errorf("filled %d times", n)
+	}
+}
+
+// Two sources for one host, as two clam processes have, ask git one at a
+// time.
+func TestGitCredentialOneAtATime(t *testing.T) {
+	g := newFakeGit(t)
+	g.answer(t, "password=tok\n")
+	os.WriteFile(filepath.Join(g.dir, "slow"), nil, 0o600)
+	a, b := g.source(t), g.source(t)
+	b.LockDir = a.LockDir
+	done := make(chan error)
+	for _, src := range []*credential.GitCredential{a, b} {
+		go func() { _, err := src.Get(t.Context(), ""); done <- err }()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	during, err := os.ReadFile(filepath.Join(g.dir, "during"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(during))
+	for i := 0; i+3 < len(lines); i += 4 {
+		if lines[i] != "in" || lines[i+2] != "out" || lines[i+1] != lines[i+3] {
+			t.Errorf("ran at once: %q", during)
+		}
+	}
+}
+
+// A host or path with a newline is refused before git runs; with no Git,
+// git on PATH runs.
+func TestGitCredentialInput(t *testing.T) {
+	g := newFakeGit(t)
+	g.answer(t, "password=tok\n")
+	src := g.source(t)
+	src.Path = "x.git\nhost=evil.test"
+	if _, err := src.Get(t.Context(), ""); err == nil {
+		t.Error("a newline in the path: taken")
+	}
+	t.Setenv("PATH", g.dir+":"+os.Getenv("PATH"))
+	src = g.source(t)
+	src.Git = ""
+	if v, err := src.Get(t.Context(), ""); err != nil || v.Secret != "tok" {
+		t.Errorf("git on PATH: %+v, %v", v, err)
+	}
+}
+
+// A lock another holds is waited for until ctx ends.
+func TestLockWaitsForContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	unlock, err := credential.Lock(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := credential.Lock(ctx, path); err == nil {
+		t.Error("locked twice")
+	}
+	if ctx.Err() == nil {
+		t.Error("gave up before ctx ended")
 	}
 }

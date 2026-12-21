@@ -142,3 +142,15 @@ func TestHelperRefresh(t *testing.T) {
 		t.Errorf("told of the failure %d times: %s", n, logged.String())
 	}
 }
+
+// The key is renewed as it has had its time, from the one printed last;
+// a failed run is tried again 30s later, or sooner for a shorter time.
+func TestHelperRenewed(t *testing.T) {
+	for ttl, retry := range map[time.Duration]time.Duration{5 * time.Minute: 30 * time.Second, 10 * time.Second: 10 * time.Second} {
+		h := &Helper{ttl: ttl}
+		r := h.Renewed("k")
+		if r.First.Secret != "k" || r.First.Expires.Sub(r.First.Issued) != ttl || r.Ahead != 0 || r.Retry != retry || r.Apart != retry || r.Holds {
+			t.Errorf("ttl %s: first %+v, ahead %s, apart %s, retry %s", ttl, r.First, r.Ahead, r.Apart, r.Retry)
+		}
+	}
+}

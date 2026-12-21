@@ -66,6 +66,7 @@ func TestReadConfigRepo(t *testing.T) {
 	for config, want := range map[string]gitrepo.Repo{
 		`{}`:                     {Kind: github.Kind},
 		`{"host": "gitlab.com"}`: {Kind: gitlab.Kind, Host: "gitlab.com"},
+		`{"host": "github.com"}`: {Kind: github.Kind, Host: "github.com"},
 		`{"kind": "gitlab"}`:     {Kind: gitlab.Kind},
 		`{"host": "git.corp.test", "kind": "gitlab"}`:             {Kind: gitlab.Kind, Host: "git.corp.test"},
 		`{"token": {"fromEnv": "T"}}`:                             {Kind: github.Kind, Token: gitrepo.Token{FromEnv: "T"}},
@@ -747,6 +748,12 @@ func TestStdioServers(t *testing.T) {
 }
 
 // staticSource gives the value it holds.
+type failingSource struct{}
+
+func (failingSource) Get(context.Context, string) (credential.Value, error) {
+	return credential.Value{}, errors.New("no helper")
+}
+
 type staticSource credential.Value
 
 func (s staticSource) Get(context.Context, string) (credential.Value, error) {
@@ -806,7 +813,37 @@ func TestRepoToken(t *testing.T) {
 			if cr.User != "oauth2" || cr.Host != repo.Kind.Host && cr.Host != "git.corp.test" || (cr.HoldSeconds > 0) != c.held || (len(spec.Renew) == 1) != c.held {
 				t.Errorf("credential %+v, %d renewed", cr, len(spec.Renew))
 			}
+			if c.held {
+				r := spec.Renew[0]
+				if r.Name != cr.Name || !r.Holds || r.Ahead != gitrepo.Ahead || r.Apart != gitrepo.Apart || r.First.Secret != c.token {
+					t.Errorf("renewed %+v, want for %s", r, cr.Name)
+				}
+			}
 		})
+	}
+}
+
+// A token clam cannot find says where it looked, under repo.
+func TestRepoTokenMissing(t *testing.T) {
+	defer func(f func(gitrepo.Repo) credential.Source) { newGitCredential = f }(newGitCredential)
+	newGitCredential = func(gitrepo.Repo) credential.Source { return failingSource{} }
+	for config, want := range map[string]string{
+		`{"token": {"fromEnv": "NONE"}}`:                          `repo: token: fromEnv "NONE"`,
+		`{"kind": "gitlab", "token": {"from": "git-credential"}}`: "repo: ",
+	} {
+		repo := gitrepo.Repo{Name: "g/x"}
+		ks := keysFrom(nil, nil, noAsk)
+		spec, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": `+config+`}`), "", &repo, ks.Getenv)
+		if err == nil {
+			err = useRepoToken(&spec, &repo, ks)
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: %v", config, err)
+		}
+	}
+	_, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"kind": "x"}}`), "", nil, getenv)
+	if err == nil || !strings.HasPrefix(err.Error(), "repo: kind") {
+		t.Errorf("a kind unknown: %v", err)
 	}
 }
 

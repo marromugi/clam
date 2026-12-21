@@ -1,10 +1,14 @@
 package credential_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -173,9 +177,15 @@ func TestRefusalOfAnotherName(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	g.refused("mcp-other")
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
 	credential.Renew(ctx, g, []credential.Renewed{{Name: "mcp-docs", Renewer: renewer(s, t), First: v, Holds: true}})
 	if len(g.given) != 0 || len(s.refusals()) != 1 {
 		t.Errorf("renewed for another name: %q", s.refusals())
+	}
+	if !strings.Contains(logged.String(), `credential: the gateway says "mcp-other" was refused`) {
+		t.Errorf("logged %q", logged.String())
 	}
 }
 
@@ -393,5 +403,95 @@ func TestRefusalDuringRenewal(t *testing.T) {
 	<-done
 	if asked := g.refusals(); slices.Contains(asked, "v2") {
 		t.Errorf("asked with refused %q", asked)
+	}
+}
+
+// unreachable is a gateway that cannot be asked.
+type unreachable struct{ *gateway }
+
+func (unreachable) Refused(context.Context) (string, error) { return "", errors.New("no gateway") }
+
+// A gateway that cannot be asked is logged once, however often it fails.
+func TestGatewayUnreachable(t *testing.T) {
+	s := &source{life: time.Hour}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	credential.Renew(ctx, unreachable{newGateway()}, []credential.Renewed{{Name: "mcp-docs", Renewer: renewer(s, t), First: first(t, s), Holds: true}})
+	if n := strings.Count(logged.String(), "credential: asking the gateway for refused credentials: no gateway"); n != 1 {
+		t.Errorf("logged %d times: %q", n, logged.String())
+	}
+}
+
+// Each value a renewal gets is given, even the same as before.
+func TestGivenUnchanged(t *testing.T) {
+	now := time.Now()
+	v := credential.Value{Secret: "v", Issued: now.Add(-time.Hour), Expires: now.Add(time.Second)}
+	var gives atomic.Int64
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	renewer(&stale{v: v}, t).Keep(ctx, v, func(context.Context, string) error { gives.Add(1); return nil })
+	if n := gives.Load(); n < 2 {
+		t.Errorf("given %d times", n)
+	}
+}
+
+// After a refusal's renewal worked, the new value is not taken as refused.
+func TestRefusalSettled(t *testing.T) {
+	s := &source{life: time.Hour}
+	r := renewer(s, t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	r.Refused()
+	r.Keep(ctx, first(t, s), func(context.Context, string) error { return nil })
+	if got := s.refusals(); !slices.Equal(got, []string{"", "v1"}) {
+		t.Errorf("asked with refused %q", got)
+	}
+}
+
+// empty gives a value with no secret.
+type empty struct{ calls atomic.Int64 }
+
+func (e *empty) Get(context.Context, string) (credential.Value, error) {
+	e.calls.Add(1)
+	return credential.Value{Issued: time.Now(), Expires: time.Now().Add(time.Hour)}, nil
+}
+
+// A failed renewal, or one that got no value, is tried again after Retry,
+// which is Apart when 0, and the gateway is given nothing.
+func TestRetriedAfterApart(t *testing.T) {
+	now := time.Now()
+	v := credential.Value{Secret: "v", Issued: now.Add(-time.Hour), Expires: now.Add(-time.Minute)}
+	for name, src := range map[string]interface {
+		credential.Source
+	}{"failing": &source{failing: true}, "no value": &empty{}} {
+		r := renewer(src, t)
+		var failures atomic.Int64
+		r.Failed = func(error, bool) { failures.Add(1) }
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		r.Keep(ctx, v, func(context.Context, string) error { t.Errorf("%s: given", name); return nil })
+		cancel()
+		// At once, then 300ms later.
+		if n := failures.Load(); n < 1 || n > 2 {
+			t.Errorf("%s: %d failed tries in 500ms", name, n)
+		}
+	}
+}
+
+// Refused never waits, though nothing takes the refusal.
+func TestRefusedNeverWaits(t *testing.T) {
+	r := renewer(&source{}, t)
+	done := make(chan struct{})
+	go func() {
+		r.Refused()
+		r.Refused()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Refused waited")
 	}
 }

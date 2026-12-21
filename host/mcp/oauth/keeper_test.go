@@ -314,3 +314,18 @@ func TestDiscoveryNamesThisServer(t *testing.T) {
 		})
 	}
 }
+
+// The renewer has the keeper's Ahead and Apart, and a failed renewal is
+// tried again after Apart.
+func TestKeeperRenewer(t *testing.T) {
+	var said []string
+	k := &oauth.Keeper{Name: "docs", Ahead: 5 * time.Minute, Apart: time.Minute, Say: func(s string) { said = append(said, s) }}
+	r := k.Renewer()
+	if r.Source != k || r.Ahead != 5*time.Minute || r.Apart != time.Minute || r.Retry != 0 || r != k.Renewer() {
+		t.Errorf("%+v", r)
+	}
+	r.Failed(errors.New("no refresh"), false)
+	if len(said) != 1 || said[0] != "MCP server docs: no refresh" {
+		t.Errorf("said %q", said)
+	}
+}
