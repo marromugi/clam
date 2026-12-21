@@ -155,7 +155,7 @@ func TestUserConfigRefused(t *testing.T) {
 	if _, err := UserConfig(many); err == nil || !strings.Contains(err.Error(), "too much") {
 		t.Errorf("too many files: %v", err)
 	}
-	for name, s := range map[string]string{"not an object": `[]`, "not JSON": `{`, "env not an object": `{"env": "A=1"}`, "null": `null`, "env null": `{"env": null}`} {
+	for name, s := range map[string]string{"not an object": `[]`, "not JSON": `{`, "env not an object": `{"env": "A=1"}`, "null": `null`, "env null": `{"env": null}`, "permissions not an object": `{"permissions": ["Bash"]}`} {
 		bad := t.TempDir()
 		write(t, filepath.Join(bad, "settings.json"), s, 0o644)
 		if _, err := UserConfig(bad); err == nil {
@@ -223,4 +223,19 @@ var credentialEnv = []string{
 	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS",
 	"ANTHROPIC_FOUNDRY_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
 	"GOOGLE_APPLICATION_CREDENTIALS",
+}
+
+// A file of exactly the bound is read, and one byte more is refused.
+func TestReadAtMost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	write(t, path, "0123456789", 0o644)
+	if b, err := ReadAtMost(path, 10); err != nil || string(b) != "0123456789" {
+		t.Errorf("at the bound: %q, %v", b, err)
+	}
+	if _, err := ReadAtMost(path, 9); err == nil || !strings.Contains(err.Error(), "more than 9 bytes") {
+		t.Errorf("over the bound: %v", err)
+	}
+	if _, err := ReadAtMost(filepath.Dir(path), 10); err == nil || !strings.Contains(err.Error(), "want a file") {
+		t.Errorf("a folder: %v", err)
+	}
 }

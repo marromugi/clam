@@ -78,6 +78,9 @@ func TestTeamSettingsRefused(t *testing.T) {
 			t.Errorf("%s in env: %v", name, err)
 		}
 	}
+	if _, err := teamSettings([]byte(`["a"]`), env(nil)); err == nil || strings.Contains(err.Error(), "Go value") || !strings.Contains(err.Error(), "not array") {
+		t.Errorf("an array: %v", err)
+	}
 	var syntax *json.SyntaxError
 	if _, err := teamSettings([]byte(`{`), env(nil)); !errors.As(err, &syntax) {
 		t.Errorf("not JSON: %v, want its cause", err)

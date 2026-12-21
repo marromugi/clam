@@ -162,10 +162,13 @@ func (d ReadOnlyDir) write(dir string) error {
 // mkdirAll makes dir and its missing parents with mode 0755, whatever the
 // umask.
 func mkdirAll(dir string) error {
-	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+	info, err := os.Stat(dir)
+	if err == nil && info.IsDir() {
 		return nil
 	}
-	if err := mkdirAll(filepath.Dir(dir)); err != nil {
+	if parent := filepath.Dir(dir); parent == dir {
+		return err
+	} else if err := mkdirAll(parent); err != nil {
 		return err
 	}
 	if err := os.Mkdir(dir, 0o755); err != nil {

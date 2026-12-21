@@ -112,6 +112,16 @@ func TestClaudeConfigCheck(t *testing.T) {
 	}
 }
 
+// A header HTTP sets itself cannot hold a gateway's token.
+func TestClaudeGatewayFramingHeader(t *testing.T) {
+	for _, h := range []string{"Connection", "Content-Length", "Host", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		c := claudeConfig{Provider: claudeProvider{Gateway: &gatewayProvider{BaseURL: "https://llm.corp.test", Header: h, Token: gatewayToken{FromEnv: "T"}}}}
+		if err := c.check(); err == nil || !strings.Contains(err.Error(), "frames the request") {
+			t.Errorf("%s: %v", h, err)
+		}
+	}
+}
+
 // A gateway's token command left out is Claude Code's apiKeyHelper.
 func TestClaudeGatewayHelper(t *testing.T) {
 	quiet(t)
@@ -141,12 +151,10 @@ func TestClaudeGatewayRefused(t *testing.T) {
 		helper keyHelper
 		want   string
 	}{
-		"no variable":           {gw(`{"fromEnv": "NONE"}`), noHelper, "NONE"},
-		"nothing kept":          {gw(`{"from": "keychain"}`), noHelper, "claude-gateway"},
-		"a failing command":     {gw(`{"from": "command", "command": "exit 3"}`), noHelper, "the gateway's token command"},
-		"-key-helper":           {gw(`{"fromEnv": "T"}`), keyHelper{Flag: "get-key", Find: noHelper.Find}, "-key-helper"},
-		"header Content-Length": {`{"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "header": "Content-Length", "token": {"fromEnv": "T"}}}`, noHelper, "frames the request"},
-		"header Host":           {`{"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "header": "Host", "token": {"fromEnv": "T"}}}`, noHelper, "frames the request"},
+		"no variable":       {gw(`{"fromEnv": "NONE"}`), noHelper, "NONE"},
+		"nothing kept":      {gw(`{"from": "keychain"}`), noHelper, "claude-gateway"},
+		"a failing command": {gw(`{"from": "command", "command": "exit 3"}`), noHelper, "the gateway's token command"},
+		"-key-helper":       {gw(`{"fromEnv": "T"}`), keyHelper{Flag: "get-key", Find: noHelper.Find}, "-key-helper"},
 	} {
 		path := claudeConfigFile(t, c.config)
 		ks := keysFrom(map[string]string{"T": "t"}, nil, func(k credential.Key) (string, error) { return "", errors.New("asked for " + k.Name) })
@@ -238,7 +246,7 @@ func TestClaudeFiles(t *testing.T) {
 	quiet(t)
 	big := claudeConfigFile(t, `{"managedSettings": "big.json"}`)
 	os.WriteFile(filepath.Join(filepath.Dir(big), "big.json"), bytes.Repeat([]byte(" "), maxTeamFile+1), 0o644)
-	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "more than 1024 KiB") {
+	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "more than 1048576 bytes") {
 		t.Errorf("a team file too big: %v", err)
 	}
 }

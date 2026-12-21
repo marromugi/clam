@@ -41,7 +41,7 @@ var hostOnly = append([]string{
 }, helperKeys...)
 
 // hostOnlyEnv are variables of a user's settings env clam sets itself, or
-// that hold a credential, which stays on the host.
+// that hold a credential, which stays out of the agent VM.
 var hostOnlyEnv = []string{
 	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS",
 	"ANTHROPIC_FOUNDRY_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
@@ -147,7 +147,7 @@ func readAtMost(path string, max int) ([]byte, error) {
 func ReadAtMost(path string, max int) ([]byte, error) {
 	b, err := readAtMost(path, max)
 	if errors.Is(err, errTooBig) {
-		return nil, fmt.Errorf("%s: more than %d KiB", path, max>>10)
+		return nil, fmt.Errorf("%s: more than %d bytes", path, max)
 	}
 	return b, err
 }

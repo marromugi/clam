@@ -37,7 +37,10 @@ func managedFiles(team, claudeMd []byte, env map[string]string) (map[string]sand
 // jsonObject is b's JSON object, refusing any other value.
 func jsonObject(b []byte) (map[string]json.RawMessage, error) {
 	var o map[string]json.RawMessage
-	if err := json.Unmarshal(b, &o); err != nil {
+	var notObject *json.UnmarshalTypeError
+	if err := json.Unmarshal(b, &o); errors.As(err, &notObject) {
+		return nil, fmt.Errorf("want a JSON object, not %s", notObject.Value)
+	} else if err != nil {
 		return nil, fmt.Errorf("want a JSON object: %w", err)
 	}
 	if o == nil {
@@ -79,7 +82,7 @@ func teamSettings(team []byte, env map[string]string) ([]byte, error) {
 	}
 	for _, name := range hostOnlyEnv {
 		if _, ok := set[name]; ok {
-			return nil, fmt.Errorf("managed settings: env: %s: a credential, which stays in the gateway VM", name)
+			return nil, fmt.Errorf("managed settings: env: %s: a credential, which stays out of the agent VM", name)
 		}
 	}
 	var replaced []string

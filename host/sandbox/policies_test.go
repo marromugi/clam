@@ -61,3 +61,16 @@ func TestSecretInReadOnlyDir(t *testing.T) {
 		t.Errorf("validate: %v", err)
 	}
 }
+
+// mkdirAll stops at the top of a path it cannot look at.
+func TestMkdirAllUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if err := mkdirAll("q/r"); err == nil {
+		t.Error("made under a folder it cannot look at")
+	}
+}

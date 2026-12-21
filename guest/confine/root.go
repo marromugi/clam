@@ -96,7 +96,7 @@ func prepareRoot(r Root, uid, gid int) error {
 			return fmt.Errorf("bind to %q: %w", b.To, err)
 		}
 		if !top.IsDir() {
-			return fmt.Errorf("bind to %q: %s is no folder: %s", b.To, filepath.Dir(b.To), top.Mode().Type())
+			return fmt.Errorf("bind to %q: %s is no folder, but a link or a file", b.To, filepath.Dir(b.To))
 		}
 	}
 	if err := os.MkdirAll(LayerRoot, 0o700); err != nil {
