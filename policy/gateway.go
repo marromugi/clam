@@ -55,11 +55,24 @@ type Credential struct {
 // host name in lower case: an address, a port or a pattern.
 func CheckPrivateHosts(hosts []string) error {
 	for _, h := range hosts {
-		if _, err := netip.ParseAddr(h); err == nil || h == "" || h != strings.ToLower(h) || strings.ContainsAny(h, ":/[]* ") {
+		if !HostName(h) {
 			return fmt.Errorf("privateHosts: %q: want a host name in lower case", h)
 		}
 	}
 	return nil
+}
+
+// HostPattern is a host's name as clam.json writes one where no port is
+// allowed: lower case, with a dot.
+const HostPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
+
+var hostName = regexp.MustCompile(HostPattern)
+
+// HostName reports whether h is a host's name as HostPattern says, and not
+// an IP address.
+func HostName(h string) bool {
+	_, err := netip.ParseAddr(h)
+	return err != nil && hostName.MatchString(h)
 }
 
 // MaxHoldSeconds bounds Credential.HoldSeconds.

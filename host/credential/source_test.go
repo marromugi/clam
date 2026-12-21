@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,7 @@ func (s *source) refusals() []string {
 
 // gateway takes values and says, once each, the names in refuse.
 type gateway struct {
+	asked  atomic.Int64
 	mu     sync.Mutex
 	given  chan [2]string
 	refuse []string
@@ -64,6 +66,7 @@ func (g *gateway) Give(_ context.Context, name, value string) error {
 }
 
 func (g *gateway) Refused(ctx context.Context) (string, error) {
+	g.asked.Add(1)
 	g.mu.Lock()
 	if len(g.refuse) > 0 {
 		name := g.refuse[0]
@@ -119,7 +122,7 @@ func TestRenewAheadOfExpiry(t *testing.T) {
 	g := newGateway()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go credential.Renew(ctx, g, []credential.Renewed{{Name: "git-example", Renewer: renewer(s, t), First: v}})
+	go credential.Renew(ctx, g, []credential.Renewed{{Name: "git-example", Renewer: renewer(s, t), First: v, Holds: true}})
 
 	got := given(t, g)
 	if got != [2]string{"git-example", "v2"} {
@@ -143,7 +146,7 @@ func TestRefusalRenews(t *testing.T) {
 	r := renewer(s, t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go credential.Renew(ctx, g, []credential.Renewed{{Name: "mcp-docs", Renewer: r, First: v}})
+	go credential.Renew(ctx, g, []credential.Renewed{{Name: "mcp-docs", Renewer: r, First: v, Holds: true}})
 
 	g.refused("mcp-docs")
 	if got := given(t, g); got != [2]string{"mcp-docs", "v2"} {
@@ -170,7 +173,7 @@ func TestRefusalOfAnotherName(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	g.refused("mcp-other")
-	credential.Renew(ctx, g, []credential.Renewed{{Name: "mcp-docs", Renewer: renewer(s, t), First: v}})
+	credential.Renew(ctx, g, []credential.Renewed{{Name: "mcp-docs", Renewer: renewer(s, t), First: v, Holds: true}})
 	if len(g.given) != 0 || len(s.refusals()) != 1 {
 		t.Errorf("renewed for another name: %q", s.refusals())
 	}
@@ -300,5 +303,95 @@ func TestGiveFails(t *testing.T) {
 	cancel()
 	if !slices.Equal(failures, []bool{false}) {
 		t.Errorf("failures %v", failures)
+	}
+}
+
+// With no credential that holds, the gateway is never asked for refusals.
+func TestNoneHolds(t *testing.T) {
+	s := &source{life: time.Hour}
+	g := newGateway()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	credential.Renew(ctx, g, []credential.Renewed{{Name: "anthropic", Renewer: renewer(s, t), First: first(t, s)}})
+	if ctx.Err() != nil {
+		t.Error("Renew waited for its context")
+	}
+	if n := g.asked.Load(); n != 0 {
+		t.Errorf("asked the gateway %d times", n)
+	}
+}
+
+// stale gives the same value each time, one whose renewal time has passed.
+type stale struct {
+	v     credential.Value
+	calls atomic.Int64
+}
+
+func (s *stale) Get(context.Context, string) (credential.Value, error) {
+	s.calls.Add(1)
+	return s.v, nil
+}
+
+// A source that gives a value due for renewal is asked again no sooner than
+// Apart later.
+func TestRenewedNoSoonerThanApart(t *testing.T) {
+	now := time.Now()
+	for name, v := range map[string]credential.Value{
+		"expired":   {Secret: "v", Issued: now.Add(-time.Hour), Expires: now.Add(-time.Minute)},
+		"no life":   {Secret: "v", Issued: now, Expires: now},
+		"near done": {Secret: "v", Issued: now.Add(-time.Hour), Expires: now.Add(5 * time.Second)},
+	} {
+		s := &stale{v: v}
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		renewer(s, t).Keep(ctx, v, func(context.Context, string) error { return nil })
+		cancel()
+		// At once, then 300ms later.
+		if n := s.calls.Load(); n > 2 {
+			t.Errorf("%s: asked %d times in 500ms", name, n)
+		}
+	}
+}
+
+// gated holds its first Get until release, and gives "v2", "v3", ...
+type gated struct {
+	source
+	started, release chan struct{}
+	once             sync.Once
+}
+
+func (g *gated) Get(ctx context.Context, refused string) (credential.Value, error) {
+	g.once.Do(func() {
+		close(g.started)
+		<-g.release
+	})
+	g.mu.Lock()
+	if g.n == 0 {
+		g.n = 1
+	}
+	g.mu.Unlock()
+	return g.source.Get(ctx, refused)
+}
+
+// A refusal told while a renewal runs is of the value it replaces: the new
+// value is not said to be refused.
+func TestRefusalDuringRenewal(t *testing.T) {
+	g := &gated{source: source{life: time.Hour}, started: make(chan struct{}), release: make(chan struct{})}
+	r := renewer(g, t)
+	now := time.Now()
+	v1 := credential.Value{Secret: "v1", Issued: now.Add(-time.Hour), Expires: now.Add(time.Second)}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Keep(ctx, v1, func(context.Context, string) error { return nil })
+	}()
+	<-g.started
+	r.Refused()
+	close(g.release)
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+	<-done
+	if asked := g.refusals(); slices.Contains(asked, "v2") {
+		t.Errorf("asked with refused %q", asked)
 	}
 }

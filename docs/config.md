@@ -62,7 +62,7 @@ clam schema > clam.schema.json
 | `repo.host` | 文字列 | `github.com`（`kind` が `gitlab` なら `gitlab.com`） | `-repo` のリポジトリがあるホスト。小文字で、ポートは書けない |
 | `repo.kind` | 文字列 | `host` から決まる | `github` か `gitlab`。トークンの送り方（Basic の `x-access-token` か `oauth2`）、`-repo` を `group/sub/name` と入れ子にできるか（`gitlab` だけ）、キーチェーンでの名前が決まる。`github.com` と `gitlab.com` 以外のホストでは必須 |
 | `repo.token` | [repo.token](#repotoken) | `{"from": "keychain"}` | `-repo` の clone と push に使うトークンの出どころ |
-| `privateHosts` | 文字列の配列 | なし | ゲートウェイが私的アドレス（10/8、172.16/12、192.168/16、fc00::/7）でも届いてよいホスト。どの rule・`allow`・`repo` のリクエストでも同じ。書かなければどのホストも公開アドレスにしか届かず、`repo.host` も自動では入らない。小文字のホスト名で、ポート・`*`・IP アドレスは書けない。ループバック、リンクローカル、マルチキャストなどは書いても届かない。詳しくは [private-hosts.md](private-hosts.md) |
+| `privateHosts` | 文字列の配列 | なし | ゲートウェイが私的アドレス（10/8、172.16/12、192.168/16、fc00::/7）でも届いてよいホスト。どの rule・`allow`・`repo` のリクエストでも同じ。書かなければどのホストも公開アドレスにしか届かず、`repo.host` も自動では入らない。小文字でドットを含むホスト名で、末尾のドット・ポート・`*`・IP アドレスは書けない。ループバック、リンクローカル、マルチキャストなどは書いても届かない。詳しくは [private-hosts.md](private-hosts.md) |
 | `rules` | [rule](#rule) の配列 | なし | エージェントが送ってよいリクエスト |
 | `presets` | [preset](#presets) の配列 | なし | clam に入っている rule の組を名前で足す。`rules` の後に入る |
 | `credentials` | [credential](#credential) の配列 | なし | ゲートウェイがリクエストに足す資格情報 |
@@ -127,6 +127,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 | `user` | 文字列 | `basic` のユーザー名。`:` は使えない。`basic` 以外では書かない |
 | `header` | 文字列 | `header` と `header-and-bearer` のヘッダー名（英数字と `-`）。それ以外では書かない |
 | `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する |
+| `holdSeconds` | 整数 | 書けない（0 でも読み込みは失敗する）。401 で待たせる秒数は、clam が値を更新する資格情報にだけ clam が付ける |
 
 | `kind` | 付け方 |
 | --- | --- |

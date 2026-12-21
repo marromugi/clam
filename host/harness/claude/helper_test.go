@@ -126,7 +126,8 @@ func TestHelperRefresh(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.Refresh(ctx, func(_ context.Context, key string) error {
+		r := h.Renewed("")
+		r.Keep(ctx, r.First, func(_ context.Context, key string) error {
 			if got = append(got, key); len(got) == 3 {
 				cancel()
 			}

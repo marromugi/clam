@@ -231,6 +231,9 @@
       },
       "properties": {
         "host": {
+          "not": {
+            "pattern": "^[0-9.]+$"
+          },
           "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
           "type": "string"
         },
@@ -436,7 +439,10 @@
     },
     "privateHosts": {
       "items": {
-        "pattern": "^[^A-Z:/\\[\\]* ]+$",
+        "not": {
+          "pattern": "^[0-9.]+$"
+        },
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
         "type": "string"
       },
       "type": "array"

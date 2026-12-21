@@ -273,11 +273,15 @@ type envCredential struct {
 	policy.Credential
 	// FromEnv is the variable of clam's own environment that holds the value.
 	FromEnv string `json:"fromEnv"`
+	// HoldSeconds is refused when present: clam sets it, on a credential it
+	// renews.
+	HoldSeconds *int `json:"holdSeconds"`
 }
 
 // readConfig reads r into a spec that lacks what the command line gives, and
 // the remote MCP servers r names, which it lacks too. getenv looks up
-// credentials' values. repo, when set, gets its credential. image is the one
+// credentials' values. repo, when set, gets its kind, host and where its token
+// comes from; clam.json's repo is checked without it too. image is the one
 // used when r names none.
 func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
 	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
@@ -388,7 +392,7 @@ func checkRules(rules []policy.Rule, sender string) error {
 // addCredentials adds crs to spec, each value from getenv.
 func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string) string) error {
 	for _, cr := range crs {
-		if cr.HoldSeconds != 0 {
+		if cr.HoldSeconds != nil {
 			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
 		}
 		value := getenv(cr.FromEnv)
@@ -528,7 +532,7 @@ func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) stri
 // from. The keychain is the default: `clam key set <kind> <name> [host]`.
 type repoConfig struct {
 	// Host is github.com unless Kind says otherwise.
-	Host string `json:"host"`
+	Host *string `json:"host"`
 	// Kind is "github" or "gitlab"; it may be left out for github.com and
 	// gitlab.com.
 	Kind  string     `json:"kind"`
@@ -538,9 +542,9 @@ type repoConfig struct {
 // repoToken is where repo's token comes from: one of its fields is set.
 type repoToken struct {
 	// FromEnv is the variable of clam's environment that holds it.
-	FromEnv string `json:"fromEnv"`
+	FromEnv *string `json:"fromEnv"`
 	// From is one of repoTokenFrom.
-	From string `json:"from"`
+	From *string `json:"from"`
 }
 
 // repoTokenFrom are the places a repo's token may come from, by name, other
@@ -553,28 +557,34 @@ var repoKinds = map[string]gitrepo.Kind{github.Kind.Name: github.Kind, gitlab.Ki
 // apply sets r's kind, host and where its token comes from as c says. r with
 // no name gets only these checked.
 func (c repoConfig) apply(r *gitrepo.Repo) error {
+	var host string
+	if c.Host != nil {
+		if host = *c.Host; host == "" {
+			return errors.New("host: empty; leave it out for the kind's own")
+		}
+	}
 	kind := c.Kind
 	if kind == "" {
-		switch c.Host {
+		switch host {
 		case "", github.Kind.Host:
 			kind = github.Kind.Name
 		case gitlab.Kind.Host:
 			kind = gitlab.Kind.Name
 		default:
-			return fmt.Errorf("host %q: want a kind, github or gitlab", c.Host)
+			return fmt.Errorf("host %q: want a kind, github or gitlab", host)
 		}
 	}
 	k, ok := repoKinds[kind]
 	if !ok {
 		return fmt.Errorf("kind %q: want github or gitlab", c.Kind)
 	}
-	r.Kind, r.Host = k, c.Host
+	r.Kind, r.Host = k, host
 	if t := c.Token; t != nil {
 		switch {
-		case t.FromEnv != "" && t.From == "":
-			r.Token.FromEnv = t.FromEnv
-		case t.FromEnv == "" && t.From == "keychain":
-		case t.FromEnv == "" && t.From == "git-credential":
+		case t.FromEnv != nil && t.From == nil && *t.FromEnv != "":
+			r.Token.FromEnv = *t.FromEnv
+		case t.FromEnv == nil && t.From != nil && *t.From == "keychain":
+		case t.FromEnv == nil && t.From != nil && *t.From == "git-credential":
 			r.Token.GitCredential = true
 		default:
 			return errors.New(`token: want {"fromEnv": "VAR"}, {"from": "keychain"} or {"from": "git-credential"}`)
@@ -609,8 +619,8 @@ func useRepoToken(spec *sandbox.Spec, r *gitrepo.Repo, ks credential.Keys) error
 		if err := r.UseToken(spec, first.Secret, gitrepo.HoldSeconds); err != nil {
 			return err
 		}
-		spec.Renew = append(spec.Renew, credential.Renewed{Name: r.Credential, First: first, Renewer: &credential.Renewer{
-			Source: src, Ahead: oauth.Ahead, Apart: oauth.Apart,
+		spec.Renew = append(spec.Renew, credential.Renewed{Name: r.Credential, First: first, Holds: true, Renewer: &credential.Renewer{
+			Source: src, Ahead: gitrepo.Ahead, Apart: gitrepo.Apart,
 			Failed: func(err error, _ bool) { say.Note(fmt.Sprintf("%s: %v", r.Where(), err)) },
 		}})
 		return nil

@@ -63,3 +63,14 @@ func TestLog(t *testing.T) {
 		t.Error("a sandbox with no record")
 	}
 }
+
+// The rules entry shows the hosts the gateway may reach at a private address.
+func TestDescribeRules(t *testing.T) {
+	got := describe(audit.Entry{Rules: &audit.Rules{Credentials: []string{"clam-gitlab"}, PrivateHosts: []string{"git.corp.test", "llm.corp.test"}}})
+	if !strings.HasSuffix(got, "rules: 0, credentials: clam-gitlab, privateHosts: git.corp.test, llm.corp.test") {
+		t.Errorf("%q", got)
+	}
+	if got := describe(audit.Entry{Rules: &audit.Rules{}}); strings.Contains(got, "privateHosts") {
+		t.Errorf("%q", got)
+	}
+}

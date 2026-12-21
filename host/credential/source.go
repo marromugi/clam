@@ -57,7 +57,8 @@ type Renewer struct {
 	// Ahead is how long before it expires a value is renewed; 0 renews it
 	// as it expires.
 	Ahead time.Duration
-	// Apart is the least time between two renewals asked for by a refusal.
+	// Apart is the least time between two renewals asked for by a refusal,
+	// and between a renewal and the next one ahead of expiry.
 	Apart time.Duration
 	// Retry is how long a failed renewal waits to be tried again; 0 is
 	// Apart. One a refusal asked for waits for Apart, and stays one for the
@@ -88,8 +89,9 @@ func (r *Renewer) refusedChan() chan struct{} {
 }
 
 // Keep gives each value it renews to give until ctx ends: one renewed ahead
-// of v's expiry, and one renewed when Refused says v was refused, no sooner
-// than Apart after the last such renewal.
+// of v's expiry, no sooner than Apart after the last renewal, and one renewed
+// when Refused says v was refused, no sooner than Apart after the last such
+// renewal. A refusal told while a renewal runs is of the value it replaces.
 func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, string) error) {
 	refused := r.refusedChan()
 	retry := r.Retry
@@ -97,6 +99,7 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 		retry = r.Apart
 	}
 	var last time.Time    // of the last renewal a refusal asked for
+	var tried time.Time   // of the last renewal
 	var retryAt time.Time // of a failed renewal; zero after one that worked
 	pending := false      // a refusal waits for Apart to pass
 	failed := false
@@ -109,6 +112,9 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 			at = retryAt
 		default:
 			at = v.RenewAt(r.Ahead)
+			if !at.IsZero() && at.Before(tried.Add(r.Apart)) {
+				at = tried.Add(r.Apart)
+			}
 		}
 		switch sleep(ctx, at, refused) {
 		case ended:
@@ -121,6 +127,7 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 		}
 		var next Value
 		var err error
+		tried = wall()
 		if pending {
 			last = wall()
 			next, err = r.Source.Get(ctx, v.Secret)
@@ -144,6 +151,10 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 			continue
 		}
 		failed, pending, v = false, false, next
+		select {
+		case <-refused:
+		default:
+		}
 	}
 }
 
@@ -188,6 +199,9 @@ type Renewed struct {
 	*Renewer
 	// First is the value the sandbox starts with.
 	First Value
+	// Holds is whether the gateway holds a 401 under it, and so may say it
+	// was refused.
+	Holds bool
 }
 
 // Gateway is a sandbox's running gateway, as the host reaches it.
@@ -201,11 +215,14 @@ type Gateway interface {
 
 // Renew keeps rs current in gw until ctx ends: each ahead of its expiry, and
 // the one gw names when an upstream refuses it. It is the only one asking gw
-// for refusals. A name gw gives that is none of rs's is not acted on.
+// for refusals, and asks only when one of rs holds. A name gw gives that is
+// none of those is not acted on.
 func Renew(ctx context.Context, gw Gateway, rs []Renewed) {
 	renewers := map[string]*Renewer{}
 	for _, r := range rs {
-		renewers[r.Name] = r.Renewer
+		if r.Holds {
+			renewers[r.Name] = r.Renewer
+		}
 		go r.Keep(ctx, r.First, func(ctx context.Context, value string) error {
 			return gw.Give(ctx, r.Name, value)
 		})

@@ -197,12 +197,3 @@ func (k *Keeper) Renewer() *credential.Renewer {
 	})
 	return k.r
 }
-
-// Refused tells k that the server refused its token. It never waits.
-func (k *Keeper) Refused() { k.Renewer().Refused() }
-
-// Keep gives each new token to give until ctx ends, as
-// credential.Renewer.Keep does.
-func (k *Keeper) Keep(ctx context.Context, t Token, give func(context.Context, string) error) {
-	k.Renewer().Keep(ctx, t.Credential(), give)
-}

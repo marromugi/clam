@@ -95,6 +95,12 @@ func TestSchemaExamples(t *testing.T) {
 		"private host with a port":     `{"privateHosts": ["git.corp.test:443"]}`,
 		"private host in upper case":   `{"privateHosts": ["Git.corp.test"]}`,
 		"private host a pattern":       `{"privateHosts": ["*.corp.test"]}`,
+		"private host an address":      `{"privateHosts": ["10.0.0.5"]}`,
+		"private host with no dot":     `{"privateHosts": ["gitlab"]}`,
+		"private host ending in a dot": `{"privateHosts": ["git.corp.test."]}`,
+		"repo host empty":              `{"repo": {"host": ""}}`,
+		"repo token from both, empty":  `{"repo": {"token": {"from": "keychain", "fromEnv": ""}}}`,
+		"credential's holdSeconds 0":   `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "holdSeconds": 0}]}`,
 		"credential's holdSeconds":     `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "holdSeconds": 10}]}`,
 	} {
 		if !json.Valid([]byte(c)) {

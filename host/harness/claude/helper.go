@@ -180,12 +180,6 @@ func (h *Helper) Renewed(key string) credential.Renewed {
 	return anthropic.Renewed(h.renewer(), h.value(key))
 }
 
-// Refresh gives a new key each time the last has had its time, until ctx ends,
-// as Renewed has it kept.
-func (h *Helper) Refresh(ctx context.Context, give func(context.Context, string) error) {
-	h.renewer().Keep(ctx, h.value(""), give)
-}
-
 // KeyHelper is where the API key comes from, or nil when that is the
 // environment, the keychain or the user: command when given, else, with no key
 // in the environment, the helper of files. Claude Code has the same order.

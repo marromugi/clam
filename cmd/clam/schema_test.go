@@ -15,7 +15,6 @@ import (
 	"clam/host/mcp"
 	"clam/host/provider/github"
 	"clam/host/provider/gitlab"
-	"clam/host/provider/gitrepo"
 	"clam/policy"
 )
 
@@ -152,6 +151,10 @@ var ruleTypes = map[string]map[string]any{
 	"Rule": {"required": []string{"host", "methods", "pathPrefix"}},
 }
 
+// hostName is policy.HostName: HostPattern, and not an IPv4 address, which
+// the pattern also matches.
+var hostName = obj{"pattern": policy.HostPattern, "not": obj{"pattern": "^[0-9.]+$"}}
+
 // configSchemaOf is clam.json's schema, made from config.
 func configSchemaOf() obj {
 	fields := maps.Clone(ruleFields)
@@ -165,8 +168,8 @@ func configSchemaOf() obj {
 		"fromEnv.fromEnv":       {"minLength": 1},
 		"envCredential.fromEnv": {"minLength": 1},
 		"mcpToken.header":       {"pattern": policy.HeaderNamePattern},
-		"config.privateHosts":   {"items": obj{"pattern": "^[^A-Z:/\\[\\]* ]+$"}},
-		"repoConfig.host":       {"pattern": gitrepo.HostPattern},
+		"config.privateHosts":   {"items": hostName},
+		"repoConfig.host":       hostName,
 		"repoConfig.kind":       {"enum": slices.Sorted(maps.Keys(repoKinds))},
 		"repoToken.fromEnv":     {"minLength": 1},
 		"repoToken.from":        {"enum": repoTokenFrom},
@@ -191,7 +194,7 @@ func configSchemaOf() obj {
 	} {
 		types[k] = v
 	}
-	m := &schemaMaker{defs: obj{}, omit: map[string]bool{"Rule.sender": true, "Credential.holdSeconds": true}, fields: fields, types: types}
+	m := &schemaMaker{defs: obj{}, omit: map[string]bool{"Rule.sender": true, "Credential.holdSeconds": true, "envCredential.holdSeconds": true}, fields: fields, types: types}
 	return document(m, reflect.TypeFor[config](), "clam.json")
 }
 

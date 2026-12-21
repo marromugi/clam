@@ -22,7 +22,7 @@ func newFakeGit(t *testing.T) fakeGit {
 	script := fmt.Sprintf(`#!/bin/sh
 cd %q
 [ -e fail ] && { echo "helper says no" >&2; exit 1; }
-{ echo "$1 $2 pwd=$OLDPWD prompt=$GIT_TERMINAL_PROMPT"; cat; echo .; } >> log
+{ echo "$1 $2 pwd=$OLDPWD prompt=$GIT_TERMINAL_PROMPT dir=$GIT_DIR$GIT_WORK_TREE$GIT_COMMON_DIR"; cat; echo .; } >> log
 [ "$2" = fill ] && cat answer
 exit 0
 `, g.dir)
@@ -53,6 +53,9 @@ func (g fakeGit) source(t *testing.T) *credential.GitCredential {
 // fill asks for the repository's host and path, outside any repository and
 // with no prompt, and gives the password and its expiry.
 func TestGitCredentialFill(t *testing.T) {
+	t.Setenv("GIT_DIR", "/repo/.git")
+	t.Setenv("GIT_WORK_TREE", "/repo")
+	t.Setenv("GIT_COMMON_DIR", "/repo/.git")
 	g := newFakeGit(t)
 	g.answer(t, "protocol=https\nhost=git.corp.test\nusername=me\npassword=glpat-1\npassword_expiry_utc=2000000000\n")
 	v, err := g.source(t).Get(t.Context(), "")
@@ -62,7 +65,7 @@ func TestGitCredentialFill(t *testing.T) {
 	if v.Secret != "glpat-1" || !v.Expires.Equal(time.Unix(2000000000, 0)) {
 		t.Errorf("%+v", v)
 	}
-	want := "credential fill pwd=/ prompt=0\nprotocol=https\nhost=git.corp.test\npath=group/sub/x.git\n\n.\n"
+	want := "credential fill pwd=/ prompt=0 dir=\nprotocol=https\nhost=git.corp.test\npath=group/sub/x.git\n\n.\n"
 	if got := g.log(t); got != want {
 		t.Errorf("git got %q, want %q", got, want)
 	}
@@ -74,6 +77,15 @@ func TestGitCredentialNoExpiry(t *testing.T) {
 	g.answer(t, "password=ghp-1\n")
 	v, err := g.source(t).Get(t.Context(), "")
 	if err != nil || v.Secret != "ghp-1" || !v.Expires.IsZero() {
+		t.Errorf("%+v, %v", v, err)
+	}
+}
+
+// A line longer than a scanner's buffer does not hide the password after it.
+func TestGitCredentialLongLine(t *testing.T) {
+	g := newFakeGit(t)
+	g.answer(t, "note="+strings.Repeat("x", 100_000)+"\npassword=ghp-1\n")
+	if v, err := g.source(t).Get(t.Context(), ""); err != nil || v.Secret != "ghp-1" {
 		t.Errorf("%+v, %v", v, err)
 	}
 }
@@ -93,7 +105,7 @@ func TestGitCredentialRefused(t *testing.T) {
 		t.Fatalf("%+v, %v", v, err)
 	}
 	log := g.log(t)
-	reject := "credential reject pwd=/ prompt=0\nprotocol=https\nhost=git.corp.test\npath=group/sub/x.git\nusername=me\npassword=old\n\n.\n"
+	reject := "credential reject pwd=/ prompt=0 dir=\nprotocol=https\nhost=git.corp.test\npath=group/sub/x.git\nusername=me\npassword=old\n\n.\n"
 	if i, j := strings.Index(log, reject), strings.LastIndex(log, "credential fill"); i < 0 || j < i {
 		t.Errorf("no reject before the fill: %q", log)
 	}

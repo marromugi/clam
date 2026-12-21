@@ -190,7 +190,7 @@ func TestKeep(t *testing.T) {
 	given := make(chan string, 10)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go k.Keep(ctx, first, func(_ context.Context, v string) error { given <- v; return nil })
+	go k.Renewer().Keep(ctx, first.Credential(), func(_ context.Context, v string) error { given <- v; return nil })
 
 	ahead := <-given
 	if ahead == first.Value || time.Now().After(first.Expires) {
@@ -201,14 +201,14 @@ func TestKeep(t *testing.T) {
 	current := <-given
 
 	srv.Revoke(current)
-	k.Refused()
+	k.Renewer().Refused()
 	select {
 	case v := <-given:
 		t.Logf("renewed on refusal: %s", v)
 	case <-time.After(2 * time.Second):
 		t.Fatal("not renewed on a refusal")
 	}
-	k.Refused()
+	k.Renewer().Refused()
 	refusedAt := time.Now()
 	select {
 	case v := <-given:
@@ -286,8 +286,8 @@ func TestKeepRetriesARefusal(t *testing.T) {
 	given := make(chan string, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go k.Keep(ctx, first, func(_ context.Context, v string) error { given <- v; return nil })
-	k.Refused()
+	go k.Renewer().Keep(ctx, first.Credential(), func(_ context.Context, v string) error { given <- v; return nil })
+	k.Renewer().Refused()
 	select {
 	case v := <-given:
 		if v == first.Value {

@@ -54,9 +54,10 @@ type Source interface {
 
 更新する出どころを持つ資格情報は、サンドボックスが動いている間 `credential.Renewer` が新しく保つ。
 
-- 期限のある値は `RenewAt` に更新する。期限の `Ahead` 前、または発行から期限までの半分のうち、早い方。`Ahead` が 0 なら期限ちょうど。
+- 期限のある値は `RenewAt` に更新する。期限の `Ahead` 前、または発行から期限までの半分のうち、早い方。`Ahead` が 0 なら期限ちょうど。ただし前の更新から `Apart` は空ける（期限の近い同じ値を返し続ける出どころでも、続けて呼ばない）。
 - 決まった時間ごとに更新する出どころ（apiKeyHelper）は、`Get` が返す値の期限を「今 + その時間」にし、`Ahead` を 0 にする。出どころが期限を知っていれば（OAuth、git の `password_expiry_utc`）それを使う。
-- ゲートウェイから「拒まれた」と聞いたら、すぐ `Get(ctx, 拒まれた値)` で更新する。続けて聞いたら、前の更新から `Apart` 空ける。
+- ゲートウェイから「拒まれた」と聞いたら、すぐ `Get(ctx, 拒まれた値)` で更新する。続けて聞いたら、前の更新から `Apart` 空ける。更新している間に聞いた「拒まれた」は、置き換える前の値のこととして捨てる。
+- ゲートウェイに「拒まれた」ものを尋ねるのは、`Holds` の `Renewed`（401 を待たせる資格情報）が 1 つでもある時だけ。
 - 更新に失敗したら、`Retry`（0 なら `Apart`）後にもう一度試す。それまでは前の値のまま。拒まれて始めた更新は、`Apart` 後に、成功するまで拒まれたものとして試す。
 - 値を得たら、毎回ゲートウェイに渡す。渡せなかったら、更新の失敗として扱う。
 - 失敗は `Failed` に伝える。続けての失敗かどうかも伝えるので、毎回言うか最初だけ言うかは使う側が決める。
@@ -103,8 +104,8 @@ apiKeyHelper の鍵（`clam-anthropic`）には `holdSeconds` を付けない。
 | --- | --- |
 | `Source` | `oauth.Keeper`。`Get(ctx, refused)` は今の更新（キーチェーンのトークン → refresh → ブラウザ）。プロセス間の排他はファイルロック |
 | `Value` | `oauth.Token` の値・発行・期限 |
-| `Renewer` | `Keeper.Keep` と `Keeper.Refused` はこれに任せる。`Ahead`、`Apart` は `oauth.Ahead`、`oauth.Apart` |
-| `Renewed` | OAuth を使う MCP サーバーごとに 1 つ。名前は `mcp-<サーバー名>` |
+| `Renewer` | `Keeper.Renewer` が返す。`Ahead`、`Apart` は `oauth.Ahead`、`oauth.Apart` |
+| `Renewed` | OAuth を使う MCP サーバーごとに 1 つ。名前は `mcp-<サーバー名>`。`Holds` |
 | `Renew` | `mcp.Renewing` が MCP サーバーの一覧を `Renewed` に直し、サンドボックスの `credential.Renew` に渡す |
 | 付け方 | bearer、または clam.json の `header` |
 | `holdSeconds` | `mcp.HoldSeconds`（240） |
@@ -146,7 +147,7 @@ clam.json の `repo`:
 | 環境変数 | `GITHUB_TOKEN` | `GITLAB_TOKEN` |
 | キーチェーンの名前 | `github owner/name` | `gitlab group/name` |
 
-キーチェーンの名前は、ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、名前の前にホストが付く（`gitlab git.corp.example/group/name`）。リポジトリごとに 1 つ。
+キーチェーンの名前は、ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、名前の前にホストと空白が付く（`gitlab git.corp.example group/name`）。名前には空白がないので、`gitlab.com` の `git.corp.example/group/name` という入れ子のグループとは別の名前になる。リポジトリごとに 1 つ。
 
 clone と push のスクリプトと rule は `host/provider/gitrepo` が両方の kind に共通で持つ。資格情報の名前は `clam-<kind>`。
 
@@ -166,8 +167,8 @@ clone と push のスクリプトと rule は `host/provider/gitrepo` が両方�
 
 - 入力は `protocol=https`、`host=<host>`、`path=<name>.git`。git は `credential.useHttpPath` がなければ `path` を helper に渡さない。
 - 出力の `password` が値、`password_expiry_utc` があれば期限。`username` は `reject` のときに渡すだけで、付け方は kind の利用者名。
-- `/` で動かす。リポジトリの中で動かさないので、リポジトリ自身の設定が helper を足すことはない。ユーザーとシステムの git 設定は読む。
-- `GIT_TERMINAL_PROMPT=0` で動かし、端末でパスワードを聞かせない。helper がブラウザを開くのは構わない。
+- `/` で動かし、`GIT_DIR`、`GIT_WORK_TREE`、`GIT_COMMON_DIR` を外す。リポジトリの中で動かさないので、リポジトリ自身の設定が helper を足すことはない。ユーザーとシステムの git 設定は読む。
+- `GIT_TERMINAL_PROMPT=0` で動かし、端末でパスワードを聞かせない。helper がブラウザを開くのと、ユーザーが設定した askpass のプログラムが窓で聞くのは構わない。
 - 最初の `fill` はサンドボックスを作る前に動かし、stderr をユーザーに見せる。後の `fill` と `reject` は自分のセッション（Setsid）で動かし、1 分で切る。サンドボックスの端末に触れない。
 - `Get(ctx, refused)` は、拒まれた値を `git credential reject` で helper に伝えてから、もう一度 `fill` する。同じ値が返ればエラー。
 - `approve` は呼ばない。ホストは送った結果を知らない。
@@ -175,7 +176,7 @@ clone と push のスクリプトと rule は `host/provider/gitrepo` が両方�
 
 更新するかは、最初の `fill` で決める。
 
-- `password_expiry_utc` があれば、`Renewer`（`Ahead` 5 分、`Apart` 1 分）で期限の前に新しくし、資格情報に `holdSeconds` 240（`gitrepo.HoldSeconds`）を付ける。401 は他の更新する資格情報と同じく待たせ、その間に `reject` と `fill` をする。
+- `password_expiry_utc` があれば、`Renewer`（`Ahead` 5 分、`Apart` 1 分。`gitrepo.Ahead`、`gitrepo.Apart`）で期限の前に新しくし、資格情報に `holdSeconds` 240（`gitrepo.HoldSeconds`）を付ける。401 は他の更新する資格情報と同じく待たせ、その間に `reject` と `fill` をする。
 - なければ、サンドボックスの始めに 1 度取るだけ。更新も、401 で待たせることもしない。
 
 helper が返すトークンは、このリポジトリより広く使えることが多い（gh や glab のトークンはアカウントのすべてのリポジトリに届く）。それでもゲートウェイは、このリポジトリの fetch と push の rule にしか付けない。

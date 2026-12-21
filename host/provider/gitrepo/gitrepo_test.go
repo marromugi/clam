@@ -201,9 +201,10 @@ func TestGitLab(t *testing.T) {
 	}
 	for r, want := range map[Repo]string{
 		{Kind: gl, Name: "Group/X"}:                      "gitlab group/x",
-		{Kind: gl, Host: "git.corp.test", Name: "g/s/x"}: "gitlab git.corp.test/g/s/x",
+		{Kind: gl, Host: "git.corp.test", Name: "g/s/x"}: "gitlab git.corp.test g/s/x",
 		{Kind: gh, Name: "Me/X"}:                         "github me/x",
-		{Kind: gh, Host: "ghe.corp.test", Name: "me/x"}:  "github ghe.corp.test/me/x",
+		{Kind: gh, Host: "ghe.corp.test", Name: "me/x"}:  "github ghe.corp.test me/x",
+		{Kind: gl, Name: "git.corp.test/g/s/x"}:          "gitlab git.corp.test/g/s/x",
 	} {
 		if k := r.Key(); k.Name != want || k.Env != r.Kind.Env {
 			t.Errorf("%+v: key %+v, want %q", r, k, want)

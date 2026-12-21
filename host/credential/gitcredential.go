@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,6 +67,7 @@ func (g *GitCredential) Get(ctx context.Context, refused string) (Value, error) 
 	}
 	got := map[string]string{}
 	sc := bufio.NewScanner(strings.NewReader(out))
+	sc.Buffer(nil, len(out)+1)
 	for sc.Scan() {
 		if k, v, ok := strings.Cut(sc.Text(), "="); ok {
 			got[k] = v
@@ -113,8 +115,9 @@ func (g *GitCredential) run(ctx context.Context, first bool, op, in string) (str
 	}
 	cmd := exec.CommandContext(ctx, git, "credential", op)
 	cmd.Dir = "/"
-	// No prompt in the terminal: a helper may still open the browser.
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	// No prompt in the terminal: a helper, or an askpass program the user set,
+	// may still ask in a window. No repository's config is read.
+	cmd.Env = append(outsideRepository(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 	var out, said bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(in+"\n"), &out, &said
 	if first {
@@ -134,4 +137,13 @@ func (g *GitCredential) run(ctx context.Context, first bool, op, in string) (str
 		return "", fmt.Errorf("git credential %s for %s: %w", op, g.Host, err)
 	}
 	return out.String(), nil
+}
+
+// outsideRepository is env without the variables that point git at a
+// repository.
+func outsideRepository(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return name == "GIT_DIR" || name == "GIT_WORK_TREE" || name == "GIT_COMMON_DIR"
+	})
 }

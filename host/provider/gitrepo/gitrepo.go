@@ -6,9 +6,9 @@ package gitrepo
 import (
 	"errors"
 	"fmt"
-	"net/netip"
 	"regexp"
 	"strings"
+	"time"
 
 	"clam/host/credential"
 	"clam/host/sandbox"
@@ -69,6 +69,14 @@ type Token struct {
 // to sign in again in the browser.
 const HoldSeconds = 240
 
+// Ahead and Apart are how a token from git's credential helper that expires is
+// renewed: this long before it expires, and no sooner than this after the last
+// try.
+const (
+	Ahead = 5 * time.Minute
+	Apart = time.Minute
+)
+
 // PushFailed is the exit code in place of the command's when its work could
 // not be pushed, and CloneFailed when it could not start for want of a clone.
 const (
@@ -80,11 +88,7 @@ var (
 	repoName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
 	nestedName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$`)
 	gitRef     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]*$`)
-	hostName   = regexp.MustCompile(HostPattern)
 )
-
-// HostPattern is a git host's name: lower case, with a dot, and no port.
-const HostPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
 
 func (r Repo) Validate() error {
 	if err := r.ValidName(); err != nil {
@@ -128,7 +132,7 @@ func (r Repo) ValidName() error {
 
 // ValidHost reports a Host that is not a host's name.
 func (r Repo) ValidHost() error {
-	if _, err := netip.ParseAddr(r.host()); err == nil || !hostName.MatchString(r.host()) {
+	if !policy.HostName(r.host()) {
 		return fmt.Errorf("host %q: want a host name in lower case, with no port", r.host())
 	}
 	return nil
@@ -245,11 +249,13 @@ func (r *Repo) UseToken(spec *sandbox.Spec, token string, holdSeconds int) error
 
 // Key is where r's token is kept. There is one for each repository: a token
 // made for one is not shown to the sandbox of another. A repository on its
-// kind's own host keeps the name it has always had, "github owner/name".
+// kind's own host keeps the name it has always had, "github owner/name"; one
+// on another host has the host before the name, apart by a space, which no
+// name has.
 func (r Repo) Key() credential.Key {
 	where := strings.ToLower(r.Name)
 	if r.host() != r.Kind.Host {
-		where = r.host() + "/" + where
+		where = r.host() + " " + where
 	}
 	return credential.Key{Env: r.Kind.Env, What: r.Kind.Token + " that may write to " + r.Where(), Name: r.Kind.Name + " " + where}
 }
