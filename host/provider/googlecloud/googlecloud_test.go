@@ -224,6 +224,26 @@ func TestRenewTellsOnce(t *testing.T) {
 	}
 }
 
+// Once the sandbox has ended, a renewal that fails with it is not told.
+func TestRenewQuietAtEnd(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(&lockedWriter{w: &buf, mu: &mu})
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	ctx, cancel := context.WithCancel(context.Background())
+	a := Account{Token: func(ctx context.Context) (string, error) {
+		cancel()
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+	a.renew(ctx, time.Millisecond, []string{"storage"}, func(context.Context, protocol.Secret) error { return nil })
+	mu.Lock()
+	defer mu.Unlock()
+	if buf.Len() != 0 {
+		t.Errorf("logged %q", buf.String())
+	}
+}
+
 func TestRenewWaits(t *testing.T) {
 	_, asked := renewFor(t, 110*time.Millisecond, 25*time.Millisecond, func(int) error { return nil }, func(protocol.Secret) error { return nil })
 	if asked < 2 || asked > 5 {

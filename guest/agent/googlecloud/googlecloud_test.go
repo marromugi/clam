@@ -54,6 +54,24 @@ func TestAnswers(t *testing.T) {
 
 func TestRefuses(t *testing.T) {
 	for _, c := range []struct {
+		header http.Header
+		want   string
+	}{
+		{nil, "missing Metadata-Flavor: Google\n"},
+		{http.Header{"Metadata-Flavor": {"google"}}, "missing Metadata-Flavor: Google\n"},
+		{http.Header{"Metadata-Flavor": {"Google"}, "X-Forwarded-For": {"a"}}, "forwarded requests are refused\n"},
+		{http.Header{"Metadata-Flavor": {"Google"}, "X-Forwarded-For": {""}}, "forwarded requests are refused\n"},
+		{http.Header{"Metadata-Flavor": {"Google"}, "X-Forwarded-For": {"", "a"}}, "forwarded requests are refused\n"},
+	} {
+		r := httptest.NewRequest("GET", "/computeMetadata/v1/project/project-id", nil)
+		r.Header = c.header
+		w := httptest.NewRecorder()
+		Handler(m).ServeHTTP(w, r)
+		if w.Code != 403 || w.Body.String() != c.want {
+			t.Errorf("%v: %d %q, want %q", c.header, w.Code, w.Body.String(), c.want)
+		}
+	}
+	for _, c := range []struct {
 		path   string
 		header map[string]string
 		want   int

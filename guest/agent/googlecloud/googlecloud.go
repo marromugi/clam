@@ -72,7 +72,7 @@ func Handler(m policy.GoogleCloud) http.Handler {
 			// What the tools ask to learn whether there is a metadata server.
 		case r.Header.Get("Metadata-Flavor") != "Google":
 			http.Error(w, "missing Metadata-Flavor: Google", http.StatusForbidden)
-		case r.Header.Get("X-Forwarded-For") != "":
+		case len(r.Header.Values("X-Forwarded-For")) > 0:
 			http.Error(w, "forwarded requests are refused", http.StatusForbidden)
 		default:
 			mux.ServeHTTP(w, r)
