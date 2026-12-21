@@ -151,8 +151,8 @@ var ruleTypes = map[string]map[string]any{
 	"Rule": {"required": []string{"host", "methods", "pathPrefix"}},
 }
 
-// hostName is policy.HostName: HostPattern, and not an IPv4 address, which
-// the pattern also matches.
+// hostName is policy.HostName: HostPattern, and not digits and dots alone,
+// which the pattern also matches.
 var hostName = obj{"pattern": policy.HostPattern, "not": obj{"pattern": "^[0-9.]+$"}}
 
 // configSchemaOf is clam.json's schema, made from config.

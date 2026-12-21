@@ -28,6 +28,10 @@ type ControlReply struct {
 	// Credential answers Refusals: the name of a credential an upstream
 	// refused since the last answer, or empty when none was.
 	Credential string `json:"credential,omitempty"`
+	// Given counts the values the gateway has taken for a credential: for a
+	// Secret, up to the one just taken; for Refusals, up to the one refused.
+	// It is no secret, and says nothing the host did not do.
+	Given uint64 `json:"given,omitempty"`
 }
 
 // AuditReply answers each audit.Entry the gateway writes on its audit stream,

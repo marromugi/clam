@@ -273,7 +273,8 @@ func (j *Judge) sendKept(out *http.Request, d audit.Decision) (*http.Response, u
 	return resp, seq, err
 }
 
-// hold has the host renew c, which the upstream refused as used, and sends
+// hold has the host renew c, which the upstream refused as used, unless it
+// has already replaced used, and sends
 // req again with each new value until the upstream takes one, each time kept
 // as d. It returns the last response, the seq of the decision it answers, and
 // when that was sent; seq is 0 when the response is the gateway's own. A
@@ -285,8 +286,8 @@ func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c polic
 	for {
 		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
 		// A refusal of a value already replaced is not the new one's.
-		if j.secrets.is(c.Name, used) {
-			j.refused.add(c.Name)
+		if given, ok := j.secrets.givenAs(c.Name, used); ok {
+			j.refused.add(c.Name, given)
 		}
 		if err := j.secrets.await(wait, c.Name, used); err != nil {
 			if ctx.Err() != nil {

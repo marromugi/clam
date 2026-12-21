@@ -25,20 +25,28 @@ func Allow(ctx context.Context, gw backend.VM, g protocol.Grant) (refused map[st
 // GiveSecret hands the sandbox's gateway the value of one of its credentials,
 // in place of any it had.
 func GiveSecret(ctx context.Context, gw backend.VM, s protocol.Secret) error {
-	if err := s.Validate(); err != nil {
-		return err
-	}
-	_, err := control(ctx, gw, protocol.Control{Secret: &s})
+	_, err := giveSecret(ctx, gw, s)
 	return err
 }
 
+// giveSecret is GiveSecret, and returns the gateway's count of the values it
+// took for s's credential.
+func giveSecret(ctx context.Context, gw backend.VM, s protocol.Secret) (uint64, error) {
+	if err := s.Validate(); err != nil {
+		return 0, err
+	}
+	reply, err := control(ctx, gw, protocol.Control{Secret: &s})
+	return reply.Given, err
+}
+
 // Refused returns the name of a credential of the sandbox's that an upstream
-// refused, which the gateway holds requests for until it has a new value; ""
-// when none was within protocol.RefusalWait. The name is the gateway's to
-// say: whoever acts on it acts only on a credential it gave the gateway.
-func Refused(ctx context.Context, gw backend.VM) (string, error) {
+// refused, which the gateway holds requests for until it has a new value,
+// and the count of the value refused; "" when none was within
+// protocol.RefusalWait. The name is the gateway's to say: whoever acts on it
+// acts only on a credential it gave the gateway.
+func Refused(ctx context.Context, gw backend.VM) (string, uint64, error) {
 	reply, err := control(ctx, gw, protocol.Control{Refusals: true})
-	return reply.Credential, err
+	return reply.Credential, reply.Given, err
 }
 
 // control sends c and returns the gateway's answer once c is in effect.
@@ -94,9 +102,9 @@ func PromptLinks(prompt string) []string {
 type Secrets struct{ VM backend.VM }
 
 // Give has the gateway use value for the credential called name.
-func (s Secrets) Give(ctx context.Context, name, value string) error {
-	return GiveSecret(ctx, s.VM, protocol.Secret{Credential: name, Value: value})
+func (s Secrets) Give(ctx context.Context, name, value string) (uint64, error) {
+	return giveSecret(ctx, s.VM, protocol.Secret{Credential: name, Value: value})
 }
 
 // Refused is Refused of s's gateway.
-func (s Secrets) Refused(ctx context.Context) (string, error) { return Refused(ctx, s.VM) }
+func (s Secrets) Refused(ctx context.Context) (string, uint64, error) { return Refused(ctx, s.VM) }

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,7 +38,7 @@ func startRenewed(t *testing.T, server *mcpServer, hold int) *pipeline {
 func (p *pipeline) refused(t *testing.T) string {
 	t.Helper()
 	for range 4 {
-		name, err := sandbox.Refused(t.Context(), vm{p: p})
+		name, _, err := sandbox.Refused(t.Context(), vm{p: p})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +75,7 @@ func TestMCPHeldUntilRenewed(t *testing.T) {
 	if got := server.list(); !equal(got, want) {
 		t.Errorf("server saw %q, want %q", got, want)
 	}
-	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
 		t.Errorf("refused again: %q %v", name, err)
 	}
 }
@@ -159,7 +160,7 @@ func TestMCPFixedTokenNotHeld(t *testing.T) {
 	if !strings.Contains(a.body, "the user sets it again there") {
 		t.Errorf("%d %q", a.code, a.body)
 	}
-	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
 		t.Errorf("refused: %q %v", name, err)
 	}
 }
@@ -369,7 +370,44 @@ func TestRefusalOfReplacedValue(t *testing.T) {
 	if a := <-late; a.code != 200 {
 		t.Errorf("late: %d %q", a.code, a.body)
 	}
-	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
 		t.Errorf("told the host %q was refused: %v", name, err)
+	}
+}
+
+// A refusal still waiting to be told when the host gives a newer value is
+// dropped: the host is told only of a refusal of the value it gave last,
+// with the gateway's count of it.
+func TestRefusalWaitingWhenReplaced(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 20)
+	answered := make(chan mcpAnswer, 1)
+	go func() {
+		answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	}()
+	if name, given, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "git-docs" || given != 1 {
+		t.Fatalf("refused %q %d %v", name, given, err)
+	}
+	p.give(t, "git-docs", "bad2")
+	for !slices.ContainsFunc(server.list(), func(s string) bool { return strings.Contains(s, "bad2") }) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	p.give(t, "git-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+		t.Errorf("after s3cret was taken, the host is told %q was refused: %v", name, err)
+	}
+}
+
+// The gateway counts the values it takes for each credential.
+func TestGiveCounts(t *testing.T) {
+	p := startRenewedPlain(t, &mcpServer{}, 20) // gives "expired": 1
+	for want := uint64(2); want <= 3; want++ {
+		if n, err := (sandbox.Secrets{VM: vm{p: p}}).Give(t.Context(), "git-docs", "v"); err != nil || n != want {
+			t.Errorf("given %d %v, want %d", n, err, want)
+		}
 	}
 }

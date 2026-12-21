@@ -58,7 +58,7 @@ func TestTakeSecretUnkept(t *testing.T) {
 		Credentials: []policy.Credential{{Name: "token", Host: "example.com", Kind: policy.Bearer}},
 		Audit:       &audit.Memory{Fail: errFull},
 	}
-	if err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: "v"}); err == nil {
+	if _, err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: "v"}); err == nil {
 		t.Error("a secret was taken that could not be kept")
 	}
 	if _, ok := j.secrets.values["token"]; ok {

@@ -17,15 +17,25 @@ import (
 type secrets struct {
 	mu     sync.Mutex
 	values map[string]string
+	// given counts the values taken for each name.
+	given map[string]uint64
 	// changed is closed when the credential of its name takes a new value.
 	changed map[string]chan struct{}
 }
 
-// is reports whether the value of the credential called name is v.
-func (s *secrets) is(name, v string) bool {
+// givenAs returns the count of the value of the credential called name, if
+// that value is v.
+func (s *secrets) givenAs(name, v string) (uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.values[name] == v
+	return s.given[name], s.values[name] == v
+}
+
+// current returns the count of the value of the credential called name.
+func (s *secrets) current(name string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.given[name]
 }
 
 // await returns once the value of the credential called name is other than
@@ -62,28 +72,33 @@ func (j *Judge) credential(name string) (policy.Credential, bool) {
 	return j.Credentials[i], true
 }
 
-// takeSecret keeps that s came in the audit record, then holds it.
-func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) error {
+// takeSecret keeps that s came in the audit record, then holds it, and
+// returns its count.
+func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) (uint64, error) {
 	if _, ok := j.credential(s.Credential); !ok {
-		return fmt.Errorf("no credential %q", s.Credential)
+		return 0, fmt.Errorf("no credential %q", s.Credential)
 	}
 	if err := s.Validate(); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := j.record(ctx, audit.Entry{Secret: &audit.Secret{Credential: s.Credential}}); err != nil {
-		return err
+		return 0, err
 	}
 	j.secrets.mu.Lock()
 	defer j.secrets.mu.Unlock()
 	if j.secrets.values == nil {
 		j.secrets.values = map[string]string{}
 	}
+	if j.secrets.given == nil {
+		j.secrets.given = map[string]uint64{}
+	}
 	j.secrets.values[s.Credential] = s.Value
+	j.secrets.given[s.Credential]++
 	if ch := j.secrets.changed[s.Credential]; ch != nil {
 		close(ch)
 		delete(j.secrets.changed, s.Credential)
 	}
-	return nil
+	return j.secrets.given[s.Credential], nil
 }
 
 // authorize adds the credential called name to out, bound for req's host, and

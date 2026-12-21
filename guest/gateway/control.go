@@ -73,14 +73,16 @@ func (j *Judge) control(ctx context.Context, line []byte) protocol.ControlReply 
 		}
 		return protocol.ControlReply{Refused: refused}
 	case c.Secret != nil && c.Grant == nil && !c.Refusals:
-		if err := j.takeSecret(ctx, *c.Secret); err != nil {
+		given, err := j.takeSecret(ctx, *c.Secret)
+		if err != nil {
 			return protocol.ControlReply{Error: err.Error()}
 		}
-		return protocol.ControlReply{}
+		return protocol.ControlReply{Given: given}
 	case c.Refusals && c.Grant == nil && c.Secret == nil:
 		ctx, cancel := context.WithTimeout(context.Background(), protocol.RefusalWait)
 		defer cancel()
-		return protocol.ControlReply{Credential: j.refused.take(ctx)}
+		name, given := j.refused.take(ctx, j.secrets.current)
+		return protocol.ControlReply{Credential: name, Given: given}
 	}
 	return protocol.ControlReply{Error: "want one of grant, secret and refusals"}
 }

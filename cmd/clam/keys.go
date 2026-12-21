@@ -44,10 +44,14 @@ func userPrompt() keyPrompt {
 func askKey(k credential.Key) (string, error) { return userPrompt().ask(k) }
 
 func (p keyPrompt) ask(k credential.Key) (string, error) {
-	if !p.terminal {
-		return "", fmt.Errorf("$%s is not set: want %s, and there is no terminal to ask in", k.Env, k.What)
+	missing := fmt.Sprintf("$%s is not set", k.Env)
+	if k.Env == "" {
+		missing = fmt.Sprintf("none is kept as %q (clam key set), and clam.json names no variable for it", k.Name)
 	}
-	say.Warn(fmt.Sprintf("$%s is not set", k.Env))
+	if !p.terminal {
+		return "", fmt.Errorf("%s: want %s, and there is no terminal to ask in", missing, k.What)
+	}
+	say.Warn(missing)
 	value, err := p.typeKey(k)
 	if err != nil {
 		return "", err

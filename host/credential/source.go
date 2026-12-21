@@ -58,7 +58,7 @@ type Renewer struct {
 	// as it expires.
 	Ahead time.Duration
 	// Apart is the least time between two renewals asked for by a refusal,
-	// and between a renewal that got the value it had and the next one.
+	// and between a renewal that got a value already due and the next one.
 	Apart time.Duration
 	// Retry is how long a failed renewal waits to be tried again; 0 is
 	// Apart. One a refusal asked for waits for Apart, and stays one for the
@@ -70,17 +70,44 @@ type Renewer struct {
 
 	refusedOnce sync.Once
 	refused     chan struct{}
+	mu          sync.Mutex
+	// refusedNow is a refusal of the value given last; refusedOf, of the
+	// one the gateway counts so.
+	refusedNow bool
+	refusedOf  uint64
 }
 
 // step is the longest Keep sleeps before it looks at the clock again.
 const step = 2 * time.Second
 
-// Refused tells r that an upstream refused its value. It never waits.
-func (r *Renewer) Refused() {
+// Refused tells r that an upstream refused the value it gave last. It never
+// waits.
+func (r *Renewer) Refused() { r.refusedGiven(0) }
+
+// refusedGiven tells r that an upstream refused the value the gateway counts
+// as given; 0 is the one given last.
+func (r *Renewer) refusedGiven(given uint64) {
+	r.mu.Lock()
+	if given == 0 {
+		r.refusedNow = true
+	} else {
+		r.refusedOf = max(r.refusedOf, given)
+	}
+	r.mu.Unlock()
 	select {
 	case r.refusedChan() <- struct{}{}:
 	default:
 	}
+}
+
+// takeRefusal reports whether a refusal told is of the value the gateway
+// counts as given, and forgets those told.
+func (r *Renewer) takeRefusal(given uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	of := r.refusedNow || r.refusedOf != 0 && r.refusedOf >= given
+	r.refusedNow, r.refusedOf = false, 0
+	return of
 }
 
 func (r *Renewer) refusedChan() chan struct{} {
@@ -89,19 +116,25 @@ func (r *Renewer) refusedChan() chan struct{} {
 }
 
 // Keep gives each value it renews to give until ctx ends: one renewed ahead
-// of v's expiry, no sooner than Apart after a renewal that got the same value
-// again, and one renewed
-// when Refused says v was refused, no sooner than Apart after the last such
-// renewal. A refusal told while a renewal runs is of the value it replaces.
+// of v's expiry, no sooner than Apart after a renewal that got a value already
+// due, and one renewed when Refused says v was refused, no sooner than Apart
+// after the last such renewal.
 func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, string) error) {
+	r.keep(ctx, v, func(ctx context.Context, s string) (uint64, error) { return 0, give(ctx, s) })
+}
+
+// keep is Keep with give returning the gateway's count of the value: a
+// refusal of a value it counts lower is of one replaced, and not acted on.
+func (r *Renewer) keep(ctx context.Context, v Value, give func(context.Context, string) (uint64, error)) {
 	refused := r.refusedChan()
+	var given uint64 // of v; 0 until a renewal is given
 	retry := r.Retry
 	if retry == 0 {
 		retry = r.Apart
 	}
 	var last time.Time    // of the last renewal a refusal asked for
 	var tried time.Time   // of the last renewal
-	same := false         // it got the value it had
+	stale := false        // the value was due for renewal when it came
 	var retryAt time.Time // of a failed renewal; zero after one that worked
 	pending := false      // a refusal waits for Apart to pass
 	failed := false
@@ -114,7 +147,7 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 			at = retryAt
 		default:
 			at = v.RenewAt(r.Ahead)
-			if same && !at.IsZero() && at.Before(tried.Add(r.Apart)) {
+			if stale && at.Before(tried.Add(r.Apart)) {
 				at = tried.Add(r.Apart)
 			}
 		}
@@ -122,6 +155,9 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 		case ended:
 			return
 		case wasRefused:
+			if !r.takeRefusal(given) {
+				continue
+			}
 			pending = true
 			if wall().Sub(last) < r.Apart {
 				continue
@@ -139,8 +175,9 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 		if err == nil && next.Secret == "" {
 			err = errors.New("no value")
 		}
+		var n uint64
 		if err == nil {
-			if err = give(ctx, next.Secret); err != nil {
+			if n, err = give(ctx, next.Secret); err != nil {
 				err = fmt.Errorf("give the gateway its new value: %w", err)
 			}
 		}
@@ -152,12 +189,9 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 			failed, retryAt = true, wall().Add(retry)
 			continue
 		}
-		same = next.Secret == v.Secret
-		failed, pending, v = false, false, next
-		select {
-		case <-refused:
-		default:
-		}
+		due := next.RenewAt(r.Ahead)
+		stale = !due.IsZero() && !due.After(wall())
+		failed, pending, v, given = false, false, next, n
 	}
 }
 
@@ -209,11 +243,12 @@ type Renewed struct {
 
 // Gateway is a sandbox's running gateway, as the host reaches it.
 type Gateway interface {
-	// Give has the gateway use value for the credential called name.
-	Give(ctx context.Context, name, value string) error
-	// Refused returns the name of a credential an upstream refused; "" when
-	// none was refused for a while.
-	Refused(ctx context.Context) (string, error)
+	// Give has the gateway use value for the credential called name, and
+	// returns its count of the values it took for it.
+	Give(ctx context.Context, name, value string) (uint64, error)
+	// Refused returns the name of a credential an upstream refused, and the
+	// count of the value refused; "" when none was refused for a while.
+	Refused(ctx context.Context) (string, uint64, error)
 }
 
 // Renew keeps rs current in gw until ctx ends: each ahead of its expiry, and
@@ -226,7 +261,7 @@ func Renew(ctx context.Context, gw Gateway, rs []Renewed) {
 		if r.Holds {
 			renewers[r.Name] = r.Renewer
 		}
-		go r.Keep(ctx, r.First, func(ctx context.Context, value string) error {
+		go r.keep(ctx, r.First, func(ctx context.Context, value string) (uint64, error) {
 			return gw.Give(ctx, r.Name, value)
 		})
 	}
@@ -236,7 +271,7 @@ func Renew(ctx context.Context, gw Gateway, rs []Renewed) {
 	failing := false
 	unknown := map[string]bool{}
 	for ctx.Err() == nil {
-		name, err := gw.Refused(ctx)
+		name, given, err := gw.Refused(ctx)
 		switch {
 		case err != nil:
 			if !failing && ctx.Err() == nil {
@@ -248,7 +283,7 @@ func Renew(ctx context.Context, gw Gateway, rs []Renewed) {
 			continue
 		case renewers[name] != nil:
 			failing = false
-			renewers[name].Refused()
+			renewers[name].refusedGiven(given)
 		case !unknown[name]:
 			failing = false
 			unknown[name] = true

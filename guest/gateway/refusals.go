@@ -7,37 +7,46 @@ import (
 )
 
 // refusals are the credentials an upstream refused that the host has not yet
-// been told of.
+// been told of, each with the count of the value refused.
 type refusals struct {
-	mu    sync.Mutex
-	names []string
-	// added is closed when names stops being empty.
+	mu      sync.Mutex
+	refused []refusal
+	// added is closed when refused stops being empty.
 	added chan struct{}
 }
 
-func (r *refusals) add(name string) {
+type refusal struct {
+	name  string
+	given uint64
+}
+
+func (r *refusals) add(name string, given uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if slices.Contains(r.names, name) {
+	if i := slices.IndexFunc(r.refused, func(f refusal) bool { return f.name == name }); i >= 0 {
+		r.refused[i].given = max(r.refused[i].given, given)
 		return
 	}
-	r.names = append(r.names, name)
+	r.refused = append(r.refused, refusal{name, given})
 	if r.added != nil {
 		close(r.added)
 		r.added = nil
 	}
 }
 
-// take returns the oldest name not yet taken, waiting until ctx ends for one;
-// "" when none came.
-func (r *refusals) take(ctx context.Context) string {
+// take returns the oldest refusal not yet taken of a value current still
+// counts, waiting until ctx ends for one; "" when none came. One of a value
+// since replaced is dropped.
+func (r *refusals) take(ctx context.Context, current func(name string) uint64) (string, uint64) {
 	for {
 		r.mu.Lock()
-		if len(r.names) > 0 {
-			name := r.names[0]
-			r.names = r.names[1:]
-			r.mu.Unlock()
-			return name
+		for len(r.refused) > 0 {
+			f := r.refused[0]
+			r.refused = r.refused[1:]
+			if current(f.name) == f.given {
+				r.mu.Unlock()
+				return f.name, f.given
+			}
 		}
 		if r.added == nil {
 			r.added = make(chan struct{})
@@ -47,7 +56,7 @@ func (r *refusals) take(ctx context.Context) string {
 		select {
 		case <-added:
 		case <-ctx.Done():
-			return ""
+			return "", 0
 		}
 	}
 }

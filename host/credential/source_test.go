@@ -54,43 +54,64 @@ func (s *source) refusals() []string {
 	return slices.Clone(s.asked)
 }
 
-// gateway takes values and says, once each, the names in refuse.
+// gateway takes values, counting them for each name, and says, once each,
+// the refusals in refuse.
 type gateway struct {
 	asked  atomic.Int64
 	mu     sync.Mutex
 	given  chan [2]string
-	refuse []string
+	count  map[string]uint64
+	refuse []refusal
 }
 
-func newGateway() *gateway { return &gateway{given: make(chan [2]string, 10)} }
+type refusal struct {
+	name  string
+	given uint64
+}
 
-func (g *gateway) Give(_ context.Context, name, value string) error {
+func newGateway() *gateway {
+	return &gateway{given: make(chan [2]string, 10), count: map[string]uint64{}}
+}
+
+func (g *gateway) Give(_ context.Context, name, value string) (uint64, error) {
+	g.mu.Lock()
+	g.count[name]++
+	n := g.count[name]
+	g.mu.Unlock()
 	g.given <- [2]string{name, value}
-	return nil
+	return n, nil
 }
 
-func (g *gateway) Refused(ctx context.Context) (string, error) {
+func (g *gateway) Refused(ctx context.Context) (string, uint64, error) {
 	g.asked.Add(1)
 	g.mu.Lock()
 	if len(g.refuse) > 0 {
-		name := g.refuse[0]
+		f := g.refuse[0]
 		g.refuse = g.refuse[1:]
 		g.mu.Unlock()
-		return name, nil
+		return f.name, f.given, nil
 	}
 	g.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", 0, ctx.Err()
 	case <-time.After(50 * time.Millisecond):
-		return "", nil
+		return "", 0, nil
 	}
 }
 
+// refused refuses the value of name given last.
 func (g *gateway) refused(name string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.refuse = append(g.refuse, name)
+	g.refuse = append(g.refuse, refusal{name, g.count[name]})
+}
+
+// refusedOf refuses the value of name the gateway counts as given.
+func (g *gateway) refusedOf(name string, given uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refuse = append(g.refuse, refusal{name, given})
 }
 
 func renewer(s credential.Source, t *testing.T) *credential.Renewer {
@@ -382,23 +403,26 @@ func (g *gated) Get(ctx context.Context, refused string) (credential.Value, erro
 	return g.source.Get(ctx, refused)
 }
 
-// A refusal told while a renewal runs is of the value it replaces: the new
-// value is not said to be refused.
-func TestRefusalDuringRenewal(t *testing.T) {
+// A refusal of a value since replaced is not acted on, whenever it comes:
+// the new value is not said to be refused.
+func TestRefusalOfReplaced(t *testing.T) {
 	g := &gated{source: source{life: time.Hour}, started: make(chan struct{}), release: make(chan struct{})}
-	r := renewer(g, t)
+	gw := newGateway()
+	gw.count["c"] = 1 // the first value, given as the sandbox starts
 	now := time.Now()
 	v1 := credential.Value{Secret: "v1", Issued: now.Add(-time.Hour), Expires: now.Add(time.Second)}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Keep(ctx, v1, func(context.Context, string) error { return nil })
+		credential.Renew(ctx, gw, []credential.Renewed{{Name: "c", Renewer: renewer(g, t), First: v1, Holds: true}})
 	}()
 	<-g.started
-	r.Refused()
+	gw.refusedOf("c", 1)
 	close(g.release)
-	time.Sleep(500 * time.Millisecond)
+	<-gw.given
+	gw.refusedOf("c", 1)
+	time.Sleep(1500 * time.Millisecond)
 	cancel()
 	<-done
 	if asked := g.refusals(); slices.Contains(asked, "v2") {
@@ -406,10 +430,39 @@ func TestRefusalDuringRenewal(t *testing.T) {
 	}
 }
 
+// A refusal of the new value is acted on, even one told before giving it
+// returned.
+func TestRefusalOfNewDuringGive(t *testing.T) {
+	s := &source{life: time.Hour}
+	gw := &refusingGive{gateway: newGateway()}
+	gw.count["c"] = 1
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	gw.refused("c")
+	credential.Renew(ctx, gw, []credential.Renewed{{Name: "c", Renewer: renewer(s, t), First: first(t, s), Holds: true}})
+	<-ctx.Done()
+	if got := s.refusals(); !slices.Contains(got, "v2") {
+		t.Errorf("refusal of v2 lost: asked with refused %q", got)
+	}
+}
+
+// refusingGive refuses the second value as it is given.
+type refusingGive struct{ *gateway }
+
+func (g *refusingGive) Give(ctx context.Context, name, value string) (uint64, error) {
+	n, err := g.gateway.Give(ctx, name, value)
+	if n == 2 {
+		g.refusedOf(name, 2)
+	}
+	return n, err
+}
+
 // unreachable is a gateway that cannot be asked.
 type unreachable struct{ *gateway }
 
-func (unreachable) Refused(context.Context) (string, error) { return "", errors.New("no gateway") }
+func (unreachable) Refused(context.Context) (string, uint64, error) {
+	return "", 0, errors.New("no gateway")
+}
 
 // A gateway that cannot be asked is logged once, however often it fails.
 func TestGatewayUnreachable(t *testing.T) {
@@ -516,5 +569,27 @@ func TestShortLifeNotHeldByApart(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// expiredEach gives a new value each time, expired when it comes.
+type expiredEach struct{ calls atomic.Int64 }
+
+func (s *expiredEach) Get(context.Context, string) (credential.Value, error) {
+	n := s.calls.Add(1)
+	now := time.Now()
+	return credential.Value{Secret: fmt.Sprintf("v%d", n), Issued: now, Expires: now.Add(-time.Second)}, nil
+}
+
+// A source that gives a new value each time, already due, is asked no more
+// than once each Apart.
+func TestNewButDueNoSoonerThanApart(t *testing.T) {
+	s := &expiredEach{}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	(&credential.Renewer{Source: s, Ahead: time.Minute, Apart: 300 * time.Millisecond, Retry: time.Second, Failed: func(error, bool) {}}).
+		Keep(ctx, credential.Value{Secret: "v0", Issued: time.Now(), Expires: time.Now().Add(-time.Second)}, func(context.Context, string) error { return nil })
+	if n := s.calls.Load(); n < 1 || n > 2 {
+		t.Errorf("asked %d times in 500ms", n)
 	}
 }

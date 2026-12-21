@@ -101,6 +101,16 @@ func TestReadConfigRepo(t *testing.T) {
 	}
 }
 
+// A repository on another host names no variable: the prompt says where its
+// token is looked for instead.
+func TestPromptNoVariable(t *testing.T) {
+	k := gitrepo.Repo{Kind: gitlab.Kind, Host: "git.corp.test", Name: "group/x"}.Key()
+	_, err := keyPrompt{}.ask(k)
+	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), `"gitlab git.corp.test group/x"`) {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestParse(t *testing.T) {
 	for args, want := range map[string]string{
 		"-dir . -- true":                   "",
