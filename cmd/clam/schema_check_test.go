@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"clam/policy"
@@ -101,5 +103,35 @@ func TestSchemaExamples(t *testing.T) {
 	}
 	if err := validate(preset, []byte(`{"rules": [{"host": "h", "methods": ["GET"], "pathPrefix": "/", "credential": "c"}]}`)); err == nil {
 		t.Error("the preset schema takes a credential")
+	}
+}
+
+func TestCLISchema(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := cli([]string{"schema"}, &out, &errOut); code != 0 || !bytes.Equal(out.Bytes(), configSchema) {
+		t.Errorf("schema: exit %d, %d bytes, want the schema's %d", code, out.Len(), len(configSchema))
+	}
+	out.Reset()
+	if code := cli([]string{"schema", "-h"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "clam schema > clam.schema.json") {
+		t.Errorf("schema -h: exit %d, %q", code, out.String())
+	}
+	if err := runSchema([]string{"x"}, io.Discard); err == nil || !strings.Contains(err.Error(), "no arguments") {
+		t.Errorf("schema x: %v", err)
+	}
+}
+
+// TestReadConfigMessages has refusals name what they refuse.
+func TestReadConfigMessages(t *testing.T) {
+	for c, want := range map[string]string{
+		`{"image": "i", "mcpServers": {"a": {"type": "stdio", "command": "x"}, "b": {"type": "stdio", "command": "x", "url": "https://m.test"}}}`: `MCP server b: type "stdio": json: unknown field "url"`,
+		`{"image": "i", "mcpServers": {"s": {"type": "sse"}}}`:                                                   `MCP server s: type "sse": want one of ["http" "stdio"]`,
+		`{"image": "i", "mcpServers": {"s": {"url": "https://m.test"}}}`:                                         `MCP server s: no type`,
+		`{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "rules": [{"sender": "agent"}]}}}`: "always the server",
+		`{"image": "i", "rules": [{"sender": "x"}]}`:                                                             "always the agent",
+	} {
+		_, _, err := readConfig(strings.NewReader(c), "", nil, getenv)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", c, err, want)
+		}
 	}
 }

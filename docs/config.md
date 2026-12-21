@@ -18,9 +18,9 @@ clam schema > clam.schema.json
 
 `clam.json` の先頭に `"$schema": "./clam.schema.json"` を書く。clam は `$schema` を読み飛ばす。ファイルに書きたくなければ、エディタの設定（VS Code なら `json.schemas`）で `clam.json` に結び付けてもよい。
 
-スキーマは Go の型から作り、`cmd/clam/schema/clam.schema.json` に置いてバイナリに埋め込む。preset のファイルのスキーマは `cmd/clam/schema/preset.schema.json` で、`cmd/clam/presets` の各ファイルが `$schema` で指している。型を変えたら `go test ./cmd/clam -run TestSchemaPinned -update` で書き直す。スキーマは編集の助けで、読み込みの可否を決めるのは clam の検査（このページの「読み込みで拒否されるもの」）。スキーマが通しても clam が拒否するもの（重複した資格情報の名前、資格情報と rule のホストの食い違いなど）がある。
+スキーマは Go の型から作り、`cmd/clam/schema/clam.schema.json` に置いてバイナリに埋め込む。preset のファイルのスキーマは `cmd/clam/schema/preset.schema.json` で、`cmd/clam/presets` の各ファイルが `$schema` で指している。型を変えたら `go test ./cmd/clam -run TestSchemaPinned -update` で書き直す。スキーマは編集の助けで、受け付けるかどうかを決めるのは clam の検査（このページの「拒否されるもの」）。スキーマが通しても clam が拒否するもの（重複した資格情報の名前、資格情報と rule のホストの食い違いなど）がある。
 
-`mcpServers` の各サーバーは `type` で種類が決まり、その種類のフィールドしか書けない。スキーマでは `type` ごとの `if`/`then` で書いてあり、エディタは種類に無いフィールドをそのフィールドの名前で指摘する。
+`mcpServers` の各サーバーは `type` で種類が決まり、その種類のフィールドしか書けない。スキーマでは `type` ごとの `if`/`then` で書いてあり、種類に無いフィールドはスキーマでも誤りになる。
 
 ## 全体
 
@@ -103,7 +103,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 
 | 名前 | 許すもの |
 | --- | --- |
-| `github-read` | `api.github.com` への GET。`/repos/{repo}/` の下の `issues`・`pulls`・`commits`・`check-runs`・`check-suites`・`actions/runs`・`actions/jobs`（issue、PR、そのコメントとレビュー、コミット、check run、Actions の run と job）。ログのダウンロードは別ホストへのリダイレクトで返るので届かない。公開リポジトリなら資格情報は要らない。非公開なら読めるトークンを `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` のように書いて `credential` で指す |
+| `github-read` | `api.github.com` への GET。`/repos/{repo}/` の下の `issues`・`pulls`・`commits`・`check-runs`・`actions/runs`（issue、PR、そのコメントとレビュー、コミットとその check run、check run、Actions の run とその job）。ログのダウンロードは別ホストへのリダイレクトで返るので届かない。公開リポジトリなら資格情報は要らない。非公開なら読めるトークンを `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` のように書いて `credential` で指す |
 
 ## credential
 
@@ -174,6 +174,8 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - `presets` に知らない名前がある。`{repo}` を使う preset で `-repo` がない
 - `fromEnv` の変数が未設定か空、値が HTTP ヘッダーに入らない
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
+
+`clam mcp login` がファイルを読む時に見るのは、知らないフィールド、2 つ目の JSON 値、リモートの MCP サーバーの形だけ。`presets` や `credentials` は展開も確認もしないので、`-repo` を使う preset があってもよい。
 
 リモートの MCP サーバーの `url` は、トークンを手に入れた後（環境変数・キーチェーン・入力、OAuth ならブラウザでの認可の後）、サンドボックスを始める前に確かめる。`clam mcp login` はこれを見ない。
 

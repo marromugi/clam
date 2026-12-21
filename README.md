@@ -148,7 +148,7 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 
 | Preset | Lets the agent |
 | --- | --- |
-| `github-read` | GET `api.github.com` under `/repos/{repo}/`: `issues`, `pulls`, `commits`, `check-runs`, `check-suites`, `actions/runs` and `actions/jobs`: issues, pull requests, their comments and reviews, commits, check runs and Actions runs and jobs. Log downloads answer with a redirect to another host, which is not let. A public repository needs no credential; else a token that may read it: `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` |
+| `github-read` | GET `api.github.com` under `/repos/{repo}/`: `issues`, `pulls`, `commits`, `check-runs` and `actions/runs`: issues, pull requests, their comments and reviews, commits and their check runs, check runs, and Actions runs and their jobs. Log downloads answer with a redirect to another host, which is not let. A public repository needs no credential; else a token that may read it: `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` |
 
 Each is a file in `cmd/clam/presets`, and the rules it gives for `-repo owner/name` are pinned in `cmd/clam/testdata/presets`.
 

@@ -42,24 +42,6 @@
     "methods": [
       "GET"
     ],
-    "pathPrefix": "/repos/owner/name/check-suites"
-  },
-  {
-    "sender": "agent",
-    "scheme": "https",
-    "host": "api.github.com",
-    "methods": [
-      "GET"
-    ],
     "pathPrefix": "/repos/owner/name/actions/runs"
-  },
-  {
-    "sender": "agent",
-    "scheme": "https",
-    "host": "api.github.com",
-    "methods": [
-      "GET"
-    ],
-    "pathPrefix": "/repos/owner/name/actions/jobs"
   }
 ]

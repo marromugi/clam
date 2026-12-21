@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"clam/host/provider/github"
 	"clam/host/sandbox"
@@ -105,5 +107,70 @@ func TestReadConfigPresetRefused(t *testing.T) {
 		if _, _, err := readConfig(strings.NewReader(c.json), "", c.repo, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// usePresets has clam's presets be files for the rest of t.
+func usePresets(t *testing.T, files map[string]string) {
+	t.Helper()
+	m := fstest.MapFS{}
+	for name, body := range files {
+		m["presets/"+name+".json"] = &fstest.MapFile{Data: []byte(body)}
+	}
+	old := presets
+	presets = m
+	t.Cleanup(func() { presets = old })
+}
+
+func TestPresetFileRefused(t *testing.T) {
+	const rule = `{"host": "h.test", "methods": ["GET"], "pathPrefix": "/"`
+	usePresets(t, map[string]string{
+		"misspelt":   `{"rule": [` + rule + `}]}`,
+		"two-values": `{"rules": []} {}`,
+		"sender":     `{"rules": [` + rule + `, "sender": "agent"}]}`,
+		"credential": `{"rules": [` + rule + `, "credential": "c"}]}`,
+	})
+	for name, want := range map[string]string{
+		"misspelt":   `unknown field "rule"`,
+		"two-values": "more than one JSON value",
+		"sender":     "always the agent",
+		"credential": "clam.json names it",
+		"none":       "no such preset; clam has credential, misspelt, sender, two-values",
+	} {
+		_, err := presetUse{Name: name, Credential: "x"}.rules(nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", name, err, want)
+		}
+	}
+}
+
+// TestPresetRepoEscaped has a repository's name stay inside each rule's path,
+// whatever it holds.
+func TestPresetRepoEscaped(t *testing.T) {
+	for _, name := range []string{`a/b","host":"evil.test`, `a/b\`, `a/b"}]}`} {
+		rules, err := presetUse{Name: "github-read"}.rules(&github.Repo{Name: name})
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		for _, r := range rules {
+			if r.Host != "api.github.com" || !strings.HasPrefix(r.PathPrefix, "/repos/"+name+"/") {
+				t.Errorf("%q: rule %+v", name, r)
+			}
+		}
+	}
+}
+
+// TestMCPLoginPreset has a login read a config whose presets want -repo.
+func TestMCPLoginPreset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clam.json")
+	if err := os.WriteFile(path, []byte(`{
+		"presets": [{"name": "github-read"}],
+		"mcpServers": {"open": {"type": "http", "url": "https://open.test/mcp"}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := mcpLogin(context.Background(), path, "open", keysFrom(nil, nil, noAsk))
+	if err == nil || !strings.Contains(err.Error(), "MCP server open: no oauth") {
+		t.Errorf("%v, want no oauth", err)
 	}
 }

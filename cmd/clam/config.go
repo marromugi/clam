@@ -54,7 +54,7 @@ type config struct {
 	// Schema is the JSON Schema an editor checks the file with.
 	Schema string `json:"$schema"`
 	// MCPServers are the MCP servers the agent's harness is told of, by name.
-	MCPServers map[string]mcpServer `json:"mcpServers"`
+	MCPServers mcpServers `json:"mcpServers"`
 }
 
 // mcpServer is an MCP server of clam.json: its "type" picks which kind it
@@ -71,13 +71,33 @@ func (mcpServer) kinds() map[string]any {
 func (s *mcpServer) UnmarshalJSON(b []byte) error {
 	v, err := readKind(b, s.kinds())
 	if err != nil {
-		return fmt.Errorf("MCP server: %w", err)
+		return err
 	}
 	switch v := v.(type) {
 	case *httpServer:
 		s.HTTP = v
 	case *stdioServer:
 		s.Stdio = v
+	}
+	return nil
+}
+
+// mcpServers are clam.json's MCP servers, by name. An error reading one
+// names it.
+type mcpServers map[string]mcpServer
+
+func (m *mcpServers) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*m = mcpServers{}
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		var s mcpServer
+		if err := s.UnmarshalJSON(raw[name]); err != nil {
+			return fmt.Errorf("MCP server %s: %w", name, err)
+		}
+		(*m)[name] = s
 	}
 	return nil
 }
@@ -288,7 +308,7 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 		if err != nil {
 			return sandbox.Spec{}, nil, err
 		}
-		rules = append(slices.Clip(rules), more...)
+		rules = append(rules, more...)
 	}
 	spec.Allow(rules...)
 	if err := addCredentials(&spec, c.Credentials, getenv); err != nil {
