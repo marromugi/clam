@@ -34,6 +34,7 @@ bin/clam list                        # name, when made, what it takes of the dis
 bin/clam resume clam-1a2b3c4d        # start it again where it left off
 bin/clam shell clam-1a2b3c4d         # open a shell in it, in this terminal
 bin/clam delete clam-1a2b3c4d        # take it and what is in it away
+bin/clam delete                      # choose them from the list, then say yes
 bin/clam log clam-1a2b3c4d           # what it let out and was refused
 ```
 

@@ -129,6 +129,19 @@ func askYes(question string) (bool, error) {
 	return false, nil
 }
 
+// askNo asks question, where only a yes says yes.
+func askNo(question string) (bool, error) {
+	answer, err := terminal.ReadSecret(os.Stdin, os.Stderr, say.Question(question, "[y/N]"))
+	if err != nil {
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
+		return true, nil
+	}
+	return false, nil
+}
+
 // runHere runs a command in this terminal; what it prints goes to stderr,
 // clear of what clam prints.
 func runHere(ctx context.Context, name string, args ...string) error {
