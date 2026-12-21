@@ -155,10 +155,10 @@ func keptRecord(name string) (record, error) {
 
 // parseShell reads the arguments of `clam shell`: a kept sandbox's name
 // alone, or the options of a new sandbox, as `clam run` has them, with no
-// command.
+// command; none is a new sandbox with an empty workspace.
 func parseShell(args []string) (name string, o options, err error) {
 	switch {
-	case len(args) > 0 && strings.HasPrefix(args[0], "-") && !isHelp(args[0]):
+	case len(args) == 0 || strings.HasPrefix(args[0], "-") && !isHelp(args[0]):
 		o, err = parse("shell", args)
 		if err == nil {
 			o.shell = true
@@ -167,8 +167,6 @@ func parseShell(args []string) (name string, o options, err error) {
 			}
 		}
 		return "", o, err
-	case len(args) == 0:
-		return "", o, errors.New("which sandbox? `clam list` shows them; `clam shell -dir folder` or `clam shell -repo owner/name` makes a new one")
 	case isHelp(args[0]):
 		_, err = parse("shell", args[:1])
 		return "", o, err
