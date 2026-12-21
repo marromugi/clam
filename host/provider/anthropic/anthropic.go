@@ -4,6 +4,10 @@ package anthropic
 
 import (
 	"context"
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
 
 	"clam/host/credential"
 	"clam/host/sandbox"
@@ -57,6 +61,12 @@ func (k Key) Apply(spec *sandbox.Spec) error {
 	if err := spec.AddCredential(cred, k.Value); err != nil {
 		return err
 	}
+	spec.Allow(
+		// What the key's organization sets for Claude Code: without an answer
+		// it would run as if nothing were set.
+		Rule("GET", "/api/claude_code/settings"),
+		Rule("GET", "/api/claude_code/policy_limits"),
+	)
 	messages := Rule("POST", "/v1/messages")
 	messages.MessagesAPI = true
 	spec.Allow(messages)
@@ -78,4 +88,101 @@ func Renewed(r *credential.Renewer, first credential.Value) credential.Renewed {
 // GiveKey replaces the key s was started with.
 func GiveKey(ctx context.Context, s *sandbox.Sandbox, value string) error {
 	return sandbox.GiveSecret(ctx, s.Gateway, protocol.Secret{Credential: credentialName, Value: value})
+}
+
+// Env is what Claude Code is given for k, besides the route: the variable
+// that holds the stand-in the gateway replaces. A plan's token is sent with
+// the OAuth beta the API wants for one.
+func (k Key) Env() (route map[string]string, standIn string) {
+	if k.From == Plan {
+		return nil, PlanToken.Env
+	}
+	return nil, APIKey.Env
+}
+
+// AuthToken is the variable Claude Code sends as Authorization: Bearer.
+const AuthToken = "ANTHROPIC_AUTH_TOKEN"
+
+// GatewayCredential names a Gateway's token among a sandbox's credentials.
+const GatewayCredential = "clam-claude-gateway"
+
+// Gateway is a company's API gateway that speaks the Messages API, at
+// BaseURL, which may have a path. The gateway VM adds Value in Header, or as
+// Authorization: Bearer when Header is empty or Authorization.
+type Gateway struct {
+	BaseURL string
+	Header  string
+	Value   string
+}
+
+// GatewayKey is where a gateway's token is kept in the keychain.
+func GatewayKey(host string) credential.Key {
+	return credential.Key{What: "a token of the API gateway " + host, Name: "claude-gateway " + host}
+}
+
+// Where is g's host and its path, without a trailing /, as Apply takes them.
+func (g Gateway) Where() (host, base string, err error) {
+	u, err := url.Parse(g.BaseURL)
+	switch {
+	case err != nil:
+		return "", "", fmt.Errorf("baseUrl: %w", err)
+	case u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "":
+		return "", "", fmt.Errorf("baseUrl %q: want https://host/path, with no port, user, query or fragment", g.BaseURL)
+	case !policy.HostName(u.Hostname()):
+		return "", "", fmt.Errorf("baseUrl %q: want a host name in lower case", g.BaseURL)
+	case u.Hostname() == host:
+		return "", "", fmt.Errorf("baseUrl %q: the Claude API is the anthropic provider", g.BaseURL)
+	case u.RawPath != "" || strings.ContainsAny(u.Path, "%?#"):
+		return "", "", fmt.Errorf("baseUrl %q: want a path with no escapes", g.BaseURL)
+	}
+	base = strings.TrimSuffix(u.Path, "/")
+	if base != "" && path.Clean(base) != base {
+		return "", "", fmt.Errorf("baseUrl %q: want a clean path", g.BaseURL)
+	}
+	return u.Hostname(), base, nil
+}
+
+// bearer is whether g's token goes as Authorization: Bearer.
+func (g Gateway) bearer() bool { return g.Header == "" || strings.EqualFold(g.Header, "Authorization") }
+
+// Apply lets spec's agent call the Messages API at g, with g's token. A
+// request that has the servers behind it fetch, call or run something is
+// refused, as on the Claude API.
+func (g Gateway) Apply(spec *sandbox.Spec) error {
+	h, base, err := g.Where()
+	if err != nil {
+		return err
+	}
+	cred := policy.Credential{Name: GatewayCredential, Host: h, Kind: policy.Bearer}
+	if !g.bearer() {
+		// Claude Code also sends the stand-in as Authorization: Bearer.
+		cred.Kind, cred.Header, cred.Drop = policy.Header, g.Header, []string{"Authorization"}
+	}
+	if err := spec.AddCredential(cred, g.Value); err != nil {
+		return err
+	}
+	rule := func(method, path string) policy.Rule {
+		return policy.Rule{Host: h, Methods: []string{method}, PathPrefix: base + path, Credential: GatewayCredential}
+	}
+	messages := rule("POST", "/v1/messages")
+	messages.MessagesAPI = true
+	// Claude Code's check that the gateway answers.
+	spec.Allow(messages, rule("HEAD", "/api/hello"))
+	return nil
+}
+
+// Env is the route Claude Code is given for g, and the variable that holds
+// the stand-in: the one Claude Code sends in the header g's token goes in.
+func (g Gateway) Env() (route map[string]string, standIn string) {
+	standIn = AuthToken
+	if strings.EqualFold(g.Header, "x-api-key") {
+		standIn = APIKey.Env
+	}
+	return map[string]string{"ANTHROPIC_BASE_URL": g.BaseURL}, standIn
+}
+
+// Renewed is g's token as credential.Renew keeps it current with r, starting
+// with first.
+func (g Gateway) Renewed(r *credential.Renewer, first credential.Value) credential.Renewed {
+	return credential.Renewed{Name: GatewayCredential, Renewer: r, First: first}
 }

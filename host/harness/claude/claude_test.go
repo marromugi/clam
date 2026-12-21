@@ -21,7 +21,7 @@ import (
 func TestApplyKeyVariable(t *testing.T) {
 	for from, want := range map[anthropic.Source]string{anthropic.Console: "ANTHROPIC_API_KEY", anthropic.Helper: "ANTHROPIC_API_KEY", anthropic.Plan: "CLAUDE_CODE_OAUTH_TOKEN"} {
 		spec := sandbox.Spec{}
-		if err := (Claude{Key: anthropic.Key{Value: "sk-a", From: from}}).Apply(&spec); err != nil {
+		if err := (Claude{Provider: anthropic.Key{Value: "sk-a", From: from}}).Apply(&spec); err != nil {
 			t.Fatal(err)
 		}
 		var got []string
@@ -41,7 +41,7 @@ func TestApplyKeyVariable(t *testing.T) {
 
 func TestApply(t *testing.T) {
 	spec := sandbox.Spec{PidsMax: 1, MemoryMiB: 1}
-	c := Claude{Prompt: "fix it", Print: true, Push: true, Key: anthropic.Key{Value: "sk-a"}}
+	c := Claude{Prompt: "fix it", Print: true, Push: true, Provider: anthropic.Key{Value: "sk-a"}}
 	if err := c.Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestApply(t *testing.T) {
 			t.Errorf("the key in %q", s)
 		}
 	}
-	if (Claude{Print: true, Key: anthropic.Key{Value: "sk-a"}}).Apply(&sandbox.Spec{}) == nil {
+	if (Claude{Print: true, Provider: anthropic.Key{Value: "sk-a"}}).Apply(&sandbox.Spec{}) == nil {
 		t.Error("-p with no prompt accepted")
 	}
 }
@@ -102,7 +102,7 @@ func TestStartScript(t *testing.T) {
 		t.Errorf(".claude.json written over: %q", b)
 	}
 	var spec sandbox.Spec
-	if err := (Claude{Continue: true, Key: anthropic.Key{Value: "sk-a"}}).Apply(&spec); err != nil || spec.Command[5] != "continue" {
+	if err := (Claude{Continue: true, Provider: anthropic.Key{Value: "sk-a"}}).Apply(&spec); err != nil || spec.Command[5] != "continue" {
 		t.Errorf("Continue: command %q, %v", spec.Command, err)
 	}
 }
@@ -116,7 +116,7 @@ func TestApplyMCP(t *testing.T) {
 	if err := docs.Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
-	c := Claude{Prompt: "p", Print: true, Key: anthropic.Key{Value: "sk-a"}, MCP: []mcp.Remote{docs}}
+	c := Claude{Prompt: "p", Print: true, Provider: anthropic.Key{Value: "sk-a"}, MCP: []mcp.Remote{docs}}
 	if err := c.Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestApplyMCP(t *testing.T) {
 		t.Errorf("%q after --mcp-config would be read as another config", next)
 	}
 	var none sandbox.Spec
-	if err := (Claude{Key: anthropic.Key{Value: "sk-a"}}).Apply(&none); err != nil || slices.Contains(none.Command, "--mcp-config") {
+	if err := (Claude{Provider: anthropic.Key{Value: "sk-a"}}).Apply(&none); err != nil || slices.Contains(none.Command, "--mcp-config") {
 		t.Errorf("no servers: %q, %v", none.Command, err)
 	}
 }

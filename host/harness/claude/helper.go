@@ -27,6 +27,7 @@ import (
 type Helper struct {
 	command string
 	ttl     time.Duration // how long a key is used before the next is asked for
+	what    string        // what the user knows the command as
 }
 
 const (
@@ -42,11 +43,30 @@ const managedSettings = "/Library/Application Support/ClaudeCode/managed-setting
 // that has one. A project's own settings are never among them: they would have
 // a repository run commands on the host.
 func SettingsFiles(getenv func(string) string) []string {
-	dir := getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		dir = filepath.Join(getenv("HOME"), ".claude")
+	return []string{managedSettings, filepath.Join(ConfigDir(getenv), "settings.json")}
+}
+
+// ConfigDir is the host's ~/.claude, or where CLAUDE_CONFIG_DIR moves it.
+func ConfigDir(getenv func(string) string) string {
+	if dir := getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
 	}
-	return []string{managedSettings, filepath.Join(dir, "settings.json")}
+	return filepath.Join(getenv("HOME"), ".claude")
+}
+
+// SettingsHelper is the apiKeyHelper of files, as KeyHelper finds one, or
+// nil when none has one.
+func SettingsHelper(files []string, getenv func(string) string) (*Helper, error) {
+	return findHelper(files, getenv)
+}
+
+// Command is a command, not Claude Code's apiKeyHelper, that prints a token
+// lasting ttl, or the default when ttl is 0. what names it to the user.
+func Command(command string, ttl time.Duration, what string) *Helper {
+	if ttl == 0 {
+		ttl = defaultTTL
+	}
+	return &Helper{command: command, ttl: max(ttl, time.Second), what: what}
 }
 
 // findHelper returns the helper of files, or nil when none has one.
@@ -84,7 +104,7 @@ func findHelper(files []string, getenv func(string) string) (*Helper, error) {
 
 // newHelper is one whose keys last ms milliseconds; "" is the default.
 func newHelper(command, ms string) (*Helper, error) {
-	h := &Helper{command: command, ttl: defaultTTL}
+	h := &Helper{command: command, ttl: defaultTTL, what: "apiKeyHelper"}
 	if ms != "" {
 		n, err := strconv.ParseUint(ms, 10, 31)
 		if err != nil {
@@ -128,14 +148,14 @@ func (h *Helper) run(ctx context.Context, show io.Writer, attr *syscall.SysProcA
 		if s := strings.TrimSpace(said.String()); s != "" {
 			err = fmt.Errorf("%w: %.300q", err, s)
 		}
-		return "", fmt.Errorf("apiKeyHelper: %w", err)
+		return "", fmt.Errorf("%s: %w", h.what, err)
 	}
 	key := strings.TrimSpace(out.String())
 	if len(key) > maxKey {
-		return "", fmt.Errorf("apiKeyHelper printed %d bytes: want a key", len(key))
+		return "", fmt.Errorf("%s printed %d bytes: want a key", h.what, len(key))
 	}
 	if err := (protocol.Secret{Value: key}).Validate(); err != nil {
-		return "", fmt.Errorf("apiKeyHelper printed no key: %w", err)
+		return "", fmt.Errorf("%s printed no key: %w", h.what, err)
 	}
 	return key, nil
 }
@@ -148,7 +168,7 @@ func (h *Helper) Get(ctx context.Context, refused string) (credential.Value, err
 		return credential.Value{}, err
 	}
 	if key == refused {
-		return credential.Value{}, errors.New("apiKeyHelper printed the key that was refused")
+		return credential.Value{}, fmt.Errorf("%s printed the key that was refused", h.what)
 	}
 	return h.value(key), nil
 }
@@ -177,7 +197,13 @@ func (h *Helper) renewer() *credential.Renewer {
 // Renewed is the API key as credential.Renew keeps it current, from key,
 // which the helper printed last.
 func (h *Helper) Renewed(key string) credential.Renewed {
-	return anthropic.Renewed(h.renewer(), h.value(key))
+	return h.RenewedAs(key, anthropic.Renewed)
+}
+
+// RenewedAs is the credential as renewed makes it, kept current by h, from
+// key, which h printed last.
+func (h *Helper) RenewedAs(key string, renewed func(*credential.Renewer, credential.Value) credential.Renewed) credential.Renewed {
+	return renewed(h.renewer(), h.value(key))
 }
 
 // KeyHelper is where the API key comes from, or nil when that is the

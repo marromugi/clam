@@ -340,24 +340,16 @@ func start(o options) (code int, err error) {
 	}
 
 	var spec sandbox.Spec
-	var helper *claude.Helper // nil when the key is one that stays
 	var stdout flusher
 	var waiting string // the step until the command shows something
 	if o.claude != nil {
-		if helper, err = claude.KeyHelper(o.helper, claude.SettingsFiles(os.Getenv), os.Getenv); err != nil {
-			return failed, err
-		}
-		if helper != nil {
-			say.Note("Running apiKeyHelper for the API key")
-			if o.claude.Key.Value, err = helper.First(); err != nil {
-				return failed, err
-			}
-			o.claude.Key.From = anthropic.Helper
-		} else if o.claude.Key, err = claudeKey(userKeys()); err != nil {
-			return failed, err
-		}
-		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
-		stdout = &progress{w: os.Stdout, plan: o.claude.Key.From == anthropic.Plan}
+		helper := keyHelper{Flag: o.helper, Find: func() (*claude.Helper, error) {
+			return claude.KeyHelper(o.helper, claude.SettingsFiles(os.Getenv), os.Getenv)
+		}}
+		var p claude.Provider
+		spec, p, err = claudeSpecFrom(o.config, o.repo, *o.claude, helper, userKeys())
+		k, ok := p.(anthropic.Key)
+		stdout = &progress{w: os.Stdout, plan: ok && k.From == anthropic.Plan}
 		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
 		spec, err = agySpec(o.config, o.repo, *o.agy, userKeys())
@@ -457,14 +449,10 @@ func start(o options) (code int, err error) {
 		}
 	}()
 	defer startKeeps(ctx, func(ctx context.Context, sec protocol.Secret) error { return sandbox.GiveSecret(ctx, s.Gateway, sec) }, spec.Keep)()
-	renewed := spec.Renew
-	if helper != nil {
-		renewed = append(renewed, helper.Renewed(o.claude.Key.Value))
-	}
-	if len(renewed) > 0 {
+	if len(spec.Renew) > 0 {
 		renewing, end := context.WithCancel(ctx)
 		defer end()
-		go credential.Renew(renewing, sandbox.Secrets{VM: s.Gateway}, renewed)
+		go credential.Renew(renewing, sandbox.Secrets{VM: s.Gateway}, spec.Renew)
 	}
 	if shown != nil {
 		err = show(ctx, s, shown)

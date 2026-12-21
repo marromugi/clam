@@ -291,7 +291,7 @@ func TestControlRefuses(t *testing.T) {
 // Claude Code sends, with the OAuth beta Claude Code asks for.
 func TestMessagesAPIPlan(t *testing.T) {
 	spec := sandbox.Spec{}
-	if err := (claude.Claude{Prompt: "p", Key: anthropic.Key{Value: "sk-ant-oat-real", From: anthropic.Plan}}).Apply(&spec); err != nil {
+	if err := (claude.Claude{Prompt: "p", Provider: anthropic.Key{Value: "sk-ant-oat-real", From: anthropic.Plan}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	rule, credential := spec.Rules[0], spec.Credentials[0]
@@ -324,7 +324,7 @@ func TestMessagesAPIPlan(t *testing.T) {
 // key and the API's own headers, and not when they would have the API fetch.
 func TestMessagesAPI(t *testing.T) {
 	spec := sandbox.Spec{}
-	if err := (claude.Claude{Prompt: "p", Key: anthropic.Key{Value: "sk-real"}}).Apply(&spec); err != nil {
+	if err := (claude.Claude{Prompt: "p", Provider: anthropic.Key{Value: "sk-real"}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	// The test's upstream has its own name.

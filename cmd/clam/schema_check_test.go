@@ -108,6 +108,22 @@ func TestSchemaExamples(t *testing.T) {
 		"an API that makes secrets":    `{"gcloud": {"apis": ["iamcredentials"]}}`,
 		"an API as a host":             `{"gcloud": {"apis": ["storage.googleapis.com"]}}`,
 		"an API twice":                 `{"gcloud": {"apis": ["storage", "storage"]}}`,
+		"credential's drop":            `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "drop": ["Authorization"]}]}`,
+		"provider of no type":          `{"claude": {"provider": {"baseUrl": "https://llm.corp.test"}}}`,
+		"provider of a type unknown":   `{"claude": {"provider": {"type": "vertex", "project": "p", "region": "global"}}}`,
+		"anthropic with a baseUrl":     `{"claude": {"provider": {"type": "anthropic", "baseUrl": "https://llm.corp.test"}}}`,
+		"gateway with no token":        `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test"}}}`,
+		"gateway over http":            `{"claude": {"provider": {"type": "gateway", "baseUrl": "http://llm.corp.test", "token": {"fromEnv": "T"}}}}`,
+		"gateway with a port":          `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test:8443", "token": {"fromEnv": "T"}}}}`,
+		"gateway with a query":         `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test/a?b=c", "token": {"fromEnv": "T"}}}}`,
+		"gateway host in upper case":   `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://LLM.corp.test", "token": {"fromEnv": "T"}}}}`,
+		"gateway header not a name":    `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "header": "x key", "token": {"fromEnv": "T"}}}}`,
+		"gateway token from two":       `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"fromEnv": "T", "from": "keychain"}}}}`,
+		"gateway token from unknown":   `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"from": "vault"}}}}`,
+		"gateway command from env":     `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"fromEnv": "T", "command": "x"}}}}`,
+		"gateway ttl from keychain":    `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"from": "keychain", "ttlMs": 1000}}}}`,
+		"gateway ttl below 0":          `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"from": "command", "ttlMs": -1}}}}`,
+		"managed settings empty":       `{"claude": {"managedSettings": ""}}`,
 	} {
 		if !json.Valid([]byte(c)) {
 			t.Fatalf("%s: not JSON", name)

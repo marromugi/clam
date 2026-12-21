@@ -5,12 +5,13 @@ package claude
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
 	"clam/host/mcp"
-	"clam/host/provider/anthropic"
 	"clam/host/sandbox"
 	"clam/policy"
 )
@@ -27,9 +28,17 @@ type Claude struct {
 	Print bool
 	// Model is what --model takes; empty is Claude Code's default.
 	Model string
-	// Key is what Claude Code calls the Claude API with. It stays in the gateway
-	// VM.
-	Key anthropic.Key
+	// Provider is how Claude Code reaches a model: anthropic.Key or
+	// anthropic.Gateway. Its credential stays in the gateway VM.
+	Provider Provider
+	// Managed is the team's managed settings, a JSON object, or nil; Apply
+	// adds the env the route needs.
+	Managed []byte
+	// ManagedClaudeMd is the team's CLAUDE.md, or nil.
+	ManagedClaudeMd []byte
+	// UserConfig is what UserConfig took from the host's ~/.claude, copied
+	// over the agent's own at each start; nil copies nothing.
+	UserConfig map[string]sandbox.File
 	// Push tells Claude Code that its work is pushed once it ends, as
 	// gitrepo.Repo does with a Branch.
 	Push bool
@@ -60,6 +69,7 @@ const claudeState = `{"hasCompletedOnboarding": true, "bypassPermissionsModeAcce
 // conversation, it resumes the latest by its id: --continue finds none made
 // with --print.
 var startScript = `[ -e "$HOME/.claude.json" ] || printf %s "$1" > "$HOME/.claude.json"
+` + copyScript + `
 last=
 if [ "$2" = continue ]; then
 	last=$(ls -t "$HOME"/.claude/projects/` + projectFolder + `/*.jsonl 2>/dev/null | head -n 1)
@@ -76,32 +86,75 @@ var projectFolder = strings.ReplaceAll(sandbox.Workspace, "/", "-")
 // claudeKey stands for the key in the agent VM: Claude Code wants one.
 const claudeKey = "in-the-gateway"
 
+// Provider is how Claude Code reaches a model.
+type Provider interface {
+	// Apply lets spec's agent reach the model, with the credential added by
+	// the gateway.
+	Apply(spec *sandbox.Spec) error
+	// Env is the route of Env's routes the provider sets, and the variable
+	// that holds the stand-in the gateway replaces.
+	Env() (route map[string]string, standIn string)
+}
+
+// routes are the variables that pick where Claude Code sends its requests.
+// Those a provider does not set are set empty, which Claude Code takes for
+// unset, so no settings file can choose another route.
+var routes = []string{
+	"ANTHROPIC_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",
+	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_VERTEX",
+}
+
+// fixedEnv is what Claude Code always runs with.
+var fixedEnv = map[string]string{
+	"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+	"DISABLE_UPDATES":                          "1",
+	"USE_BUILTIN_RIPGREP":                      "0", // Alpine's own
+}
+
+// env is what clam sets for Claude Code with route: in its process's
+// environment and in the managed settings, which every other settings file
+// gives way to.
+func env(route map[string]string) map[string]string {
+	out := maps.Clone(fixedEnv)
+	for _, name := range routes {
+		out[name] = route[name]
+	}
+	return out
+}
+
 // Apply makes spec's command c, and lets spec's agent reach the model.
 func (c Claude) Apply(spec *sandbox.Spec) error {
 	if c.Print && c.Prompt == "" {
 		return errors.New("no prompt")
 	}
-	spec.Allow(
-		// What the key's organization sets for Claude Code: without an answer
-		// it would run as if nothing were set.
-		anthropic.Rule("GET", "/api/claude_code/settings"),
-		anthropic.Rule("GET", "/api/claude_code/policy_limits"),
-	)
-	if err := c.Key.Apply(spec); err != nil {
+	if c.Provider == nil {
+		return errors.New("no provider")
+	}
+	if err := c.Provider.Apply(spec); err != nil {
 		return err
 	}
-	// Claude Code sends the stand-in as it would the key, which the gateway
-	// replaces: a plan's token only with the OAuth beta the API wants for one.
-	keyEnv := anthropic.APIKey.Env
-	if c.Key.From == anthropic.Plan {
-		keyEnv = anthropic.PlanToken.Env
+	route, standIn := c.Provider.Env()
+	set := env(route)
+	for _, v := range spec.Env {
+		name, _, _ := strings.Cut(v, "=")
+		if _, ok := set[name]; ok || name == standIn {
+			return fmt.Errorf("env %s: clam sets it for Claude Code", name)
+		}
 	}
-	spec.Env = append(slices.Clip(spec.Env),
-		keyEnv+"="+claudeKey,
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-		"DISABLE_UPDATES=1",
-		"USE_BUILTIN_RIPGREP=0", // Alpine's own
-	)
+	// Claude Code sends the stand-in as it would the credential, which the
+	// gateway replaces.
+	spec.Env = append(slices.Clip(spec.Env), standIn+"="+claudeKey)
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		spec.Env = append(spec.Env, name+"="+set[name])
+	}
+	managed, err := managedFiles(c.Managed, c.ManagedClaudeMd, set)
+	if err != nil {
+		return err
+	}
+	spec.ReadOnly = append(slices.Clip(spec.ReadOnly), sandbox.ReadOnlyDir{Path: ManagedDir, Files: managed})
+	if c.UserConfig != nil {
+		spec.ReadOnly = append(spec.ReadOnly, sandbox.ReadOnlyDir{Path: userConfigDir, Files: c.UserConfig})
+	}
 	cont := ""
 	if c.Continue {
 		cont = "continue"

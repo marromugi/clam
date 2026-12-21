@@ -66,6 +66,8 @@ type config struct {
 	Tools []string `json:"tools"`
 	// Gcloud is what the tool gcloud may call.
 	Gcloud gcloudConfig `json:"gcloud"`
+	// Claude is what `clam claude` gives Claude Code; nothing else reads it.
+	Claude claudeConfig `json:"claude"`
 }
 
 type gcloudConfig struct {
@@ -96,6 +98,7 @@ func toolNames() []string {
 type unkeyed struct {
 	remotes []remote
 	tools   []tool.Tool
+	claude  claudeConfig
 }
 
 // tools are the knownTools c names.
@@ -336,6 +339,9 @@ type envCredential struct {
 	// HoldSeconds is refused when present: clam sets it, on a credential it
 	// renews.
 	HoldSeconds *int `json:"holdSeconds"`
+	// Drop is refused when present: clam sets it, on a credential whose
+	// sender sends a stand-in in another header.
+	Drop *[]string `json:"drop"`
 }
 
 // readConfig reads r into a spec that lacks what the command line gives, and
@@ -397,7 +403,10 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 	if err := c.addStdio(&spec, getenv); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
 	}
-	return spec, unkeyed{remotes, tools}, nil
+	if err := c.Claude.check(); err != nil {
+		return sandbox.Spec{}, unkeyed{}, fmt.Errorf("claude: %w", err)
+	}
+	return spec, unkeyed{remotes, tools, c.Claude}, nil
 }
 
 // readJSON reads r, one JSON value, into v. A field v lacks is refused, as a
@@ -459,6 +468,9 @@ func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string)
 		if cr.HoldSeconds != nil {
 			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
 		}
+		if cr.Drop != nil {
+			return fmt.Errorf("credential %q: drop: set by clam for a credential of its own, never in clam.json", cr.Name)
+		}
 		value := getenv(cr.FromEnv)
 		if cr.FromEnv == "" || value == "" {
 			return fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
@@ -490,18 +502,30 @@ func envOf(env map[string]string, home string) ([]string, error) {
 }
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
-// empty, with what Claude Code needs. Its key is c's, else one of ks.
+// empty, with what Claude Code needs. Its provider is c's, else the config's,
+// with its credential from ks.
 func claudeSpec(path string, repo *gitrepo.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
+	spec, _, err := claudeSpecFrom(path, repo, c, noHelper, ks)
+	return spec, err
+}
+
+// claudeSpecFrom is claudeSpec, with the Claude API's key from helper when it
+// finds one, and the provider it chose.
+func claudeSpecFrom(path string, repo *gitrepo.Repo, c claude.Claude, helper keyHelper, ks credential.Keys) (sandbox.Spec, claude.Provider, error) {
 	c.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
+	spec, err := agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote, cc claudeConfig) (err error) {
 		c.MCP = remotes
-		if c.Key.Value == "" {
-			if c.Key, err = claudeKey(ks); err != nil {
+		if c.Provider == nil {
+			if c.Provider, err = cc.provider(spec, helper, ks); err != nil {
 				return err
 			}
 		}
+		if err := cc.files(&c, filepath.Dir(path), ks.Getenv); err != nil {
+			return err
+		}
 		return c.Apply(spec)
 	})
+	return spec, c.Provider, err
 }
 
 // claudeKey is a key of ks for Claude Code: an API key before a plan's token,
@@ -536,7 +560,7 @@ func claudeKey(ks credential.Keys) (anthropic.Key, error) {
 // empty, with what agy needs. Its key is one of ks.
 func agySpec(path string, repo *gitrepo.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
 	a.Push = repo != nil && repo.Branch != ""
-	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
+	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote, _ claudeConfig) (err error) {
 		a.MCP = remotes
 		if a.Key.Value, err = ks.Get(google.APIKey, true); err != nil {
 			return err
@@ -547,12 +571,12 @@ func agySpec(path string, repo *gitrepo.Repo, a antigravity.Agy, ks credential.K
 
 // agentSpec is configSpec with an agent's command as apply makes it, told of
 // the config's remote MCP servers, and repo's token where the config says.
-func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote) error) (sandbox.Spec, error) {
-	spec, remotes, err := configSpec(path, image, repo, ks)
+func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote, claudeConfig) error) (sandbox.Spec, error) {
+	spec, remotes, cc, err := configSpecOf(path, image, repo, ks)
 	if err != nil {
 		return spec, err
 	}
-	if err := apply(&spec, remotes); err != nil || repo == nil {
+	if err := apply(&spec, remotes, cc); err != nil || repo == nil {
 		return spec, err
 	}
 	return spec, useRepoToken(&spec, repo, ks)
@@ -561,6 +585,12 @@ func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply
 // configSpec is the config at path, which may be empty, with image as the
 // default, and its remote MCP servers' and tools' keys from ks.
 func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
+	spec, remotes, _, err := configSpecOf(path, image, repo, ks)
+	return spec, remotes, err
+}
+
+// configSpecOf is configSpec, with the config's claude.
+func configSpecOf(path, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, claudeConfig, error) {
 	var spec sandbox.Spec
 	var u unkeyed
 	var err error
@@ -570,7 +600,7 @@ func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (san
 		spec, u, err = openConfig(path, image, repo, ks.Getenv)
 	}
 	if err != nil {
-		return spec, nil, err
+		return spec, nil, claudeConfig{}, err
 	}
 	remotes, err := useMCP(&spec, u.remotes, ks)
 	if err == nil {
@@ -579,7 +609,7 @@ func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (san
 	if err != nil && path != "" {
 		err = fmt.Errorf("%s: %w", path, err)
 	}
-	return spec, remotes, err
+	return spec, remotes, u.claude, err
 }
 
 func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {

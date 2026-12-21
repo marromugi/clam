@@ -406,7 +406,7 @@ func TestClaude(t *testing.T, b backend.Backend, image string) {
 	if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := (claude.Claude{Prompt: "hello", Print: true, Key: anthropic.Key{Value: key}}).Apply(&spec); err != nil {
+	if err := (claude.Claude{Prompt: "hello", Print: true, Provider: anthropic.Key{Value: key}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	spec.Command = append([]string{"/bin/sh", "-c", `env
