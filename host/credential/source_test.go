@@ -87,7 +87,7 @@ func (g *gateway) refused(name string) {
 }
 
 func renewer(s credential.Source, t *testing.T) *credential.Renewer {
-	return &credential.Renewer{Source: s, What: "test", Say: func(m string) { t.Log(m) }, Ahead: time.Minute, Apart: 300 * time.Millisecond}
+	return &credential.Renewer{Source: s, Failed: func(err error, _ bool) { t.Log(err) }, Ahead: time.Minute, Apart: 300 * time.Millisecond}
 }
 
 func first(t *testing.T, s credential.Source) credential.Value {
@@ -185,7 +185,7 @@ func TestFailingSource(t *testing.T) {
 	var mu sync.Mutex
 	var said []string
 	r := renewer(s, t)
-	r.Say = func(m string) { mu.Lock(); said = append(said, m); mu.Unlock() }
+	r.Failed = func(err error, again bool) { mu.Lock(); said = append(said, fmt.Sprint(err, again)); mu.Unlock() }
 	given := make(chan string, 10)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -211,7 +211,7 @@ func TestFailingSource(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(said) == 0 || said[0] != "test: helper failed" {
+	if len(said) < 2 || said[0] != "helper failed false" || said[1] != "helper failed true" {
 		t.Errorf("said %q", said)
 	}
 }
@@ -245,5 +245,60 @@ func TestRenewAt(t *testing.T) {
 	}
 	if got := (credential.Value{Secret: "x"}).RenewAt(time.Minute); !got.IsZero() {
 		t.Errorf("no expiry: %v", got)
+	}
+}
+
+// With no Ahead, as for a key that lasts a fixed time, a value is renewed as
+// it expires and not before.
+func TestRenewAtExpiry(t *testing.T) {
+	s := &source{life: 600 * time.Millisecond}
+	v := first(t, s)
+	r := renewer(s, t)
+	r.Ahead = 0
+	given := make(chan time.Time, 10)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go r.Keep(ctx, v, func(context.Context, string) error { given <- time.Now(); return nil })
+	select {
+	case at := <-given:
+		if at.Before(v.Expires) {
+			t.Errorf("renewed %v before it expired", v.Expires.Sub(at))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("not renewed")
+	}
+}
+
+// A value the gateway could not take is a failed renewal: tried again after
+// Retry, and given then.
+func TestGiveFails(t *testing.T) {
+	s := &source{life: 200 * time.Millisecond}
+	v := first(t, s)
+	r := renewer(s, t)
+	r.Ahead, r.Retry = 0, 100*time.Millisecond
+	var failures []bool
+	r.Failed = func(_ error, again bool) { failures = append(failures, again) }
+	given := make(chan string, 10)
+	tries := 0
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go r.Keep(ctx, v, func(_ context.Context, v string) error {
+		if tries++; tries == 1 {
+			return errors.New("no gateway")
+		}
+		given <- v
+		return nil
+	})
+	select {
+	case got := <-given:
+		if got != "v3" {
+			t.Errorf("given %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("not tried again")
+	}
+	cancel()
+	if !slices.Equal(failures, []bool{false}) {
+		t.Errorf("failures %v", failures)
 	}
 }

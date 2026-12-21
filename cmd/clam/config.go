@@ -171,11 +171,7 @@ func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, 
 		}
 		out = append(out, r.Remote)
 	}
-	if renewed := mcp.Renewing(out); len(renewed) > 0 {
-		spec.Renew = append(spec.Renew, func(ctx context.Context, s *sandbox.Sandbox) {
-			credential.Renew(ctx, sandbox.Secrets{VM: s.Gateway}, renewed)
-		})
-	}
+	spec.Renew = append(spec.Renew, mcp.Renewing(out)...)
 	return out, nil
 }
 

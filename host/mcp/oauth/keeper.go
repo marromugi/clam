@@ -192,7 +192,10 @@ func (k *Keeper) Get(ctx context.Context, refused string) (credential.Value, err
 // Apart and Say are read the first time it is asked for.
 func (k *Keeper) Renewer() *credential.Renewer {
 	k.renewerOnce.Do(func() {
-		k.r = &credential.Renewer{Source: k, What: "MCP server " + k.Name, Say: k.Say, Ahead: k.Ahead, Apart: k.Apart}
+		k.r = &credential.Renewer{
+			Source: k, Ahead: k.Ahead, Apart: k.Apart,
+			Failed: func(err error, _ bool) { k.Say(fmt.Sprintf("MCP server %s: %v", k.Name, err)) },
+		}
 	})
 	return k.r
 }

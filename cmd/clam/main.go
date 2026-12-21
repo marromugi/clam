@@ -68,6 +68,7 @@ import (
 
 	hostaudit "clam/host/audit"
 	"clam/host/backend/applecontainer"
+	"clam/host/credential"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
@@ -435,17 +436,14 @@ func start(o options) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
-	if len(spec.Renew) > 0 {
+	renewed := spec.Renew
+	if helper != nil {
+		renewed = append(renewed, helper.Renewed(o.claude.Key.Value))
+	}
+	if len(renewed) > 0 {
 		renewing, end := context.WithCancel(ctx)
 		defer end()
-		for _, renew := range spec.Renew {
-			go renew(renewing, s)
-		}
-	}
-	if helper != nil {
-		refreshing, end := context.WithCancel(ctx)
-		defer end()
-		go helper.Refresh(refreshing, func(ctx context.Context, key string) error { return anthropic.GiveKey(ctx, s, key) })
+		go credential.Renew(renewing, sandbox.Secrets{VM: s.Gateway}, renewed)
 	}
 	if shown != nil {
 		err = show(ctx, s, shown)

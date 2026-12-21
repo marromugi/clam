@@ -46,7 +46,7 @@ type Source interface {
 | --- | --- | --- | --- |
 | 固定 | clam の環境変数、なければキーチェーン（`credential.Keys`） | しない | `credential.Static` |
 | clam の OAuth | キーチェーンに置いたトークン。refresh token で更新し、だめならブラウザで承認 | する | `oauth.Keeper` |
-| ホストのコマンド | ホストで動かすコマンドの出力 | する | 手順 2 の `git-credential` が最初 |
+| ホストのコマンド | ホストで動かすコマンドの出力 | する | Claude Code の apiKeyHelper（`claude.Helper`）。手順 2 の `git-credential` |
 
 固定の値は拒まれても新しくならないので、`Get` に `refused` として自分の値を渡されたらエラーを返す。
 
@@ -54,14 +54,17 @@ type Source interface {
 
 更新する出どころを持つ資格情報は、サンドボックスが動いている間 `credential.Renewer` が新しく保つ。
 
-- 期限のある値は `RenewAt` に更新する。期限の `Ahead`（既定 5 分）前、または発行から期限までの半分のうち、早い方。
-- ゲートウェイから「拒まれた」と聞いたら、すぐ `Get(ctx, 拒まれた値)` で更新する。続けて聞いたら、前の更新から `Apart`（既定 1 分）空ける。
-- 更新に失敗したら、`Apart` 後にもう一度試す。拒まれて始めた更新は、成功するまで拒まれたものとして試す。
-- 値が変わったときだけゲートウェイに渡す。
+- 期限のある値は `RenewAt` に更新する。期限の `Ahead` 前、または発行から期限までの半分のうち、早い方。`Ahead` が 0 なら期限ちょうど。
+- 決まった時間ごとに更新する出どころ（apiKeyHelper）は、`Get` が返す値の期限を「今 + その時間」にし、`Ahead` を 0 にする。出どころが期限を知っていれば（OAuth、`password_expiry_utc`）それを使う。
+- ゲートウェイから「拒まれた」と聞いたら、すぐ `Get(ctx, 拒まれた値)` で更新する。続けて聞いたら、前の更新から `Apart` 空ける。
+- 更新に失敗したら、`Retry`（0 なら `Apart`）後にもう一度試す。それまでは前の値のまま。拒まれて始めた更新は、`Apart` 後に、成功するまで拒まれたものとして試す。
+- 値を得たら、毎回ゲートウェイに渡す。渡せなかったら、更新の失敗として扱う。
+- 失敗は `Failed` に伝える。続けての失敗かどうかも伝えるので、毎回言うか最初だけ言うかは使う側が決める。
+- 時間は壁時計で測る。Mac が眠っている間も進むので、起きたときに期限が過ぎていればすぐ更新する。
 
 ゲートウェイとのやりとりは `credential.Renew` が、サンドボックス 1 つにつき 1 本で受け持つ。
 
-- 更新されるすべての資格情報（`credential.Renewed`。資格情報の名前、`Renewer`、最初の値）をまとめて受け取る。拒まれた名前を聞くのはこの 1 本だけなので、出どころの種類が増えても 1 本のまま。
+- 更新されるすべての資格情報（`credential.Renewed`。資格情報の名前、`Renewer`、最初の値）をまとめて受け取る。設定から作るものは `sandbox.Spec.Renew` に入れ、`clam` はサンドボックスが動き出したら、それに apiKeyHelper の鍵を足して `credential.Renew` を 1 本動かす。拒まれた名前を聞くのはこの 1 本だけなので、出どころの種類が増えても 1 本のまま。
 - 新しい値は制御ストリームで渡す（`sandbox.GiveSecret`）。ゲートウェイは受け取りを監査の記録に残してから使う。残せなければ使わない（`docs/audit-log.md`）。
 - 拒まれた名前を聞く（`sandbox.Refused`）。ゲートウェイが言うのは名前だけで、ホストはそのサンドボックスに渡した資格情報の名前にだけ応じる。知らない名前は 1 度だけログに書き、何もしない。聞くのは 1 秒に 1 回まで。
 
@@ -72,7 +75,7 @@ type Source interface {
 判定: 資格情報に `holdSeconds` があれば、その資格情報を付けた rule のリクエストは、相手が 401 を返したときに待たせる。rule の種類は問わない。
 
 - 待たせる間に、資格情報の名前をホストに伝え、新しい値が来たら送り直す。送るたびに `decision` を記録する。送り主が先に去れば送り直さない。
-- `holdSeconds` はホストだけが付ける。付けるのは、更新する出どころを持ち、`credential.Renew` に渡す資格情報だけ。clam.json の `credentials` には書けない（書けば設定の読み込みで拒む）。直らない値でリクエストを待たせても、時間が過ぎるだけだから。
+- `holdSeconds` はホストだけが付ける。付けるのは、更新する出どころを持ち、`credential.Renew` に渡す資格情報のうち、拒まれたら更新すると決めたものだけ。clam.json の `credentials` には書けない（書けば設定の読み込みで拒む）。直らない値でリクエストを待たせても、時間が過ぎるだけだから。
 - 長さは出どころが更新にかかる時間で決める。ユーザーがブラウザで承認する OAuth は 240 秒（`mcp.HoldSeconds`）。
 - grant で通るリクエストには資格情報が付かないので、待たない。
 
@@ -87,6 +90,13 @@ type Source interface {
 
 `mcp` rule が 401 を送り主に返さないこと自体（待たせない資格情報でも）は、この判定とは別で、今のまま。
 
+### Claude API の鍵は待たせない
+
+apiKeyHelper の鍵（`clam-anthropic`）には `holdSeconds` を付けない。401 は今と同じく Claude Code に返る。
+
+- 鍵は決まった時間ごとに更新されるので、拒まれた鍵もその時間のうちに替わる。
+- 拒まれたら更新して送り直す方が早いが、1 分かかりうるコマンドの間、モデルへのリクエストを止めることになる。変えるなら別に決める。
+
 ## MCP の OAuth の当てはめ
 
 | 枠組み | MCP の OAuth |
@@ -99,7 +109,19 @@ type Source interface {
 | 付け方 | bearer、または clam.json の `header` |
 | `holdSeconds` | `mcp.HoldSeconds`（240） |
 
-動きは今と変わらない。
+## apiKeyHelper の当てはめ
+
+| 枠組み | apiKeyHelper |
+| --- | --- |
+| `Source` | `claude.Helper`。`Get` はコマンドを自分のセッション（Setsid）で動かし、1 分で切る。サンドボックスの端末に触れない |
+| 最初の値 | `Helper.First`。サンドボックスを作る前に、stderr をユーザーに見せて動かす（サインインの案内が届くように） |
+| `Value` | 鍵。期限は得た時刻 + TTL（`CLAUDE_CODE_API_KEY_HELPER_TTL_MS`、既定 5 分） |
+| `Renewer` | `Ahead` 0、`Retry` は TTL と 30 秒の短い方。失敗は続けての最初の 1 回だけログに書く |
+| `Renewed` | `anthropic.Renewed`。名前は `clam-anthropic`。最初の値の期限は、サンドボックスが動き出した時刻 + TTL |
+| 付け方 | header-and-bearer |
+| `holdSeconds` | なし |
+
+コマンドを選ぶ順（`-key-helper`、`ANTHROPIC_API_KEY` があればなし、managed-settings.json、`~/.claude/settings.json`。プロジェクトの設定は読まない）は `claude.KeyHelper` のまま。
 
 ## 手順 2: `git-credential` の出どころ
 

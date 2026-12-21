@@ -25,6 +25,7 @@ import (
 	"clam/audit"
 	hostaudit "clam/host/audit"
 	"clam/host/backend"
+	"clam/host/credential"
 	"clam/host/workspace"
 	"clam/policy"
 	"clam/protocol"
@@ -89,9 +90,9 @@ type Spec struct {
 	// lets out, before it does. Start opens it once the sandbox is in its
 	// hands.
 	AuditPath string
-	// Renew keep Secrets current on the host: each runs once the sandbox has
-	// started, until its ctx ends, as the caller of Start runs it.
-	Renew []func(ctx context.Context, s *Sandbox)
+	// Renew are the Secrets the host keeps current while the sandbox runs,
+	// as the caller of Start has credential.Renew do.
+	Renew []credential.Renewed
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).

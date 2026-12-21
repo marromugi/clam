@@ -50,22 +50,29 @@ func (s Static) Get(_ context.Context, refused string) (Value, error) {
 	return Value{Secret: string(s)}, nil
 }
 
-// Renewer keeps one credential's value current while a sandbox runs.
+// Renewer keeps one credential's value current while a sandbox runs. Its
+// times are by the clock on the wall, which goes on while the Mac sleeps.
 type Renewer struct {
 	Source Source
-	// What is what the credential is, for the user: "MCP server docs".
-	What string
-	// Say tells the user what went wrong.
-	Say func(string)
-	// Ahead is how long before it expires a value is renewed.
+	// Ahead is how long before it expires a value is renewed; 0 renews it
+	// as it expires.
 	Ahead time.Duration
-	// Apart is the least time between two renewals asked for by a refusal,
-	// and how long a failed renewal waits to be tried again.
+	// Apart is the least time between two renewals asked for by a refusal.
 	Apart time.Duration
+	// Retry is how long a failed renewal waits to be tried again; 0 is
+	// Apart. One a refusal asked for waits for Apart, and stays one for the
+	// refused value.
+	Retry time.Duration
+	// Failed is told of each renewal that failed, to get a value or to give
+	// it; again when the one before failed too.
+	Failed func(err error, again bool)
 
 	refusedOnce sync.Once
 	refused     chan struct{}
 }
+
+// step is the longest Keep sleeps before it looks at the clock again.
+const step = 2 * time.Second
 
 // Refused tells r that an upstream refused its value. It never waits.
 func (r *Renewer) Refused() {
@@ -80,36 +87,42 @@ func (r *Renewer) refusedChan() chan struct{} {
 	return r.refused
 }
 
-// Keep gives each new value to give until ctx ends: one renewed ahead of v's
-// expiry, and one renewed when Refused says v was refused, no sooner than
-// Apart after the last such renewal. A renewal that fails is tried again
-// after Apart; one a refusal asked for stays one for the refused value.
+// Keep gives each value it renews to give until ctx ends: one renewed ahead
+// of v's expiry, and one renewed when Refused says v was refused, no sooner
+// than Apart after the last such renewal.
 func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, string) error) {
 	refused := r.refusedChan()
-	var last time.Time // of the last renewal a refusal asked for
-	pending := false   // a refusal waits for Apart to pass
+	retry := r.Retry
+	if retry == 0 {
+		retry = r.Apart
+	}
+	var last time.Time    // of the last renewal a refusal asked for
+	var retryAt time.Time // of a failed renewal; zero after one that worked
+	pending := false      // a refusal waits for Apart to pass
+	failed := false
 	for {
-		var wake <-chan time.Time
+		var at time.Time
 		switch {
 		case pending:
-			wake = time.After(time.Until(last.Add(r.Apart)))
-		case !v.Expires.IsZero():
-			wake = time.After(time.Until(v.RenewAt(r.Ahead)))
+			at = last.Add(r.Apart)
+		case failed:
+			at = retryAt
+		default:
+			at = v.RenewAt(r.Ahead)
 		}
-		select {
-		case <-ctx.Done():
+		switch sleep(ctx, at, refused) {
+		case ended:
 			return
-		case <-refused:
+		case wasRefused:
 			pending = true
-			if time.Since(last) < r.Apart {
+			if wall().Sub(last) < r.Apart {
 				continue
 			}
-		case <-wake:
 		}
 		var next Value
 		var err error
 		if pending {
-			last = time.Now()
+			last = wall()
 			next, err = r.Source.Get(ctx, v.Secret)
 		} else {
 			next, err = r.Source.Get(ctx, "")
@@ -117,25 +130,55 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 		if err == nil && next.Secret == "" {
 			err = errors.New("no value")
 		}
+		if err == nil {
+			if err = give(ctx, next.Secret); err != nil {
+				err = fmt.Errorf("give the gateway its new value: %w", err)
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			r.Say(fmt.Sprintf("%s: %v", r.What, err))
-			if !pending {
-				v.Issued, v.Expires = time.Now(), time.Now().Add(2*r.Apart)
-			}
+			r.Failed(err, failed)
+			failed, retryAt = true, wall().Add(retry)
 			continue
 		}
-		pending = false
-		if next.Secret != v.Secret {
-			if err := give(ctx, next.Secret); err != nil {
-				r.Say(fmt.Sprintf("%s: give the gateway its new value: %v", r.What, err))
-			}
-		}
-		v = next
+		failed, pending, v = false, false, next
 	}
 }
+
+type woke int
+
+const (
+	due woke = iota
+	wasRefused
+	ended
+)
+
+// sleep waits until the wall clock reaches at, forever when it is zero, for
+// a refusal or for ctx to end.
+func sleep(ctx context.Context, at time.Time, refused <-chan struct{}) woke {
+	for {
+		var tick <-chan time.Time
+		if !at.IsZero() {
+			left := at.Round(0).Sub(wall())
+			if left <= 0 {
+				return due
+			}
+			tick = time.After(min(left, step))
+		}
+		select {
+		case <-ctx.Done():
+			return ended
+		case <-refused:
+			return wasRefused
+		case <-tick:
+		}
+	}
+}
+
+// wall is now by the clock on the wall.
+func wall() time.Time { return time.Now().Round(0) }
 
 // Renewed is a credential of a sandbox's that its source renews while the
 // sandbox runs. Only such a credential is given HoldSeconds.
