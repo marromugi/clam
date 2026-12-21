@@ -221,7 +221,7 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		UID:     a.UID,
 		GID:     a.GID,
 		Network: netns,
-		Root:    &confine.Root{Name: "agent", ReadOnly: []string{filepath.Dir(policyPath), policy.MCPDir}, Shared: a.Shared},
+		Root:    &confine.Root{Name: "agent", ReadOnly: []string{filepath.Dir(policyPath), policy.MCPDir}, Shared: a.Shared, Binds: binds(a.Binds)},
 		OwnPIDs: true,
 		Cgroup:  cg,
 		Stdout:  logf,
@@ -364,4 +364,13 @@ func runRelay(senders []string) {
 	go func() { errs <- r.Run(context.Background()) }()
 	fmt.Fprintln(os.Stderr, "agent-init: relay:", <-errs)
 	os.Exit(1)
+}
+
+// binds are bs as confine has them.
+func binds(bs []policy.Bind) []confine.Bind {
+	var out []confine.Bind
+	for _, b := range bs {
+		out = append(out, confine.Bind{From: b.From, To: b.To})
+	}
+	return out
 }

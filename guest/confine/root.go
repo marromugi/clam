@@ -3,6 +3,7 @@
 package confine
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -31,6 +32,34 @@ type Root struct {
 	Shared []string
 	// Hidden are top-level folders shown empty.
 	Hidden []string
+	// Binds are folders of the VM shown, not writable, inside an overlaid
+	// top-level folder, as checkBind has them.
+	Binds []Bind
+}
+
+// Bind shows the VM's folder From at To in a root, not writable. To is a
+// folder right inside an overlaid top-level folder: the process can rename
+// neither the overlay's mount point above it nor its own, and cannot unmount
+// them.
+type Bind struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// checkBind reports why b cannot be one of r's Binds.
+func (r Root) checkBind(b Bind) error {
+	if !filepath.IsAbs(b.From) || filepath.Clean(b.From) != b.From {
+		return fmt.Errorf("bind from %q: want a clean absolute path", b.From)
+	}
+	top, name := filepath.Split(b.To)
+	top = filepath.Clean(top)
+	if !filepath.IsAbs(b.To) || filepath.Clean(b.To) != b.To || top == "/" || filepath.Dir(top) != "/" || name == "" {
+		return fmt.Errorf("bind to %q: want a folder right inside a top-level folder, such as /etc/name", b.To)
+	}
+	if slices.Contains(notOverlaid, top) || slices.Contains(r.ReadOnly, top) || slices.Contains(r.Shared, top) || slices.Contains(r.Hidden, top) {
+		return fmt.Errorf("bind to %q: %s is not overlaid", b.To, top)
+	}
+	return nil
 }
 
 func (r Root) layer(parts ...string) string {
@@ -50,6 +79,21 @@ var notOverlaid = []string{"/dev", "/proc", "/run", "/sys", LayerRoot}
 func prepareRoot(r Root, uid, gid int) error {
 	if r.Name == "" || r.Name == "." || r.Name == ".." || strings.ContainsAny(r.Name, `/,:\`) {
 		return fmt.Errorf("root name %q: want a file name an overlay's options can hold", r.Name)
+	}
+	for _, b := range r.Binds {
+		if err := r.checkBind(b); err != nil {
+			return err
+		}
+		info, err := os.Stat(b.From)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("bind from %q: not a folder", b.From)
+		}
+		if _, err := os.Stat(b.To[:strings.LastIndex(b.To, "/")]); err != nil {
+			return fmt.Errorf("bind to %q: %w", b.To, err)
+		}
 	}
 	if err := os.MkdirAll(LayerRoot, 0o700); err != nil {
 		return err
@@ -195,6 +239,11 @@ func enterRoot(r Root) error {
 			return fmt.Errorf("bind %s: %w", dir, err)
 		}
 	}
+	for _, b := range r.Binds {
+		if err := bindReadOnly(b, top); err != nil {
+			return fmt.Errorf("bind %s: %w", b.To, err)
+		}
+	}
 	if err := mountProc(filepath.Join(top, "proc")); err != nil {
 		return err
 	}
@@ -209,6 +258,31 @@ func enterRoot(r Root) error {
 		return fmt.Errorf("detach the VM's root: %w", err)
 	}
 	return os.Chdir("/")
+}
+
+// bindReadOnly mounts b.From on b.To below top, not writable, once top's
+// overlays are mounted. A To the image has must be a folder, not a link.
+func bindReadOnly(b Bind, top string) error {
+	to := filepath.Join(top, b.To)
+	info, err := os.Lstat(to)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.Mkdir(to, 0o755); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case !info.IsDir():
+		return fmt.Errorf("%s is no folder: %s", b.To, info.Mode().Type())
+	}
+	if err := unix.Mount(b.From, to, "", unix.MS_BIND, ""); err != nil {
+		return err
+	}
+	const ro = unix.MS_REMOUNT | unix.MS_BIND | unix.MS_RDONLY | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC
+	if err := unix.Mount("", to, "", ro, ""); err != nil {
+		return fmt.Errorf("make it read-only: %w", err)
+	}
+	return nil
 }
 
 // mountProc mounts the /proc of the caller's PID namespace on dir.

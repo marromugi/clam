@@ -111,6 +111,39 @@ type Process struct {
 	// PidsMax and MemoryMiB limit the process's cgroup. Both must be set.
 	PidsMax   int `json:"pidsMax"`
 	MemoryMiB int `json:"memoryMiB"`
+	// Binds show folders the host put below ReadOnlyFrom to the process, not
+	// writable, each right inside a top-level folder it writes to: there it
+	// can neither rename nor unmount them.
+	Binds []Bind `json:"binds,omitempty"`
+}
+
+// Bind shows the agent VM's folder From at To in the agent's root.
+type Bind struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// ReadOnlyFrom holds what the host copies in for Binds: agent-init's own
+// folder, which the agent sees but cannot write.
+const ReadOnlyFrom = "/clam"
+
+// notWritten are top-level folders the agent does not write through an
+// overlay, where a Bind has nothing to guard it.
+var notWritten = []string{"/clam", "/clam-layers", "/clam-mcp", "/clam-ready", "/dev", "/proc", "/run", "/sys"}
+
+// checkBind reports why b cannot be one of p's Binds.
+func (p Process) checkBind(b Bind) error {
+	if filepath.Clean(b.From) != b.From || filepath.Dir(b.From) != ReadOnlyFrom {
+		return fmt.Errorf("bind from %q: want a folder right inside %s", b.From, ReadOnlyFrom)
+	}
+	top := filepath.Dir(b.To)
+	if filepath.Clean(b.To) != b.To || !filepath.IsAbs(b.To) || top == "/" || filepath.Dir(top) != "/" {
+		return fmt.Errorf("bind to %q: want a folder right inside a top-level folder, such as /etc/name", b.To)
+	}
+	if slices.Contains(notWritten, top) || slices.Contains(p.Shared, top) {
+		return fmt.Errorf("bind to %q: the agent does not write %s through an overlay", b.To, top)
+	}
+	return nil
 }
 
 // systemFolders are what a Linux root and clam use.
@@ -144,6 +177,16 @@ func (s Agent) Validate() error {
 		if filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
 			return fmt.Errorf("agent: shared folder %q: must be a top-level folder of its own", w)
 		}
+	}
+	tos := map[string]bool{}
+	for _, b := range p.Binds {
+		if err := p.checkBind(b); err != nil {
+			return fmt.Errorf("agent: %w", err)
+		}
+		if tos[b.To] {
+			return fmt.Errorf("agent: bind to %q twice", b.To)
+		}
+		tos[b.To] = true
 	}
 	if m := s.GoogleCloud; m != nil && (!googleCloudEmail.MatchString(m.Email) || !googleCloudProject.MatchString(m.Project)) {
 		return fmt.Errorf("googleCloud: account %q, project %q: want an email address and a project's id", m.Email, m.Project)
