@@ -240,6 +240,9 @@ func TestReadAtMost(t *testing.T) {
 	if _, err := ReadAtMost(filepath.Dir(path), 10); err == nil || !strings.Contains(err.Error(), "want a file, not a folder") {
 		t.Errorf("a folder: %v", err)
 	}
+	if _, err := ReadAtMost(os.DevNull, 10); err == nil || !strings.Contains(err.Error(), "want a file, not a device") {
+		t.Errorf("a device: %v", err)
+	}
 	pipe := filepath.Join(t.TempDir(), "pipe")
 	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
 		t.Fatal(err)

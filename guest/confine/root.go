@@ -277,7 +277,7 @@ func bindReadOnly(b Bind, top string) error {
 	case err != nil:
 		return err
 	case !info.IsDir():
-		return fmt.Errorf("%s is no folder: %s", b.To, info.Mode().Type())
+		return fmt.Errorf("%s is a link or another kind of file, not a folder", b.To)
 	}
 	if err := unix.Mount(b.From, to, "", unix.MS_BIND, ""); err != nil {
 		return err

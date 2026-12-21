@@ -143,17 +143,14 @@ func readAtMost(path string, max int) ([]byte, error) {
 	return b, nil
 }
 
-// kind names what a mode that is not a regular file's is, for people.
+// kind names, for people, what an opened file that is not a regular one is.
+// A link is followed and a socket cannot be opened, so neither comes here.
 func kind(m fs.FileMode) string {
 	switch {
 	case m.IsDir():
 		return "a folder"
-	case m&fs.ModeSymlink != 0:
-		return "a link"
 	case m&fs.ModeNamedPipe != 0:
 		return "a pipe"
-	case m&fs.ModeSocket != 0:
-		return "a socket"
 	case m&fs.ModeDevice != 0:
 		return "a device"
 	}
