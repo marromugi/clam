@@ -88,8 +88,11 @@ func existing(path string) (string, error) {
 }
 
 // git runs git in dir, and gives what it prints, trimmed; ok is false when git
-// says no.
+// says no, or there is no git: then no folder is a checkout.
 var git = func(dir string, args ...string) (out string, ok bool, err error) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", false, nil
+	}
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

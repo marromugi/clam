@@ -197,13 +197,13 @@ func (a approver) check(path string) error {
 }
 
 func (a approver) confirm(e effective, state approvalState, r approval.Record) error {
-	how := "has changed since it was approved"
+	how := "changed since it was approved"
 	if state == neverApproved {
-		how = "has not been approved"
+		how = "was never approved here"
 	}
 	retry := "clam approve -config " + shellQuote(e.path)
 	if a.ask == nil {
-		return fmt.Errorf("%s %s: %w; see what it allows and approve it with `%s`", e.path, how, errNotApproved, retry)
+		return fmt.Errorf("%s: %w: it %s; see what it allows and approve it with `%s`", e.path, errNotApproved, how, retry)
 	}
 	a.show(append([]string{e.path + " " + how + ":"}, changes(r.Content, e)...))
 	yes, err := a.ask("Approve it?")
