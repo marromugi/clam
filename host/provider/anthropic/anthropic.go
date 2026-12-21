@@ -121,7 +121,7 @@ func GatewayKey(host string) credential.Key {
 }
 
 // Where is g's host and its path, without a trailing /, as Apply takes them.
-func (g Gateway) Where() (host, base string, err error) {
+func (g Gateway) Where() (name, base string, err error) {
 	u, err := url.Parse(g.BaseURL)
 	switch {
 	case err != nil:
@@ -155,8 +155,9 @@ func (g Gateway) Apply(spec *sandbox.Spec) error {
 	}
 	cred := policy.Credential{Name: GatewayCredential, Host: h, Kind: policy.Bearer}
 	if !g.bearer() {
-		// Claude Code also sends the stand-in as Authorization: Bearer.
-		cred.Kind, cred.Header, cred.Drop = policy.Header, g.Header, []string{"Authorization"}
+		// The stand-in Claude Code also sends as Authorization: Bearer is
+		// dropped, as a sender's every Authorization is.
+		cred.Kind, cred.Header = policy.Header, g.Header
 	}
 	if err := spec.AddCredential(cred, g.Value); err != nil {
 		return err

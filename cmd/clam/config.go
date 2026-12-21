@@ -339,9 +339,6 @@ type envCredential struct {
 	// HoldSeconds is refused when present: clam sets it, on a credential it
 	// renews.
 	HoldSeconds *int `json:"holdSeconds"`
-	// Drop is refused when present: clam sets it, on a credential whose
-	// sender sends a stand-in in another header.
-	Drop *[]string `json:"drop"`
 }
 
 // readConfig reads r into a spec that lacks what the command line gives, and
@@ -467,9 +464,6 @@ func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string)
 	for _, cr := range crs {
 		if cr.HoldSeconds != nil {
 			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
-		}
-		if cr.Drop != nil {
-			return fmt.Errorf("credential %q: drop: set by clam for a credential of its own, never in clam.json", cr.Name)
 		}
 		value := getenv(cr.FromEnv)
 		if cr.FromEnv == "" || value == "" {

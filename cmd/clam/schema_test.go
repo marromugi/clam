@@ -215,7 +215,7 @@ func configSchemaOf() obj {
 	} {
 		types[k] = v
 	}
-	m := &schemaMaker{defs: obj{}, omit: map[string]bool{"Rule.sender": true, "Credential.holdSeconds": true, "envCredential.holdSeconds": true, "Credential.drop": true, "envCredential.drop": true}, fields: fields, types: types}
+	m := &schemaMaker{defs: obj{}, omit: map[string]bool{"Rule.sender": true, "Credential.holdSeconds": true, "envCredential.holdSeconds": true}, fields: fields, types: types}
 	return document(m, reflect.TypeFor[config](), "clam.json")
 }
 
