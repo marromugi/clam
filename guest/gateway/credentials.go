@@ -17,7 +17,8 @@ import (
 type secrets struct {
 	mu     sync.Mutex
 	values map[string]string
-	// given counts the values taken for each name.
+	// given counts the values taken for each name; the same value given
+	// again is not counted.
 	given map[string]uint64
 	// changed is closed when the credential of its name takes a new value.
 	changed map[string]chan struct{}
@@ -73,7 +74,7 @@ func (j *Judge) credential(name string) (policy.Credential, bool) {
 }
 
 // takeSecret keeps that s came in the audit record, then holds it, and
-// returns its count.
+// returns its count, which rises only when the value changes.
 func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) (uint64, error) {
 	if _, ok := j.credential(s.Credential); !ok {
 		return 0, fmt.Errorf("no credential %q", s.Credential)
@@ -92,8 +93,10 @@ func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) (uint64, erro
 	if j.secrets.given == nil {
 		j.secrets.given = map[string]uint64{}
 	}
+	if old, ok := j.secrets.values[s.Credential]; !ok || old != s.Value {
+		j.secrets.given[s.Credential]++
+	}
 	j.secrets.values[s.Credential] = s.Value
-	j.secrets.given[s.Credential]++
 	if ch := j.secrets.changed[s.Credential]; ch != nil {
 		close(ch)
 		delete(j.secrets.changed, s.Credential)

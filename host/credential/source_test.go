@@ -54,13 +54,14 @@ func (s *source) refusals() []string {
 	return slices.Clone(s.asked)
 }
 
-// gateway takes values, counting them for each name, and says, once each,
-// the refusals in refuse.
+// gateway takes values, counting the different ones for each name, and
+// says, once each, the refusals in refuse.
 type gateway struct {
 	asked  atomic.Int64
 	mu     sync.Mutex
 	given  chan [2]string
 	count  map[string]uint64
+	last   map[string]string
 	refuse []refusal
 }
 
@@ -70,12 +71,15 @@ type refusal struct {
 }
 
 func newGateway() *gateway {
-	return &gateway{given: make(chan [2]string, 10), count: map[string]uint64{}}
+	return &gateway{given: make(chan [2]string, 10), count: map[string]uint64{}, last: map[string]string{}}
 }
 
 func (g *gateway) Give(_ context.Context, name, value string) (uint64, error) {
 	g.mu.Lock()
-	g.count[name]++
+	if g.last[name] != value {
+		g.count[name]++
+	}
+	g.last[name] = value
 	n := g.count[name]
 	g.mu.Unlock()
 	g.given <- [2]string{name, value}
@@ -592,4 +596,53 @@ func TestNewButDueNoSoonerThanApart(t *testing.T) {
 	if n := s.calls.Load(); n < 1 || n > 2 {
 		t.Errorf("asked %d times in 500ms", n)
 	}
+}
+
+// regive refuses the value in use, counted 1, while giving it again.
+type regive struct{ *gateway }
+
+func (g *regive) Give(ctx context.Context, name, value string) (uint64, error) {
+	n, err := g.gateway.Give(ctx, name, value)
+	g.refusedOf(name, 1)
+	time.Sleep(100 * time.Millisecond)
+	return n, err
+}
+
+// A refusal of a value told while it is given again is acted on.
+func TestRefusalOfRegivenValue(t *testing.T) {
+	now := time.Now()
+	v := credential.Value{Secret: "v", Issued: now.Add(-time.Hour), Expires: now.Add(-time.Minute)}
+	s := &asking{Source: &stale{v: v}}
+	gw := &regive{gateway: newGateway()}
+	gw.count["c"], gw.last["c"] = 1, "v"
+	go func() {
+		for range gw.given {
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	credential.Renew(ctx, gw, []credential.Renewed{{Name: "c", Renewer: renewer(s, t), First: v, Holds: true}})
+	if got := s.refusals(); !slices.Contains(got, "v") {
+		t.Errorf("refusal of v, the value in use, dropped: asked with refused %q", got)
+	}
+}
+
+// asking is Source, keeping what each Get was told was refused.
+type asking struct {
+	credential.Source
+	mu    sync.Mutex
+	asked []string
+}
+
+func (a *asking) Get(ctx context.Context, refused string) (credential.Value, error) {
+	a.mu.Lock()
+	a.asked = append(a.asked, refused)
+	a.mu.Unlock()
+	return a.Source.Get(ctx, refused)
+}
+
+func (a *asking) refusals() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.asked)
 }

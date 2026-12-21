@@ -402,12 +402,32 @@ func TestRefusalWaitingWhenReplaced(t *testing.T) {
 	}
 }
 
-// The gateway counts the values it takes for each credential.
+// The gateway counts the values it takes for each credential, the same one
+// given again once.
 func TestGiveCounts(t *testing.T) {
 	p := startRenewedPlain(t, &mcpServer{}, 20) // gives "expired": 1
-	for want := uint64(2); want <= 3; want++ {
-		if n, err := (sandbox.Secrets{VM: vm{p: p}}).Give(t.Context(), "git-docs", "v"); err != nil || n != want {
-			t.Errorf("given %d %v, want %d", n, err, want)
+	for i, c := range []struct {
+		value string
+		want  uint64
+	}{{"v", 2}, {"v", 2}, {"w", 3}, {"v", 4}} {
+		if n, err := (sandbox.Secrets{VM: vm{p: p}}).Give(t.Context(), "git-docs", c.value); err != nil || n != c.want {
+			t.Errorf("%d: given %d %v, want %d", i, n, err, c.want)
 		}
 	}
+}
+
+// A refusal of a value given again is still the value's: the host is told.
+func TestRefusalOfRegiven(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 5)
+	go mcpPost(t, p.client("agent"), "https://docs.test/mcp", mcpCall("search"))
+	for len(server.list()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	p.give(t, "mcp-docs", "expired")
+	if name := p.refused(t); name != "mcp-docs" {
+		t.Errorf("refused %q", name)
+	}
+	p.give(t, "mcp-docs", "s3cret")
 }
