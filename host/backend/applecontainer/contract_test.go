@@ -66,6 +66,13 @@ func TestClaude(t *testing.T) {
 	sandboxvm.TestClaude(t, New(), claude.Image)
 }
 
+func TestClaudeGateway(t *testing.T) {
+	if _, err := run(context.Background(), "image", "inspect", claude.Image); err != nil {
+		t.Skip("no " + claude.Image + ": make it from images/claude")
+	}
+	sandboxvm.TestClaudeGateway(t, New(), claude.Image)
+}
+
 func TestAntigravity(t *testing.T) {
 	if _, err := run(context.Background(), "image", "inspect", antigravity.Image); err != nil {
 		t.Skip("no " + antigravity.Image + ": make it from images/antigravity")

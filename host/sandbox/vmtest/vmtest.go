@@ -438,6 +438,65 @@ func TestClaude(t *testing.T, b backend.Backend, image string) {
 	}
 }
 
+// TestClaudeGateway runs Claude Code, as claude.Claude has it, with an API
+// gateway at example.com, the team's managed settings and a user command: the
+// gateway passes Claude Code's request on with the token, example.com answers
+// the request with 405, and Claude Code starts with the managed model and the
+// user command.
+func TestClaudeGateway(t *testing.T, b backend.Backend, image string) {
+	needInternet(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	const token = "made-up-gateway-token"
+	spec := sandbox.Spec{
+		Image:     image,
+		Workspace: filepath.Join(dir, "workspace"),
+		Env:       []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + sandbox.Home},
+		PidsMax:   1024, MemoryMiB: 4096,
+	}
+	if err := os.Mkdir(spec.Workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := claude.Claude{
+		Prompt: "hello", Print: true,
+		Provider:   anthropic.Gateway{BaseURL: "https://example.com/gw", Value: token},
+		Managed:    []byte(`{"model": "claude-clam-managed"}`),
+		UserConfig: map[string]sandbox.File{"commands/clam-check.md": {Data: []byte("Say clam.\n")}},
+	}
+	if err := c.Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Command = append([]string{"/bin/sh", "-c", `env | grep ANTHROPIC
+		cat /etc/claude-code/managed-settings.json
+		touch /etc/claude-code/x || echo managed folder kept
+		exec "$@"`, "sh"}, spec.Command...)
+	prepare(t, ctx, b, dir, &spec)
+	s, err := sandbox.Start(ctx, b, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	var out bytes.Buffer
+	code, err := s.Wait(ctx, &out)
+	if err != nil {
+		t.Errorf("exit code %d, %v", code, err)
+	}
+	for _, want := range []string{
+		"ANTHROPIC_BASE_URL=https://example.com/gw", "ANTHROPIC_AUTH_TOKEN=in-the-gateway",
+		"managed folder kept", `"subtype":"init"`, `"model":"claude-clam-managed"`, `"clam-check"`, "API Error: 405 Example Domain",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in the output", want)
+		}
+	}
+	if strings.Contains(out.String(), token) {
+		t.Error("the agent has the token")
+	}
+	if t.Failed() || testing.Verbose() {
+		t.Logf("exit code %d, output:\n%.6000s", code, out.String())
+	}
+}
+
 // TestAntigravity runs agy, as antigravity.Agy has it, with a made-up key: the
 // gateway passes its request on with the key, and Google refuses the key.
 func TestAntigravity(t *testing.T, b backend.Backend, image string) {
