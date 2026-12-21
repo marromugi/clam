@@ -61,7 +61,7 @@ Before using `-push`:
 ### Claude Code
 
 ```bash
-container build -t clam-claude:latest images/claude
+container build -t clam-claude:latest -f images/claude/Dockerfile .
 bin/clam claude -repo owner/name -push
 bin/clam claude -dir ./project
 bin/clam claude -repo owner/name -push -p "fix the failing test"
@@ -82,7 +82,7 @@ With `-p` it works on the prompt and ends, asking nobody; clam prints what it sa
 - `clam resume` opens Claude Code on the last conversation in the workspace; `/resume` in it, or `claude --resume`, lists the others.
 - What the VM draws reaches this terminal without what acts outside the window, so copying to the clipboard from inside Claude Code does nothing. Select with the mouse as the terminal lets you.
 
-`images/claude` makes `clam-claude:latest`: an Alpine with Claude Code, of the version its `VERSION` names, `git` and Node. `--build-arg PACKAGES="go"` adds other Alpine packages. For more than packages, make an image of your own `FROM clam-claude:latest` and name it in `clam.json`, with the hosts its tools fetch from:
+`images/claude` makes `clam-claude:latest`, from the repository's root: an Alpine with Claude Code, of the version its `VERSION` names, `git` and Node. `--build-arg PACKAGES="go"` adds other Alpine packages, and `--build-arg TOOLS="glab"` the [tools](#tools) named. For more than packages, make an image of your own `FROM clam-claude:latest` and name it in `clam.json`, with the hosts its tools fetch from:
 
 ```dockerfile
 FROM clam-claude:latest
@@ -99,7 +99,7 @@ RUN apk add --no-cache go && go install golang.org/x/tools/gopls@latest
 ### Antigravity CLI
 
 ```bash
-container build -t clam-antigravity:latest images/antigravity
+container build -t clam-antigravity:latest -f images/antigravity/Dockerfile .
 bin/clam antigravity -repo owner/name -push
 bin/clam antigravity -dir ./project -p "fix the failing test"
 ```
@@ -110,7 +110,7 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in Google AI Studio: clam has none.
 - The gateway refuses requests that have the Gemini API search the web, read a URL or run code, as for Claude. What agy sends to Google besides the model, usage statistics and update checks, is refused too.
 
-`images/antigravity` makes `clam-antigravity:latest`: an Alpine with agy, of the version and checksum its `VERSION` and `SHA512` name, and `git`, for arm64. `--build-arg PACKAGES` adds other Alpine packages.
+`images/antigravity` makes `clam-antigravity:latest`, from the repository's root: an Alpine with agy, of the version and checksum its `VERSION` and `SHA512` name, and `git`, for arm64. `--build-arg PACKAGES` adds other Alpine packages, and `--build-arg TOOLS` the [tools](#tools) named.
 
 ### clam.json
 
@@ -150,13 +150,23 @@ A server that authorizes with OAuth has `oauth` in place of `token`. clam author
 
 An MCP server of `"type": "stdio"` runs in the agent VM, as a sender of its own: `command`, a program in the image, with `args` and `env`, and `rules` and `credentials` of its own, as the agent has. Its rules are not the agent's, and its credentials go only with its own requests. It runs as its own user, in its own cgroup (`pidsMax` and `memoryMiB`, 256 and 1024 unless set), PID and network namespace, with a root of its own that shows none of the agent's workspace or home: it sees what the agent hands it in tool calls, and its `HOME` is `/tmp` unless `env` sets one. The agent's harness is told of it as a stdio server whose command, `/clam/agent-init --mcp <name>`, reaches it through a socket only the agent may open; a new server process starts for each connection. Its name is lower case letters, digits and `-`. MCP servers in the repository's own `.mcp.json` still run as the agent.
 
+### Tools
+
+A tool is a program the agent runs in its VM, with the service it reaches and the credential it uses there. `"tools": ["glab"]` in `clam.json` lets the agent run each named; the image must have been made with them in `TOOLS`, which runs each one's `install.sh` and names them in the image's `clam.tools` label. A sandbox whose image does not name a tool there does not start. An image of your own names its tools with `LABEL clam.tools="glab"`.
+
+| Tool | What the agent may do | Credential |
+| --- | --- | --- |
+| `glab` | call gitlab.com's REST API (`/api/v4/`), with any method; glab's update check and usage statistics are turned off | a GitLab personal access token, from `GITLAB_TOKEN`, the macOS keychain (`clam key set gitlab`), or asked for; what it may do is what its scopes let it |
+
+glab sees `GITLAB_TOKEN` set to a stand-in, which the gateway replaces with the token in its `Private-Token` header. Its `git` commands, such as `glab repo clone`, go over SSH, which the VM does not have.
+
 ## Layout
 
-The guest is always Linux; only the host differs by OS. Code that runs inside VMs goes under `guest/`, one folder for each VM, since each guards different things; `guest/confine` holds the Linux mechanisms both use. It is shared by every backend; the host side depends only on the interfaces in `host/backend`. On the host, `host/sandbox` is what every sandbox has; `host/provider` holds one folder for each service outside that the agent reaches, and `host/harness` one for each program run as the agent.
+The guest is always Linux; only the host differs by OS. Code that runs inside VMs goes under `guest/`, one folder for each VM, since each guards different things; `guest/confine` holds the Linux mechanisms both use. It is shared by every backend; the host side depends only on the interfaces in `host/backend`. On the host, `host/sandbox` is what every sandbox has; `host/provider` holds one folder for each service outside that the agent reaches, `host/harness` one for each program run as the agent, and `host/tool` one for each program the agent runs, with the `install.sh` that puts it in an image.
 
 | Path | What |
 | --- | --- |
-| `images/` | one Dockerfile for each image clam names: `claude` and `antigravity` for their harnesses, `git` for `-repo` |
+| `images/` | one Dockerfile for each image clam names: `claude` and `antigravity` for their harnesses, made from the repository's root with the tools of `host/tool` that `TOOLS` names, `git` for `-repo` |
 | `model/` | TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla` |
 | `policy` | what the host has each VM enforce: the agent VM's, which agent-init applies, and the gateway VM's, with its rules and credentials |
 | `audit` | what a sandbox's audit record holds, and the Recorder that keeps an entry before what it records is done |
@@ -174,6 +184,8 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/provider/github` | a clone of a GitHub repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token |
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
 | `host/provider/google` | the Gemini API's generateContent, the same way |
+| `host/provider/gitlab` | gitlab.com's REST API, with a token that stays in the gateway VM: its rule and its credential |
+| `host/tool/glab` | glab: its `install.sh`, its environment, and the provider it uses |
 | `host/harness/claude` | Claude Code as the agent: its command, environment and first state, and the key Claude Code's `apiKeyHelper` prints |
 | `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
 | `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |

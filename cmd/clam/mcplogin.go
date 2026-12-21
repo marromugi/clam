@@ -36,10 +36,11 @@ func runMCP(args []string) error {
 // mcpLogin has the user authorize clam with the server called name in the
 // config at path.
 func mcpLogin(ctx context.Context, path, name string, ks credential.Keys) error {
-	_, rs, err := openConfig(path, "-", nil, ks.Getenv)
+	_, u, err := openConfig(path, "-", nil, ks.Getenv)
 	if err != nil {
 		return err
 	}
+	rs := u.remotes
 	i := slices.IndexFunc(rs, func(r remote) bool { return r.Name == name })
 	switch {
 	case i < 0:

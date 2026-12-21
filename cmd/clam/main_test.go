@@ -187,6 +187,8 @@ func TestParseKey(t *testing.T) {
 		"set other":            "",
 		"delete github me/x\n": "",
 		"set mcp linear":       "mcp-linear",
+		"set gitlab":           "gitlab",
+		"set gitlab x":         "",
 		"set mcp":              "",
 		"set mcp -x":           "",
 		"set mcp a b":          "",

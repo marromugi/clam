@@ -31,6 +31,9 @@ import (
 )
 
 const (
+	// ToolsLabel is the image's label that names, space-separated, the tools
+	// it was made with.
+	ToolsLabel = "clam.tools"
 	// AgentSender is the agent's name in rules and grants.
 	AgentSender = "agent"
 	// guestLogs is where both inits log, and mark ready or done.
@@ -77,6 +80,8 @@ type Spec struct {
 	// Servers are MCP servers that run in the agent VM, each a sender of its
 	// own, with rules of its own from AllowServer.
 	Servers []Server
+	// Tools are programs the image must have, as its ToolsLabel names them.
+	Tools []string
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -167,6 +172,22 @@ func (s Spec) secretShown() error {
 	return nil
 }
 
+// hasTools reports the tools image lacks, by its labels.
+func hasTools(image string, labels map[string]string, tools []string) error {
+	has := strings.Fields(labels[ToolsLabel])
+	var lacks []string
+	for _, t := range tools {
+		if !slices.Contains(has, t) {
+			lacks = append(lacks, t)
+		}
+	}
+	if len(lacks) == 0 {
+		return nil
+	}
+	return fmt.Errorf("image %s: its %s label names %q, not %s; make it with --build-arg TOOLS=%q",
+		image, ToolsLabel, labels[ToolsLabel], strings.Join(lacks, " "), strings.Join(slices.Compact(slices.Sorted(slices.Values(append(has, lacks...)))), " "))
+}
+
 // policies are what the gateway VM and the agent VM of s enforce, the agent VM
 // trusting ca.
 func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
@@ -222,6 +243,15 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 	if spec.AuditPath == "" {
 		return nil, audit.ErrNoRecorder
+	}
+	if len(spec.Tools) > 0 {
+		labels, err := b.ImageLabels(ctx, spec.Image)
+		if err != nil {
+			return nil, err
+		}
+		if err := hasTools(spec.Image, labels, spec.Tools); err != nil {
+			return nil, err
+		}
 	}
 	s := &Sandbox{}
 	defer func() {
