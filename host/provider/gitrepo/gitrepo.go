@@ -80,8 +80,11 @@ var (
 	repoName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
 	nestedName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$`)
 	gitRef     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]*$`)
-	hostName   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	hostName   = regexp.MustCompile(HostPattern)
 )
+
+// HostPattern is a git host's name: lower case, with a dot, and no port.
+const HostPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
 
 func (r Repo) Validate() error {
 	if err := r.ValidName(); err != nil {
@@ -103,8 +106,8 @@ func (r Repo) ValidName() error {
 	if r.Kind.Name == "" {
 		return errors.New("repository: no kind of host")
 	}
-	if _, err := netip.ParseAddr(r.host()); err == nil || !hostName.MatchString(r.host()) {
-		return fmt.Errorf("host %q: want a host name in lower case, with no port", r.host())
+	if err := r.ValidHost(); err != nil {
+		return err
 	}
 	segments := strings.Split(r.Name, "/")
 	last := segments[len(segments)-1]
@@ -119,6 +122,14 @@ func (r Repo) ValidName() error {
 	}
 	if !ok || strings.HasSuffix(last, ".git") {
 		return fmt.Errorf("repository %q: want %s", r.Name, want)
+	}
+	return nil
+}
+
+// ValidHost reports a Host that is not a host's name.
+func (r Repo) ValidHost() error {
+	if _, err := netip.ParseAddr(r.host()); err == nil || !hostName.MatchString(r.host()) {
+		return fmt.Errorf("host %q: want a host name in lower case, with no port", r.host())
 	}
 	return nil
 }

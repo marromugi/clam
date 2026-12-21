@@ -301,10 +301,12 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 		Grant:        protocol.Grant{URLs: c.Allow.URLs, Hosts: c.Allow.Hosts},
 		PrivateHosts: c.PrivateHosts,
 	}
-	if repo != nil {
-		if err := c.Repo.apply(repo); err != nil {
-			return sandbox.Spec{}, nil, fmt.Errorf("repo: %w", err)
-		}
+	checked := repo
+	if checked == nil {
+		checked = &gitrepo.Repo{}
+	}
+	if err := c.Repo.apply(checked); err != nil {
+		return sandbox.Spec{}, nil, fmt.Errorf("repo: %w", err)
 	}
 	if err := checkRules(c.Rules, "the agent"); err != nil {
 		return sandbox.Spec{}, nil, err
@@ -529,19 +531,27 @@ type repoConfig struct {
 	Host string `json:"host"`
 	// Kind is "github" or "gitlab"; it may be left out for github.com and
 	// gitlab.com.
-	Kind  string `json:"kind"`
-	Token *struct {
-		// FromEnv is the variable of clam's environment that holds it.
-		FromEnv string `json:"fromEnv"`
-		// From is "keychain" or "git-credential".
-		From string `json:"from"`
-	} `json:"token"`
+	Kind  string     `json:"kind"`
+	Token *repoToken `json:"token"`
 }
+
+// repoToken is where repo's token comes from: one of its fields is set.
+type repoToken struct {
+	// FromEnv is the variable of clam's environment that holds it.
+	FromEnv string `json:"fromEnv"`
+	// From is one of repoTokenFrom.
+	From string `json:"from"`
+}
+
+// repoTokenFrom are the places a repo's token may come from, by name, other
+// than a variable.
+var repoTokenFrom = []string{"keychain", "git-credential"}
 
 // repoKinds are the kinds of git host a repo may be on, by name.
 var repoKinds = map[string]gitrepo.Kind{github.Kind.Name: github.Kind, gitlab.Kind.Name: gitlab.Kind}
 
-// apply sets r's kind, host and where its token comes from as c says.
+// apply sets r's kind, host and where its token comes from as c says. r with
+// no name gets only these checked.
 func (c repoConfig) apply(r *gitrepo.Repo) error {
 	kind := c.Kind
 	if kind == "" {
@@ -569,6 +579,9 @@ func (c repoConfig) apply(r *gitrepo.Repo) error {
 		default:
 			return errors.New(`token: want {"fromEnv": "VAR"}, {"from": "keychain"} or {"from": "git-credential"}`)
 		}
+	}
+	if r.Name == "" {
+		return r.ValidHost()
 	}
 	return r.ValidName()
 }

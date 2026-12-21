@@ -84,6 +84,18 @@ func TestSchemaExamples(t *testing.T) {
 		"lower case method":            `{"rules": [{"host": "h", "methods": ["get"], "pathPrefix": "/"}]}`,
 		"path not from /":              `{"rules": [{"host": "h", "methods": ["GET"], "pathPrefix": "x"}]}`,
 		"no such preset":               `{"presets": [{"name": "github-write"}]}`,
+		"repo kind unknown":            `{"repo": {"host": "git.corp.test", "kind": "bitbucket"}}`,
+		"repo host with no kind":       `{"repo": {"host": "git.corp.test"}}`,
+		"repo host with a port":        `{"repo": {"host": "git.corp.test:8443", "kind": "gitlab"}}`,
+		"repo host in upper case":      `{"repo": {"host": "Git.corp.test", "kind": "gitlab"}}`,
+		"repo's credential":            `{"repo": {"credential": "github"}}`,
+		"repo token from two places":   `{"repo": {"token": {"fromEnv": "T", "from": "keychain"}}}`,
+		"repo token from nowhere":      `{"repo": {"token": {}}}`,
+		"repo token from unknown":      `{"repo": {"token": {"from": "vault"}}}`,
+		"private host with a port":     `{"privateHosts": ["git.corp.test:443"]}`,
+		"private host in upper case":   `{"privateHosts": ["Git.corp.test"]}`,
+		"private host a pattern":       `{"privateHosts": ["*.corp.test"]}`,
+		"credential's holdSeconds":     `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "holdSeconds": 10}]}`,
 	} {
 		if !json.Valid([]byte(c)) {
 			t.Fatalf("%s: not JSON", name)

@@ -76,11 +76,6 @@
           "pattern": "^[A-Za-z0-9-]+$",
           "type": "string"
         },
-        "holdSeconds": {
-          "maximum": 600,
-          "minimum": 0,
-          "type": "integer"
-        },
         "host": {
           "pattern": "^[^A-Z]+$",
           "type": "string"
@@ -215,6 +210,75 @@
       "required": [
         "name"
       ],
+      "type": "object"
+    },
+    "repoConfig": {
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "host": {
+            "not": {
+              "enum": [
+                "github.com",
+                "gitlab.com"
+              ]
+            }
+          }
+        },
+        "required": [
+          "host"
+        ]
+      },
+      "properties": {
+        "host": {
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "github",
+            "gitlab"
+          ],
+          "type": "string"
+        },
+        "token": {
+          "$ref": "#/definitions/repoToken"
+        }
+      },
+      "then": {
+        "required": [
+          "kind"
+        ]
+      },
+      "type": "object"
+    },
+    "repoToken": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "fromEnv"
+          ]
+        },
+        {
+          "required": [
+            "from"
+          ]
+        }
+      ],
+      "properties": {
+        "from": {
+          "enum": [
+            "keychain",
+            "git-credential"
+          ],
+          "type": "string"
+        },
+        "fromEnv": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "stdioServer": {
@@ -370,14 +434,15 @@
       },
       "type": "array"
     },
-    "repo": {
-      "additionalProperties": false,
-      "properties": {
-        "credential": {
-          "type": "string"
-        }
+    "privateHosts": {
+      "items": {
+        "pattern": "^[^A-Z:/\\[\\]* ]+$",
+        "type": "string"
       },
-      "type": "object"
+      "type": "array"
+    },
+    "repo": {
+      "$ref": "#/definitions/repoConfig"
     },
     "rules": {
       "items": {
