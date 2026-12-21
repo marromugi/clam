@@ -280,18 +280,27 @@ func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(kept) == 0 {
-		say.Note("No kept sandboxes to delete")
-		return nil, nil
-	}
 	color := colorful(os.Stderr, os.Getenv)
 	width, _ := terminal.Width(os.Stderr)
 	if width > 0 {
 		width -= len("› [x] ")
 	}
+	return chooseFrom(kept, width, color, func(header string, lines []string) ([]int, error) {
+		return pick(os.Stdin, os.Stderr, header, lines, color)
+	}, askNo)
+}
+
+// chooseFrom has the person choose some of kept with choose, which is given
+// the table, and say yes to deleting them with ask; nil when there are none,
+// they choose none, or they say no.
+func chooseFrom(kept []sandbox.Kept, width int, color bool, choose func(header string, lines []string) ([]int, error), ask func(string) (bool, error)) ([]string, error) {
+	if len(kept) == 0 {
+		say.Note("No kept sandboxes to delete")
+		return nil, nil
+	}
 	rows := keptRows(kept)
 	header, lines := table(rows, color, width)
-	picked, err := pick(os.Stdin, os.Stderr, header, lines, color)
+	picked, err := choose(header, lines)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +312,7 @@ func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
 	for i, n := range picked {
 		names[i] = rows[n].name
 	}
-	yes, err := askNo(deleteQuestion(names))
+	yes, err := ask(deleteQuestion(names))
 	if err != nil {
 		return nil, err
 	}

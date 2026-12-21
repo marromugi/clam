@@ -1,12 +1,17 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"clam/host/sandbox"
+	"clam/host/terminal"
 )
 
 var keptForTable = []sandbox.Kept{
@@ -114,5 +119,114 @@ func TestDeleteQuestion(t *testing.T) {
 	}
 	if q := deleteQuestion([]string{"clam-a", "clam-b"}); !strings.Contains(q, "these 2 sandboxes (clam-a, clam-b)") {
 		t.Errorf("%q", q)
+	}
+}
+
+func TestSplitKeys(t *testing.T) {
+	got := splitKeys([]byte(" j\x1b[A\x1bOB\r\x1bé"))
+	want := []string{" ", "j", "\x1b[A", "\x1bOB", "\r", "\x1b", "é"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// Keys that come in one read are taken one by one, and each draw goes back
+// over the last.
+func TestPickKeys(t *testing.T) {
+	lines := []string{"clam-a", "clam-b", "clam-c"}
+	for _, c := range []struct {
+		in   string
+		want []int
+	}{
+		{" j \r", []int{0, 1}},
+		{"\x1b[B\x1b[B\r", []int{2}},
+		{"a\r", []int{0, 1, 2}},
+		{"\x1b[A\r", []int{2}},
+		{" q", nil},
+		{" \x03", nil},
+	} {
+		var out strings.Builder
+		got, err := pickKeys(strings.NewReader(c.in), &out, "NAME", lines, false)
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: %v, %v; want %v", c.in, got, err, c.want)
+		}
+		drawn := len(lines) + 2 // the header and the hint
+		if n := strings.Count(out.String(), fmt.Sprintf("\x1b[%dF", drawn)); n < 1 {
+			t.Errorf("%q: never drew over the list:\n%q", c.in, out.String())
+		}
+		if !strings.HasSuffix(out.String(), pickHint+"\r\n") {
+			t.Errorf("%q: last draw %q, want the list with its hint", c.in, out.String())
+		}
+	}
+	if _, err := pickKeys(strings.NewReader(" j"), io.Discard, "NAME", lines, false); err != io.EOF {
+		t.Errorf("input ended before enter: %v, want io.EOF", err)
+	}
+}
+
+// chooseFrom deletes only what was chosen and said yes to.
+func TestChooseFrom(t *testing.T) {
+	var out strings.Builder
+	before := say
+	t.Cleanup(func() { say = before })
+	say = &status{w: &out}
+	kept := keptForTable // newest first: clam-00000002, clam-00000003, clam-00000001
+	choose := func(picked []int) func(string, []string) ([]int, error) {
+		return func(header string, lines []string) ([]int, error) {
+			if !strings.Contains(header, "NAME") || len(lines) != len(kept) {
+				t.Errorf("chose from %q, %q", header, lines)
+			}
+			return picked, nil
+		}
+	}
+	var asked string
+	answer := func(yes bool) func(string) (bool, error) {
+		return func(q string) (bool, error) { asked = q; return yes, nil }
+	}
+	names, err := chooseFrom(kept, 0, false, choose([]int{0, 2}), answer(true))
+	if want := []string{"clam-00000002", "clam-00000001"}; err != nil || !reflect.DeepEqual(names, want) {
+		t.Errorf("chose 0 and 2, said yes: %v, %v; want %v", names, err, want)
+	}
+	if !strings.Contains(asked, "clam-00000002, clam-00000001") {
+		t.Errorf("asked %q, want the names chosen", asked)
+	}
+	for name, c := range map[string]struct {
+		choose func(string, []string) ([]int, error)
+		ask    func(string) (bool, error)
+	}{
+		"said no":   {choose([]int{1}), answer(false)},
+		"cancelled": {choose(nil), func(string) (bool, error) { t.Error("asked after a cancel"); return true, nil }},
+	} {
+		out.Reset()
+		if names, err := chooseFrom(kept, 0, false, c.choose, c.ask); names != nil || err != nil {
+			t.Errorf("%s: %v, %v; want nothing deleted", name, names, err)
+		}
+		if !strings.Contains(out.String(), "Nothing deleted") {
+			t.Errorf("%s: said %q", name, out.String())
+		}
+	}
+	out.Reset()
+	none := func(string, []string) ([]int, error) { t.Error("chose from nothing"); return nil, nil }
+	if names, err := chooseFrom(nil, 0, false, none, answer(true)); names != nil || err != nil || !strings.Contains(out.String(), "No kept sandboxes") {
+		t.Errorf("none kept: %v, %v, said %q", names, err, out.String())
+	}
+	broken := errors.New("terminal gone")
+	if _, err := chooseFrom(kept, 0, false, func(string, []string) ([]int, error) { return nil, broken }, answer(true)); err != broken {
+		t.Errorf("choosing failed: %v, want %v", err, broken)
+	}
+}
+
+// Without a terminal, what needs one says what to use instead, before any VM.
+func TestNoTerminal(t *testing.T) {
+	if terminal.Is(os.Stdin) || terminal.Is(os.Stdout) {
+		t.Skip("run in a terminal")
+	}
+	if err := runDelete(nil); err == nil || !strings.Contains(err.Error(), "which sandbox") {
+		t.Errorf("clam delete: %v", err)
+	}
+	if _, err := shell(nil); err == nil || !strings.Contains(err.Error(), "`clam run` runs a command") {
+		t.Errorf("clam shell: %v", err)
+	}
+	if _, err := shell([]string{"-dir", "."}); err == nil || !strings.Contains(err.Error(), "not in a terminal") {
+		t.Errorf("clam shell -dir .: %v", err)
 	}
 }
