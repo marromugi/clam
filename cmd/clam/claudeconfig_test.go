@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"clam/host/credential"
+	"clam/host/harness/claude"
+	"clam/host/provider/anthropic"
+	"clam/host/sandbox"
+	"clam/policy"
+)
+
+// claudeConfigFile writes clam.json with claude as its claude, and returns
+// its path.
+func claudeConfigFile(t *testing.T, claudeJSON string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "clam.json")
+	if err := os.WriteFile(path, []byte(`{"claude": `+claudeJSON+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func quiet(t *testing.T) {
+	before := say
+	t.Cleanup(func() { say = before })
+	say = &status{w: &bytes.Buffer{}}
+}
+
+func secretOf(spec sandbox.Spec, name string) string {
+	for _, s := range spec.Secrets {
+		if s.Credential == name {
+			return s.Value
+		}
+	}
+	return ""
+}
+
+// A gateway's token comes from where clam.json says, and Claude Code is
+// sent to the gateway alone.
+func TestClaudeGateway(t *testing.T) {
+	quiet(t)
+	const gw = `{"type": "gateway", "baseUrl": "https://llm.corp.test/anthropic", "token": %s}`
+	for _, c := range []struct {
+		name, token string
+		env, kept   map[string]string
+		want        string
+		renewed     bool
+	}{
+		{"from a variable", `{"fromEnv": "CORP_TOKEN"}`, map[string]string{"CORP_TOKEN": "from-env", "ANTHROPIC_API_KEY": "sk-unused"}, nil, "from-env", false},
+		{"from the keychain", `{"from": "keychain"}`, nil, map[string]string{"claude-gateway llm.corp.test": "kept"}, "kept", false},
+		{"from a command", `{"from": "command", "command": "echo printed", "ttlMs": 60000}`, nil, nil, "printed", true},
+	} {
+		path := claudeConfigFile(t, `{"provider": `+strings.Replace(gw, "%s", c.token, 1)+`}`)
+		spec, p, err := claudeSpecFrom(path, nil, claude.Claude{Prompt: "p"}, noHelper, keysFrom(c.env, c.kept, noAsk))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if _, ok := p.(anthropic.Gateway); !ok {
+			t.Errorf("%s: provider %T", c.name, p)
+		}
+		if got := secretOf(spec, anthropic.GatewayCredential); got != c.want {
+			t.Errorf("%s: token %q, want %q", c.name, got, c.want)
+		}
+		if got := len(spec.Renew) == 1 && spec.Renew[0].Name == anthropic.GatewayCredential && spec.Renew[0].First.Secret == c.want; got != c.renewed {
+			t.Errorf("%s: renewed %+v", c.name, spec.Renew)
+		}
+		if slices.ContainsFunc(spec.Rules, func(r policy.Rule) bool { return r.Host == "api.anthropic.com" }) || secretOf(spec, "clam-anthropic") != "" {
+			t.Errorf("%s: the Claude API is reachable", c.name)
+		}
+		if !slices.Contains(spec.Env, "ANTHROPIC_BASE_URL=https://llm.corp.test/anthropic") || !slices.Contains(spec.Env, anthropic.AuthToken+"=in-the-gateway") {
+			t.Errorf("%s: env %q", c.name, spec.Env)
+		}
+	}
+}
+
+func TestClaudeGatewayRefused(t *testing.T) {
+	quiet(t)
+	gw := func(token string) string {
+		return `{"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": ` + token + `}}`
+	}
+	for name, c := range map[string]struct {
+		config string
+		helper keyHelper
+		want   string
+	}{
+		"no variable":       {gw(`{"fromEnv": "NONE"}`), noHelper, "NONE"},
+		"nothing kept":      {gw(`{"from": "keychain"}`), noHelper, "claude-gateway"},
+		"a failing command": {gw(`{"from": "command", "command": "exit 3"}`), noHelper, "the gateway's token command"},
+		"-key-helper":       {gw(`{"fromEnv": "T"}`), keyHelper{Flag: "get-key", Find: noHelper.Find}, "-key-helper"},
+	} {
+		path := claudeConfigFile(t, c.config)
+		ks := keysFrom(map[string]string{"T": "t"}, nil, func(k credential.Key) (string, error) { return "", errors.New("asked for " + k.Name) })
+		_, _, err := claudeSpecFrom(path, nil, claude.Claude{Prompt: "p"}, c.helper, ks)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+// The Claude API's key is the helper's when it finds one, renewed by it.
+func TestClaudeAnthropicHelper(t *testing.T) {
+	quiet(t)
+	h := keyHelper{Find: func() (*claude.Helper, error) { return claude.Command("echo sk-helped", 0, "test"), nil }}
+	spec, p, err := claudeSpecFrom("", nil, claude.Claude{Prompt: "p"}, h, keysFrom(nil, nil, noAsk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := p.(anthropic.Key); !ok || k.From != anthropic.Helper || k.Value != "sk-helped" {
+		t.Errorf("provider %+v", p)
+	}
+	if len(spec.Renew) != 1 || spec.Renew[0].Name != "clam-anthropic" || spec.Renew[0].First.Secret != "sk-helped" {
+		t.Errorf("renewed %+v", spec.Renew)
+	}
+}
+
+// The team's files are read from clam.json's folder into the managed folder,
+// and part of ~/.claude is copied unless clam.json says not to.
+func TestClaudeFiles(t *testing.T) {
+	quiet(t)
+	path := claudeConfigFile(t, `{"managedSettings": "team/settings.json", "managedClaudeMd": "team/CLAUDE.md"}`)
+	team := filepath.Join(filepath.Dir(path), "team")
+	os.MkdirAll(team, 0o755)
+	os.WriteFile(filepath.Join(team, "settings.json"), []byte(`{"model": "opus"}`), 0o644)
+	os.WriteFile(filepath.Join(team, "CLAUDE.md"), []byte("team rules"), 0o644)
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude", "CLAUDE.md"), []byte("mine"), 0o644)
+	env := map[string]string{"ANTHROPIC_API_KEY": "sk-a", "HOME": home}
+	spec, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Validate(); err != nil {
+		t.Error(err)
+	}
+	if len(spec.ReadOnly) != 2 {
+		t.Fatalf("read-only %+v", spec.ReadOnly)
+	}
+	managed, mine := spec.ReadOnly[0], spec.ReadOnly[1]
+	var settings map[string]any
+	if err := json.Unmarshal(managed.Files["managed-settings.json"].Data, &settings); err != nil || settings["model"] != "opus" {
+		t.Errorf("managed settings %s, %v", managed.Files["managed-settings.json"].Data, err)
+	}
+	if string(managed.Files["CLAUDE.md"].Data) != "team rules" || string(mine.Files["CLAUDE.md"].Data) != "mine" {
+		t.Errorf("CLAUDE.md: team %q, mine %q", managed.Files["CLAUDE.md"].Data, mine.Files["CLAUDE.md"].Data)
+	}
+
+	off := claudeConfigFile(t, `{"copyUserConfig": false}`)
+	if spec, err := claudeSpec(off, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err != nil || len(spec.ReadOnly) != 1 {
+		t.Errorf("copyUserConfig false: %+v, %v", spec.ReadOnly, err)
+	}
+	for name, config := range map[string]string{
+		"no such settings":  `{"managedSettings": "none.json"}`,
+		"no such CLAUDE.md": `{"managedClaudeMd": "none.md"}`,
+		"settings a folder": `{"managedSettings": "."}`,
+	} {
+		if _, err := claudeSpec(claudeConfigFile(t, config), nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	big := claudeConfigFile(t, `{"managedSettings": "big.json"}`)
+	os.WriteFile(filepath.Join(filepath.Dir(big), "big.json"), bytes.Repeat([]byte(" "), maxTeamFile+1), 0o644)
+	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Errorf("a team file too big: %v", err)
+	}
+}
