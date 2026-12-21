@@ -23,6 +23,8 @@ import (
 	"clam/host/mcp/oauth"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/gitlab"
+	"clam/host/provider/gitrepo"
 	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/host/tool"
@@ -45,10 +47,12 @@ type config struct {
 	// Presets are named sets of rules clam has, which go after Rules.
 	Presets     []presetUse     `json:"presets"`
 	Credentials []envCredential `json:"credentials"`
-	// Repo names the credential -repo is cloned, and pushed to, with.
-	Repo struct {
-		Credential string `json:"credential"`
-	} `json:"repo"`
+	// Repo is where -repo is, and where its token comes from.
+	Repo repoConfig `json:"repo"`
+	// PrivateHosts are the hosts the gateway may reach at a private address,
+	// whatever rule, grant or repo a request to them is under. No host is
+	// one unless listed here.
+	PrivateHosts []string `json:"privateHosts"`
 	// Allow lets the agent GET single URLs, and all of a host over https.
 	Allow struct {
 		URLs  []string `json:"urls"`
@@ -251,7 +255,6 @@ func (c config) remotes() ([]remote, error) {
 // as newKeeper keeps them, and returns them as the harness is told of them.
 func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, error) {
 	var out []mcp.Remote
-	renewed := false
 	for _, r := range rs {
 		if r.key != nil {
 			token, err := ks.Get(*r.key, true)
@@ -269,16 +272,14 @@ func useMCP(spec *sandbox.Spec, rs []remote, ks credential.Keys) ([]mcp.Remote, 
 			if err != nil {
 				return nil, err
 			}
-			r.Token, r.OAuth, renewed = first.Value, &mcp.Renewed{Keeper: k, First: first}, true
+			r.Token, r.OAuth = first.Value, &mcp.Renewed{Keeper: k, First: first}
 		}
 		if err := r.Apply(spec); err != nil {
 			return nil, err
 		}
 		out = append(out, r.Remote)
 	}
-	if renewed {
-		spec.Renew = append(spec.Renew, func(ctx context.Context, s *sandbox.Sandbox) { mcp.Renew(ctx, s.Gateway, out) })
-	}
+	spec.Renew = append(spec.Renew, mcp.Renewing(out)...)
 	return out, nil
 }
 
@@ -332,13 +333,17 @@ type envCredential struct {
 	policy.Credential
 	// FromEnv is the variable of clam's own environment that holds the value.
 	FromEnv string `json:"fromEnv"`
+	// HoldSeconds is refused when present: clam sets it, on a credential it
+	// renews.
+	HoldSeconds *int `json:"holdSeconds"`
 }
 
 // readConfig reads r into a spec that lacks what the command line gives, and
 // the remote MCP servers and tools r names, which it lacks too. getenv looks up
-// credentials' values. repo, when set, gets its credential. image is the one
+// credentials' values. repo, when set, gets its kind, host and where its token
+// comes from; clam.json's repo is checked without it too. image is the one
 // used when r names none.
-func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
+func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
 	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
 	if err := readJSON(r, &c); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
@@ -354,14 +359,22 @@ func readConfig(r io.Reader, image string, repo *github.Repo, getenv func(string
 	if err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
 	}
-	spec := sandbox.Spec{
-		Image:     c.Image,
-		PidsMax:   c.PidsMax,
-		MemoryMiB: c.MemoryMiB,
-		Grant:     protocol.Grant{URLs: c.Allow.URLs, Hosts: c.Allow.Hosts},
+	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
+		return sandbox.Spec{}, unkeyed{}, err
 	}
-	if repo != nil {
-		repo.Credential = c.Repo.Credential
+	spec := sandbox.Spec{
+		Image:        c.Image,
+		PidsMax:      c.PidsMax,
+		MemoryMiB:    c.MemoryMiB,
+		Grant:        protocol.Grant{URLs: c.Allow.URLs, Hosts: c.Allow.Hosts},
+		PrivateHosts: c.PrivateHosts,
+	}
+	checked := repo
+	if checked == nil {
+		checked = &gitrepo.Repo{}
+	}
+	if err := c.Repo.apply(checked); err != nil {
+		return sandbox.Spec{}, unkeyed{}, fmt.Errorf("repo: %w", err)
 	}
 	if err := checkRules(c.Rules, "the agent"); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
@@ -443,6 +456,9 @@ func checkRules(rules []policy.Rule, sender string) error {
 // addCredentials adds crs to spec, each value from getenv.
 func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string) string) error {
 	for _, cr := range crs {
+		if cr.HoldSeconds != nil {
+			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
+		}
 		value := getenv(cr.FromEnv)
 		if cr.FromEnv == "" || value == "" {
 			return fmt.Errorf("credential %q: fromEnv %q: no such variable, or empty", cr.Name, cr.FromEnv)
@@ -475,7 +491,7 @@ func envOf(env map[string]string, home string) ([]string, error) {
 
 // claudeSpec is the spec of `clam claude`: the config at path, which may be
 // empty, with what Claude Code needs. Its key is c's, else one of ks.
-func claudeSpec(path string, repo *github.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
+func claudeSpec(path string, repo *gitrepo.Repo, c claude.Claude, ks credential.Keys) (sandbox.Spec, error) {
 	c.Push = repo != nil && repo.Branch != ""
 	return agentSpec(path, claude.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
 		c.MCP = remotes
@@ -518,7 +534,7 @@ func claudeKey(ks credential.Keys) (anthropic.Key, error) {
 
 // agySpec is the spec of `clam antigravity`: the config at path, which may be
 // empty, with what agy needs. Its key is one of ks.
-func agySpec(path string, repo *github.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
+func agySpec(path string, repo *gitrepo.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
 	a.Push = repo != nil && repo.Branch != ""
 	return agentSpec(path, antigravity.Image, repo, ks, func(spec *sandbox.Spec, remotes []mcp.Remote) (err error) {
 		a.MCP = remotes
@@ -529,31 +545,22 @@ func agySpec(path string, repo *github.Repo, a antigravity.Agy, ks credential.Ke
 	})
 }
 
-// agentSpec is the config at path, which may be empty, with image as the
-// default, its remote MCP servers' tokens from ks, an agent's command as apply
-// makes it, told of those servers, and the repository's token from ks when
-// the config names none.
-func agentSpec(path, image string, repo *github.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote) error) (sandbox.Spec, error) {
+// agentSpec is configSpec with an agent's command as apply makes it, told of
+// the config's remote MCP servers, and repo's token where the config says.
+func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply func(*sandbox.Spec, []mcp.Remote) error) (sandbox.Spec, error) {
 	spec, remotes, err := configSpec(path, image, repo, ks)
 	if err != nil {
 		return spec, err
 	}
-	if err := apply(&spec, remotes); err != nil {
+	if err := apply(&spec, remotes); err != nil || repo == nil {
 		return spec, err
 	}
-	if repo == nil || repo.Credential != "" {
-		return spec, nil
-	}
-	token, err := ks.Get(github.Token(repo.Name), repo.Branch != "")
-	if err != nil || token == "" {
-		return spec, err
-	}
-	return spec, repo.UseToken(&spec, token)
+	return spec, useRepoToken(&spec, repo, ks)
 }
 
 // configSpec is the config at path, which may be empty, with image as the
 // default, and its remote MCP servers' and tools' keys from ks.
-func configSpec(path, image string, repo *github.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
+func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
 	var spec sandbox.Spec
 	var u unkeyed
 	var err error
@@ -575,7 +582,7 @@ func configSpec(path, image string, repo *github.Repo, ks credential.Keys) (sand
 	return spec, remotes, err
 }
 
-func openConfig(path, image string, repo *github.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
+func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
@@ -604,3 +611,111 @@ func useTools(spec *sandbox.Spec, ts []tool.Tool, ks credential.Keys) error {
 	}
 	return nil
 }
+
+// repoConfig is clam.json's repo: where -repo is, and where its token comes
+// from. The keychain is the default: `clam key set <kind> <name> [host]`.
+type repoConfig struct {
+	// Host is github.com unless Kind says otherwise.
+	Host *string `json:"host"`
+	// Kind is "github" or "gitlab"; it may be left out for github.com and
+	// gitlab.com.
+	Kind  string     `json:"kind"`
+	Token *repoToken `json:"token"`
+}
+
+// repoToken is where repo's token comes from: one of its fields is set.
+type repoToken struct {
+	// FromEnv is the variable of clam's environment that holds it.
+	FromEnv *string `json:"fromEnv"`
+	// From is one of repoTokenFrom.
+	From *string `json:"from"`
+}
+
+// repoTokenFrom are the places a repo's token may come from, by name, other
+// than a variable.
+var repoTokenFrom = []string{"keychain", "git-credential"}
+
+// repoKinds are the kinds of git host a repo may be on, by name.
+var repoKinds = map[string]gitrepo.Kind{github.Kind.Name: github.Kind, gitlab.Kind.Name: gitlab.Kind}
+
+// apply sets r's kind, host and where its token comes from as c says. r with
+// no name gets only these checked.
+func (c repoConfig) apply(r *gitrepo.Repo) error {
+	var host string
+	if c.Host != nil {
+		if host = *c.Host; host == "" {
+			return errors.New("host: empty; leave it out for the kind's own")
+		}
+	}
+	kind := c.Kind
+	if kind == "" {
+		switch host {
+		case "", github.Kind.Host:
+			kind = github.Kind.Name
+		case gitlab.Kind.Host:
+			kind = gitlab.Kind.Name
+		default:
+			return fmt.Errorf("host %q: want a kind, github or gitlab", host)
+		}
+	}
+	k, ok := repoKinds[kind]
+	if !ok {
+		return fmt.Errorf("kind %q: want github or gitlab", c.Kind)
+	}
+	r.Kind, r.Host = k, host
+	if t := c.Token; t != nil {
+		switch {
+		case t.FromEnv != nil && t.From == nil && *t.FromEnv != "":
+			r.Token.FromEnv = *t.FromEnv
+		case t.FromEnv == nil && t.From != nil && *t.From == "keychain":
+		case t.FromEnv == nil && t.From != nil && *t.From == "git-credential":
+			r.Token.GitCredential = true
+		default:
+			return errors.New(`token: want {"fromEnv": "VAR"}, {"from": "keychain"} or {"from": "git-credential"}`)
+		}
+	}
+	if r.Name == "" {
+		return r.ValidHost()
+	}
+	return r.ValidName()
+}
+
+// useRepoToken adds r's token to spec, from where r says: a variable, git's
+// credential helpers on the host, or the keychain. A repository that is only
+// fetched may have none in the keychain.
+func useRepoToken(spec *sandbox.Spec, r *gitrepo.Repo, ks credential.Keys) error {
+	switch {
+	case r.Token.FromEnv != "":
+		token := ks.Getenv(r.Token.FromEnv)
+		if token == "" {
+			return fmt.Errorf("repo: token: fromEnv %q: no such variable, or empty", r.Token.FromEnv)
+		}
+		return r.UseToken(spec, token, 0)
+	case r.Token.GitCredential:
+		src := newGitCredential(*r)
+		first, err := src.Get(context.Background(), "")
+		if err != nil {
+			return fmt.Errorf("repo: %w", err)
+		}
+		if first.Expires.IsZero() {
+			return r.UseToken(spec, first.Secret, 0)
+		}
+		if err := r.UseToken(spec, first.Secret, gitrepo.HoldSeconds); err != nil {
+			return err
+		}
+		spec.Renew = append(spec.Renew, credential.Renewed{Name: r.Credential, First: first, Holds: true, Renewer: &credential.Renewer{
+			Source: src, Ahead: gitrepo.Ahead, Apart: gitrepo.Apart,
+			Failed: func(err error, _ bool) { say.Note(fmt.Sprintf("%s: %v", r.Where(), err)) },
+		}})
+		return nil
+	}
+	token, err := ks.Get(r.Key(), r.Branch != "")
+	if err != nil || token == "" {
+		return err
+	}
+	return r.UseToken(spec, token, 0)
+}
+
+// newGitCredential is r's token as git's credential helpers on the host give
+// it.
+var newGitCredential = func(r gitrepo.Repo) credential.Source { return r.GitCredential(lockDir()) }

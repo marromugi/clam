@@ -18,9 +18,9 @@ When Apple Container is not installed or not running, clam says how to install o
 
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
-| | `-repo owner/name` | `-dir folder` |
+| | `-repo owner/name` (or `group/sub/name` on GitLab) | `-dir folder` |
 | --- | --- | --- |
-| The workspace is | a clone of the GitHub repository, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there — what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your excludes file name — even if git tracks it; where git's settings would leave out less, more is left out. No `.git` goes in, nor any other git folder, so the command has the files but no history, remotes or credentials of the repository. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
+| The workspace is | a clone of the repository, on GitHub, GitLab or a host of either kind that `clam.json`'s `repo` names, from `-ref` (a branch or tag) or its default branch. It is made in the VM, so the image needs `git`, and nothing of this machine goes in | a copy of the folder without what git ignores there — what its `.gitignore` files, those above it up to the repository's root, `.git/info/exclude` and your excludes file name — even if git tracks it; where git's settings would leave out less, more is left out. No `.git` goes in, nor any other git folder, so the command has the files but no history, remotes or credentials of the repository. clam reads these files itself and runs no `git` on this machine. The command can read all that goes in, and send it wherever a rule lets it |
 | It may reach | that repository, to fetch; with `-push`, to push to whatever the token may write | what `clam.json` says |
 | Its work goes | with `-push`, to a new branch `clam/<time>-<number>` when the command ends, what it did not commit included; it also stays in the kept sandbox | to the kept sandbox; the folder it came from is not touched |
 
@@ -50,6 +50,12 @@ container build -t clam-git:latest images/git
 bin/clam run -config examples/github.json -repo owner/name -push -- /bin/sh -c 'date > clam-test.txt'
 ```
 
+`examples/gitlab.json` does the same for a GitLab of your company's, with the token the git on this Mac already uses for it (`glab auth login`, or any credential helper). It lists the host in `privateHosts`, for a GitLab on a private network; leave that out for one on a public address:
+
+```bash
+bin/clam run -config examples/gitlab.json -repo group/sub/name -push -- /bin/sh -c 'date > clam-test.txt'
+```
+
 `images/git` makes `clam-git:latest`, an Alpine with `git`. `--build-arg PACKAGES="nodejs npm"` adds other Alpine packages.
 
 Before using `-push`:
@@ -71,10 +77,10 @@ bin/clam claude -repo owner/name -push -p "fix the failing test"
 
 With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
 
-- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` a token for the repository, needed for `-push` and private ones. Both stay in the gateway VM.
+- `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` (`GITLAB_TOKEN` on GitLab) a token for a repository on github.com (gitlab.com), needed for `-push` and private ones, unless `clam.json`'s `repo` says where else it comes from. Both stay in the gateway VM.
 - With no API key in the environment, clam uses Claude Code's `apiKeyHelper` setting: a shell command that prints a key or a token. clam runs it on this Mac, gives what it prints to the gateway VM, and runs it again every five minutes, or as `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` says. `-key-helper "command"` names one for this run alone, and comes before the environment. The setting is read from `~/.claude/settings.json` and the organization's `managed-settings.json`, never from the repository or folder, which could otherwise run commands here.
 - A Claude plan (Pro, Max and the like) is used in place of an API key with a token `claude setup-token` prints, in `CLAUDE_CODE_OAUTH_TOKEN` or kept by `clam key set claude-subscription`. It stays in the gateway VM too, and comes after an API key from the same place, and after an `apiKeyHelper`, as in Claude Code. What Claude Code asks the model, with `-p` too, counts toward the plan's usage limits, so `-p` prints no price.
-- A key that is in none of these is taken from the macOS keychain. One that is not there either is asked for, and kept if you say so. `clam key set anthropic` and `clam key set github owner/name` put one there or replace it, and `clam key delete` takes it out. A GitHub token is kept for one repository and used for no other. Any program you run on this Mac can read what is kept, as it can read the environment.
+- A key that is in none of these is taken from the macOS keychain. One that is not there either is asked for, and kept if you say so. `clam key set anthropic` and `clam key set github owner/name` (or `gitlab group/name`) put one there or replace it, and `clam key delete` takes it out. A repository's token is kept for that repository and used for no other. Any program you run on this Mac can read what is kept, as it can read the environment.
 - No `clam.json` is needed. One given with `-config` adds to what the sandbox may reach: a package registry, for example. Without it that is the model, the key's organization settings for Claude Code, and the repository.
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none. With a plan's token, what that code asks counts toward the plan's limits too, under the plan's terms: the gateway cannot tell which program in the VM sent a request.
 - Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.
@@ -122,13 +128,12 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
   "memoryMiB": 4096,
   "pidsMax": 1024,
   "env": {"LANG": "C.UTF-8"},
-  "repo": {"credential": "github"},
+  "repo": {"host": "github.com", "kind": "github", "token": {"fromEnv": "GITHUB_TOKEN"}},
   "rules": [
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
   "presets": [{"name": "github-read", "credential": "github-api"}],
   "credentials": [
-    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"},
     {"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
@@ -144,7 +149,7 @@ bin/clam antigravity -dir ./project -p "fix the failing test"
 }
 ```
 
-`presets` adds sets of rules clam ships, by name, after `rules`. In them `{repo}` is `-repo`'s owner/name, and a preset that has it is refused without `-repo`. `credential`, when set, names one of `credentials` that each of the preset's rules adds. A preset's name never lets more than it did; one that would is a new name. clam has:
+`presets` adds sets of rules clam ships, by name, after `rules`. In them `{repo}` is `-repo`'s owner/name, and a preset that has it is refused without `-repo`, or when `-repo` is not a GitHub repository on `github.com`. `credential`, when set, names one of `credentials` that each of the preset's rules adds. A preset's name never lets more than it did; one that would is a new name. clam has:
 
 | Preset | Lets the agent |
 | --- | --- |
@@ -154,7 +159,21 @@ Each is a file in `cmd/clam/presets`, and the rules it gives for `-repo owner/na
 
 `clam schema > clam.schema.json` writes clam.json's JSON Schema, made from the types clam reads it into, and `"$schema": "./clam.schema.json"` in clam.json has an editor complete and check fields with it; clam skips `$schema`. The schema helps editing: what clam refuses is what decides. The fields are in [docs/config.md](docs/config.md).
 
-`repo` names the credential for `-repo`; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+`repo` says where `-repo` is and where its token comes from; a public repository needs none to fetch. Only `image` is needed; it must have `/bin/sh`, the system's CA certificates, and whatever the command uses. A credential's value comes from the variable `fromEnv` names in clam's own environment, and the command never sees it.
+
+#### repo
+
+- `host` is the repository's host: `github.com` unless set, or `gitlab.com` for `"kind": "gitlab"`.
+- `kind` is `github` or `gitlab`. It may be left out for `github.com` and `gitlab.com`, and is needed for any other host. It says how a token is sent (Basic, as `x-access-token` or `oauth2`), whether `-repo` may be nested (`group/sub/name`, GitLab only), and how the keychain names the token.
+- `token` is where the token comes from:
+  - nothing, or `{"from": "keychain"}`: `GITHUB_TOKEN` or `GITLAB_TOKEN` for a repository on `github.com` or `gitlab.com` only, else the keychain, one token for each repository (`clam key set github owner/name`, `clam key set gitlab group/name`, with the host after the name when it is not `github.com` or `gitlab.com`), else asked for when the command pushes;
+  - `{"fromEnv": "VAR"}`: the variable `VAR` of clam's own environment;
+  - `{"from": "git-credential"}`: what `git credential fill` gives on this Mac for `https://<host>/<name>.git`, from whatever credential helpers your git uses (gh, glab, osxkeychain, your company's). It runs outside any repository, with no prompt in the terminal; a helper may open the browser. Such a token is often good for more than this repository, but the gateway adds it only to this repository's fetches and pushes. When the helper says when the token expires (`password_expiry_utc`), clam asks again ahead of that, and a fetch or push the host refuses with 401 is held for up to 240 seconds while clam asks for a new one; otherwise the token is taken once, when the sandbox starts.
+- A `host` on a private network this Mac reaches, such as over a VPN, must be listed in `privateHosts` too.
+
+#### privateHosts
+
+The gateway reaches public addresses only, unless a host is in `privateHosts`: `"privateHosts": ["gitlab.corp.example"]`. For a host listed there, whatever rule, grant or `repo` a request to it is under, the gateway also reaches a private address (10/8, 172.16/12, 192.168/16, fc00::/7) its name resolves to. Loopback, link-local (the cloud metadata address included), multicast and the like stay refused even then, and so does an address named directly. Nothing is listed unless you list it, not even `repo`'s host; a request to an unlisted host at a private address is refused with an error naming the host to add. The audit record keeps the list. See `docs/private-hosts.md`.
 
 `mcpServers` are remote MCP servers, reached over Streamable HTTP (`"type": "http"`), named as the agent sees them. Each gets a rule for its URL's path alone, not the rest of its host, which lets the agent call the `tools` listed and no other. `clam claude` and `clam antigravity` tell the agent's harness of each server's URL, and nothing of its token: that stays in the gateway VM, which adds it as `Authorization: Bearer`, or in the header `token.header` names. The token comes from the variable `token.fromEnv` names, else from the macOS keychain (`clam key set mcp docs`), else it is asked for. A server that takes no token has no `token`. The URL is https, with no port, query or fragment.
 
@@ -191,16 +210,17 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `guest/agent/egress` | has ordinary programs in the agent VM reach out through the gateway: adds the sandbox's CA to the system's bundle, and the variables that name the proxy and the CA to the agent's environment, gcloud's among them, leaving any the host set |
 | `guest/agent/relay` | carries each sender's streams over the channel (the relay's process also answers for `guest/agent/googlecloud`), naming the sender by the listener the stream arrived on; the agent, and each stdio MCP server, reaches it at `127.0.0.1:3128` in its own network namespace |
 | `guest/agent/googlecloud` | for the tool gcloud: the Compute Engine metadata server the relay answers as, at `127.0.0.1:8174` in the agent's network namespace, when the sandbox has a Google account; its tokens are stand-ins |
-| `guest/gateway` | the gateway's processes. The channel hands each stream from the host to its sender's front, or, with a grant, a secret or the host's question for refused credentials, to the judge; a front, one per sender, terminates its sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge takes the sender from which front's socket a request came on, never from what the front says, decides it by that sender's rules and grants, has the host keep the decision in the sandbox's audit record, and sends a request rebuilt from what the front read, with the rule's credential, holding it while the host renews a refused one; the connector opens TCP to public addresses only |
+| `guest/gateway` | the gateway's processes. The channel hands each stream from the host to its sender's front, or, with a grant, a secret or the host's question for refused credentials, to the judge; a front, one per sender, terminates its sender's TLS with the sandbox's CA and reads each request one way only, refusing any it cannot; the judge takes the sender from which front's socket a request came on, never from what the front says, decides it by that sender's rules and grants, has the host keep the decision in the sandbox's audit record, and sends a request rebuilt from what the front read, with the rule's credential, holding it while the host renews a refused one; the connector opens TCP to public addresses, and to private ones only for a host in `privateHosts` |
 | `guest/gateway/init` | PID 1 of the gateway VM: starts the channel, a front per sender, the judge and the connector, each as its own uid with no privileges; only the connector has a network |
 | `host/backend` | what the host needs from a VM backend: start, one channel per VM, copy in and out, volumes kept apart from VMs, stop, and an image's labels |
 | `host/backend/applecontainer` | that, on Apple Container |
 | `host/backend/contract` | tests that a backend keeps the guarantees the model takes as given |
 | `host/sandbox` | keeps sandboxes in volumes, and lists and deletes them; starts a sandbox's two VMs on them and waits for the agent; keeps what the gateway's audit stream carries in the sandbox's record; keeps idle connections open to the agent VM's channel and carries each stream, with its sender, to the gateway VM; grants and gives the gateway its secrets, and asks it which credential a server refused; makes each sandbox's CA; has the caller check the image's labels before anything starts. It knows nothing of the services the agent reaches or the program it runs |
-| `host/provider/github` | a clone of a GitHub repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token |
+| `host/provider/gitrepo` | a clone of a git repository, made in the agent VM, and a push of the work to a branch of its own: the rules and the token, for every kind of git host |
+| `host/provider/github` | what a GitHub repository has of its own: the token's user name and its keychain name |
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
 | `host/provider/google` | the Gemini API's generateContent, the same way |
-| `host/provider/gitlab` | gitlab.com's REST API, with a token that stays in the gateway VM: its rule and its credential |
+| `host/provider/gitlab` | gitlab.com's REST API, with a token that stays in the gateway VM: its rule and its credential; and what a GitLab repository has of its own: the token's user name, its keychain name, names that nest |
 | `host/provider/googlecloud` | Google Cloud's APIs as the account of the gcloud on this Mac: a rule and a credential for each API, the account the agent's metadata server gives, and the token's renewal |
 | `host/tool` | what a tool is, and the check of the image's `clam.tools` label |
 | `host/tool/glab` | glab: its `install.sh`, its environment, and the provider it uses |
@@ -210,7 +230,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |
 | `host/mcp` | the agent's MCP servers reached over the network: their rules and tokens, and the renewal of OAuth tokens while the sandbox runs |
 | `host/mcp/oauth` | OAuth with a remote MCP server's authorization server, on the host: discovery, registration, the browser and PKCE, refresh, and the tokens kept in the keychain, one process refreshing at a time |
-| `host/credential` | where a secret is looked for: the environment, the keychain, then the user |
+| `host/credential` | where a secret is looked for: the environment, the keychain, then the user; a source of a value that expires (`git credential fill` among them), and the renewal that keeps it current in the gateway |
 | `host/keychain` | keeps clam's keys in the macOS keychain |
 | `host/terminal` | shows an agent's terminal in the one clam runs in, leaving out what would act outside the window |
 | `cmd/clam` | the `clam` command: reads `clam.json` and the command line, and runs one sandbox |
@@ -232,7 +252,7 @@ The first rule that matches a request decides how it is sent. A rule can name a 
 - The sender does not get the response's `Set-Cookie`.
 - The host must not be one that sends request headers back in its responses: the gateway does not look for the value in them.
 - Under an `mcp` rule, the sender never gets a 401 or a `WWW-Authenticate`: an MCP client would take either as a reason to sign in on its own, looking for `/.well-known/oauth-*` on the host and registering itself. The gateway answers instead with an error that says the server refused the credential and that it is set on the host: a tool's error for `tools/call`, a JSON-RPC error for another request, and a 502 for anything else.
-- A credential with `holdSeconds` is one the host renews. Under an `mcp` rule, a 401 holds the request that long for a new value, and the judge gives the credential's name, and nothing else, to the host when it asks (`sandbox.Refused`). It is sent again once the value comes, dropped if the sender leaves first, and answered with the error above, saying it is being renewed, once the time runs out.
+- A credential with `holdSeconds` is one the host renews; clam sets it, and `clam.json` cannot. Under any rule that adds it, a 401 holds the request that long for a new value, and the judge gives the credential's name and its count of the different values the host gave for it, up to the one refused, and nothing else, to the host when it asks (`sandbox.Refused`); a refusal of a value since replaced is not told. It is sent again once the value comes, dropped if the sender leaves first, and answered, once the time runs out, with an error saying it is being renewed: under an `mcp` rule the error above, under another a 503 (`docs/credential-sources.md`).
 
 ## Tests
 

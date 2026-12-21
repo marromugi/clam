@@ -1,12 +1,21 @@
 // Package gitlab lets a sandbox's agent call GitLab's REST API on gitlab.com
-// with a token that stays in the gateway VM.
+// with a token that stays in the gateway VM, and is what a repository on a
+// GitLab host has of its own.
 package gitlab
 
 import (
 	"clam/host/credential"
+	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
 	"clam/policy"
 )
+
+// Kind is GitLab: group/name or group/sub/name, its tokens sent as oauth2,
+// which every kind of GitLab token is taken as.
+var Kind = gitrepo.Kind{
+	Name: "gitlab", Host: "gitlab.com", User: "oauth2", Nested: true,
+	Env: "GITLAB_TOKEN", Token: "a GitLab token", Credential: credentialName + "-git",
+}
 
 // Token is where a GitLab token is looked for. What it may do is what its
 // scopes and its user's roles let it.

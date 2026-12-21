@@ -190,7 +190,7 @@ func TestKeep(t *testing.T) {
 	given := make(chan string, 10)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go k.Keep(ctx, first, func(_ context.Context, v string) error { given <- v; return nil })
+	go k.Renewer().Keep(ctx, first.Credential(), func(_ context.Context, v string) (uint64, error) { given <- v; return 0, nil })
 
 	ahead := <-given
 	if ahead == first.Value || time.Now().After(first.Expires) {
@@ -201,14 +201,14 @@ func TestKeep(t *testing.T) {
 	current := <-given
 
 	srv.Revoke(current)
-	k.Refused()
+	k.Renewer().Refused(0)
 	select {
 	case v := <-given:
 		t.Logf("renewed on refusal: %s", v)
 	case <-time.After(2 * time.Second):
 		t.Fatal("not renewed on a refusal")
 	}
-	k.Refused()
+	k.Renewer().Refused(0)
 	refusedAt := time.Now()
 	select {
 	case v := <-given:
@@ -286,8 +286,8 @@ func TestKeepRetriesARefusal(t *testing.T) {
 	given := make(chan string, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go k.Keep(ctx, first, func(_ context.Context, v string) error { given <- v; return nil })
-	k.Refused()
+	go k.Renewer().Keep(ctx, first.Credential(), func(_ context.Context, v string) (uint64, error) { given <- v; return 0, nil })
+	k.Renewer().Refused(0)
 	select {
 	case v := <-given:
 		if v == first.Value {
@@ -312,5 +312,20 @@ func TestDiscoveryNamesThisServer(t *testing.T) {
 				t.Errorf("%v %+v", err, srv.Stats())
 			}
 		})
+	}
+}
+
+// The renewer has the keeper's Ahead and Apart, and a failed renewal is
+// tried again after Apart.
+func TestKeeperRenewer(t *testing.T) {
+	var said []string
+	k := &oauth.Keeper{Name: "docs", Ahead: 5 * time.Minute, Apart: time.Minute, Say: func(s string) { said = append(said, s) }}
+	r := k.Renewer()
+	if r.Source != k || r.Ahead != 5*time.Minute || r.Apart != time.Minute || r.Retry != 0 || r != k.Renewer() {
+		t.Errorf("%+v", r)
+	}
+	r.Failed(errors.New("no refresh"), false)
+	if len(said) != 1 || said[0] != "MCP server docs: no refresh" {
+		t.Errorf("said %q", said)
 	}
 }

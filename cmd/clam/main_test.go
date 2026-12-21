@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,8 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/anthropic"
 	"clam/host/provider/github"
+	"clam/host/provider/gitlab"
+	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
 	"clam/policy"
 	"clam/protocol"
@@ -60,10 +63,52 @@ func TestReadConfig(t *testing.T) {
 }
 
 func TestReadConfigRepo(t *testing.T) {
-	repo := github.Repo{Name: "me/x"}
-	_, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"credential": "gh"}}`), "", &repo, getenv)
-	if err != nil || repo.Credential != "gh" {
-		t.Errorf("%+v, %v", repo, err)
+	for config, want := range map[string]gitrepo.Repo{
+		`{}`:                     {Kind: github.Kind},
+		`{"host": "gitlab.com"}`: {Kind: gitlab.Kind, Host: "gitlab.com"},
+		`{"host": "github.com"}`: {Kind: github.Kind, Host: "github.com"},
+		`{"kind": "gitlab"}`:     {Kind: gitlab.Kind},
+		`{"host": "git.corp.test", "kind": "gitlab"}`:             {Kind: gitlab.Kind, Host: "git.corp.test"},
+		`{"token": {"fromEnv": "T"}}`:                             {Kind: github.Kind, Token: gitrepo.Token{FromEnv: "T"}},
+		`{"token": {"from": "keychain"}}`:                         {Kind: github.Kind},
+		`{"kind": "gitlab", "token": {"from": "git-credential"}}`: {Kind: gitlab.Kind, Token: gitrepo.Token{GitCredential: true}},
+	} {
+		repo := gitrepo.Repo{Name: "me/x"}
+		_, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": `+config+`}`), "", &repo, getenv)
+		want.Name = "me/x"
+		if err != nil || repo != want {
+			t.Errorf("%s: %+v, %v", config, repo, err)
+		}
+	}
+	for _, config := range []string{
+		`{"credential": "gh"}`, `{"host": "git.corp.test"}`, `{"kind": "bitbucket"}`, `{"host": "Git.corp.test", "kind": "gitlab"}`,
+		`{"token": {}}`, `{"token": {"from": "env"}}`, `{"token": {"fromEnv": "T", "from": "keychain"}}`,
+		`{"token": {"fromEnv": "T", "from": "git-credential"}}`, `{"token": {"fromEnv": ""}}`,
+		`{"host": "gitlab", "kind": "gitlab"}`, `{"host": "git.corp.test.", "kind": "gitlab"}`,
+	} {
+		repo := gitrepo.Repo{Name: "me/x"}
+		if _, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": `+config+`}`), "", &repo, getenv); err == nil {
+			t.Errorf("%s: accepted", config)
+		}
+	}
+	repo := gitrepo.Repo{Name: "group/sub/x"}
+	if _, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"kind": "gitlab"}}`), "", &repo, getenv); err != nil {
+		t.Errorf("nested: %v", err)
+	}
+	repo = gitrepo.Repo{Name: "group/sub/x"}
+	if _, _, err := readConfig(strings.NewReader(`{"image": "i"}`), "", &repo, getenv); err == nil {
+		t.Error("nested on GitHub: accepted")
+	}
+}
+
+// A repository on another host names no variable: the prompt says where its
+// token is looked for instead.
+func TestPromptNoVariable(t *testing.T) {
+	k := gitrepo.Repo{Kind: gitlab.Kind, Host: "git.corp.test", Name: "group/x"}.Key()
+	_, err := keyPrompt{}.ask(k)
+	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam key set") || !strings.Contains(err.Error(), "git.corp.test/group/x") ||
+		!strings.Contains(err.Error(), "clam.json names no variable") || strings.Contains(err.Error(), "gitlab git.corp.test group/x") {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -142,16 +187,16 @@ func TestKeys(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		env, kept map[string]string
-		repo      github.Repo
+		repo      gitrepo.Repo
 		key       string
 		token     string
 	}{
-		{"environment first", env, kept, github.Repo{Name: "me/x", Branch: "clam/a"}, "env", "env"},
-		{"then the keychain", nil, kept, github.Repo{Name: "Me/X", Branch: "clam/a"}, "kept", "kept"},
-		{"a kept token, to fetch", nil, kept, github.Repo{Name: "me/x"}, "kept", "kept"},
-		{"another repository's token", nil, kept, github.Repo{Name: "me/y", Branch: "clam/a"}, "kept", "typed"},
-		{"then asked", nil, nil, github.Repo{Name: "me/x", Branch: "clam/a"}, "typed", "typed"},
-		{"no token needed to fetch", nil, nil, github.Repo{Name: "me/x"}, "typed", ""},
+		{"environment first", env, kept, gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, "env", "env"},
+		{"then the keychain", nil, kept, gitrepo.Repo{Name: "Me/X", Branch: "clam/a"}, "kept", "kept"},
+		{"a kept token, to fetch", nil, kept, gitrepo.Repo{Name: "me/x"}, "kept", "kept"},
+		{"another repository's token", nil, kept, gitrepo.Repo{Name: "me/y", Branch: "clam/a"}, "kept", "typed"},
+		{"then asked", nil, nil, gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, "typed", "typed"},
+		{"no token needed to fetch", nil, nil, gitrepo.Repo{Name: "me/x"}, "typed", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			spec, err := claudeSpec("", &c.repo, claude.Claude{}, keysFrom(c.env, c.kept, typed))
@@ -176,22 +221,26 @@ func TestKeys(t *testing.T) {
 
 func TestParseKey(t *testing.T) {
 	for args, want := range map[string]string{
-		"set anthropic":        "anthropic",
-		"delete github Me/X":   "github me/x",
-		"set":                  "",
-		"get anthropic":        "",
-		"set anthropic sk-a":   "",
-		"set github":           "",
-		"set github me":        "",
-		"set github me/x y":    "",
-		"set other":            "",
-		"delete github me/x\n": "",
-		"set mcp linear":       "mcp-linear",
-		"set gitlab":           "gitlab",
-		"set gitlab x":         "",
-		"set mcp":              "",
-		"set mcp -x":           "",
-		"set mcp a b":          "",
+		"set anthropic":                 "anthropic",
+		"delete github Me/X":            "github me/x",
+		"set":                           "",
+		"get anthropic":                 "",
+		"set anthropic sk-a":            "",
+		"set github":                    "",
+		"set github me":                 "",
+		"set github me/x y":             "",
+		"set other":                     "",
+		"delete github me/x\n":          "",
+		"set mcp linear":                "mcp-linear",
+		"set gitlab g/sub/x":            "gitlab g/sub/x",
+		"set gitlab g/x git.corp.test":  "gitlab git.corp.test g/x",
+		"set github me/x ghe.corp.test": "github ghe.corp.test me/x",
+		"set gitlab g/x Git.corp":       "",
+		"set github me/x/y":             "",
+		"set mcp":                       "",
+		"set mcp -x":                    "",
+		"set mcp a b":                   "",
+		"set gitlab":                    "gitlab",
 	} {
 		_, k, err := parseKey(strings.Split(args, " "))
 		if (err == nil) != (want != "") || err == nil && k.Name != want {
@@ -203,7 +252,7 @@ func TestParseKey(t *testing.T) {
 func TestClaudeSpec(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
-	repo := github.Repo{Name: "me/x", Branch: "clam/a"}
+	repo := gitrepo.Repo{Name: "me/x", Branch: "clam/a"}
 	spec, err := claudeSpec("", &repo, claude.Claude{Prompt: "fix it"}, ks)
 	if err != nil {
 		t.Fatal(err)
@@ -228,10 +277,10 @@ func TestClaudeSpec(t *testing.T) {
 	}
 
 	delete(env, "GITHUB_TOKEN")
-	if _, err := claudeSpec("", &github.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
+	if _, err := claudeSpec("", &gitrepo.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
 		t.Errorf("public repository: %v", err)
 	}
-	if _, err := claudeSpec("", &github.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec("", &gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("push with no token accepted")
 	}
 	delete(env, "ANTHROPIC_API_KEY")
@@ -243,7 +292,7 @@ func TestClaudeSpec(t *testing.T) {
 func TestAgySpec(t *testing.T) {
 	env := map[string]string{"GEMINI_API_KEY": "AIza-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
-	repo := github.Repo{Name: "me/x", Branch: "clam/a"}
+	repo := gitrepo.Repo{Name: "me/x", Branch: "clam/a"}
 	spec, err := agySpec("", &repo, antigravity.Agy{Prompt: "fix it", Print: true}, ks)
 	if err != nil {
 		t.Fatal(err)
@@ -325,6 +374,8 @@ func TestReadConfigRefuses(t *testing.T) {
 		"no variable named":            cred + `}]}`,
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
 		"value no header holds":        cred + `, "fromEnv": "BAD"}]}`,
+		"held, and not renewed":        cred + `, "fromEnv": "TOKEN", "holdSeconds": 30}]}`,
+		"held for no time":             cred + `, "fromEnv": "TOKEN", "holdSeconds": 0}]}`,
 		"env name":                     `{"image": "i", "env": {"A=B": "c"}}`,
 		"MCP server of no type":        `{"image": "i", "mcpServers": {"s": {"url": "https://m.test/mcp"}}}`,
 		"MCP server of a type unknown": `{"image": "i", "mcpServers": {"s": {"type": "sse", "url": "https://m.test/mcp"}}}`,
@@ -708,5 +759,155 @@ func TestStdioServers(t *testing.T) {
 		if !told[name] {
 			t.Errorf("%s: the harness is not told of the server: %q", name, spec.Command)
 		}
+	}
+}
+
+// staticSource gives the value it holds.
+type failingSource struct{}
+
+func (failingSource) Get(context.Context, string) (credential.Value, error) {
+	return credential.Value{}, errors.New("no helper")
+}
+
+type staticSource credential.Value
+
+func (s staticSource) Get(context.Context, string) (credential.Value, error) {
+	return credential.Value(s), nil
+}
+
+// Each token source of repo gives the gateway the token, on the repository's
+// host as the kind's user; git's helpers' token is renewed, and held for, only
+// when it expires.
+func TestRepoToken(t *testing.T) {
+	expires := time.Now().Add(time.Hour)
+	given := map[string]credential.Value{"lasts": {Secret: "glpat-l"}, "expires": {Secret: "glpat-e", Expires: expires}}
+	defer func(f func(gitrepo.Repo) credential.Source) { newGitCredential = f }(newGitCredential)
+	for _, c := range []struct {
+		name, config string
+		env          map[string]string
+		token        string
+		held         bool
+	}{
+		{"variable", `{"host": "git.corp.test", "kind": "gitlab", "token": {"fromEnv": "MINE"}}`, map[string]string{"MINE": "glpat-v", "GITLAB_TOKEN": "no"}, "glpat-v", false},
+		{"keychain", `{"kind": "gitlab"}`, nil, "kept", false},
+		{"keychain, own host's variable", `{"kind": "gitlab"}`, map[string]string{"GITLAB_TOKEN": "glpat-com"}, "glpat-com", false},
+		{"keychain, another host", `{"host": "git.corp.test", "kind": "gitlab"}`, map[string]string{"GITLAB_TOKEN": "glpat-com"}, "kept-corp", false},
+		{"git, lasts", `{"host": "git.corp.test", "kind": "gitlab", "token": {"from": "git-credential"}}`, nil, "glpat-l", false},
+		{"git, expires", `{"host": "git.corp.test", "kind": "gitlab", "token": {"from": "git-credential"}}`, nil, "glpat-e", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newGitCredential = func(r gitrepo.Repo) credential.Source {
+				if r.Where() != "git.corp.test/group/x" {
+					t.Errorf("asked git for %s", r.Where())
+				}
+				if c.held {
+					return staticSource(given["expires"])
+				}
+				return staticSource(given["lasts"])
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "clam.json")
+			if err := os.WriteFile(path, []byte(`{"image": "i", "repo": `+c.config+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			repo := gitrepo.Repo{Name: "group/x", Branch: "clam/a"}
+			ks := keysFrom(c.env, map[string]string{"gitlab group/x": "kept", "gitlab git.corp.test group/x": "kept-corp"}, noAsk)
+			spec, _, err := configSpec(path, "", &repo, ks)
+			spec.Command = []string{"true"}
+			if err == nil {
+				err = useRepoToken(&spec, &repo, ks)
+			}
+			if err == nil {
+				err = repo.Apply(&spec)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(spec.Credentials) != 1 || len(spec.Secrets) != 1 || spec.Secrets[0].Value != c.token {
+				t.Fatalf("credentials %+v, secrets %v", spec.Credentials, spec.Secrets)
+			}
+			cr := spec.Credentials[0]
+			if cr.User != "oauth2" || cr.Host != repo.Kind.Host && cr.Host != "git.corp.test" || (cr.HoldSeconds > 0) != c.held || (len(spec.Renew) == 1) != c.held {
+				t.Errorf("credential %+v, %d renewed", cr, len(spec.Renew))
+			}
+			if c.held {
+				r := spec.Renew[0]
+				if r.Name != cr.Name || !r.Holds || r.Ahead != gitrepo.Ahead || r.Apart != gitrepo.Apart || r.First.Secret != c.token {
+					t.Errorf("renewed %+v, want for %s", r, cr.Name)
+				}
+			}
+		})
+	}
+}
+
+// A token clam cannot find says where it looked, under repo.
+func TestRepoTokenMissing(t *testing.T) {
+	defer func(f func(gitrepo.Repo) credential.Source) { newGitCredential = f }(newGitCredential)
+	newGitCredential = func(gitrepo.Repo) credential.Source { return failingSource{} }
+	for config, want := range map[string]string{
+		`{"token": {"fromEnv": "NONE"}}`:                          `repo: token: fromEnv "NONE"`,
+		`{"kind": "gitlab", "token": {"from": "git-credential"}}`: "repo: ",
+	} {
+		repo := gitrepo.Repo{Name: "g/x"}
+		ks := keysFrom(nil, nil, noAsk)
+		spec, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": `+config+`}`), "", &repo, ks.Getenv)
+		if err == nil {
+			err = useRepoToken(&spec, &repo, ks)
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: %v", config, err)
+		}
+	}
+	_, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"kind": "x"}}`), "", nil, getenv)
+	if err == nil || !strings.HasPrefix(err.Error(), "repo: kind") {
+		t.Errorf("a kind unknown: %v", err)
+	}
+}
+
+// privateHosts goes to the gateway as listed, and nothing else is added: not
+// even the repository's own host.
+func TestPrivateHosts(t *testing.T) {
+	repo := gitrepo.Repo{Name: "g/x"}
+	spec, _, err := readConfig(strings.NewReader(`{"image": "i", "repo": {"host": "git.corp.test", "kind": "gitlab"}}`), "", &repo, getenv)
+	if err != nil || len(spec.PrivateHosts) != 0 {
+		t.Errorf("unlisted: %q, %v", spec.PrivateHosts, err)
+	}
+	spec, _, err = readConfig(strings.NewReader(`{"image": "i", "privateHosts": ["git.corp.test", "llm.corp.test"]}`), "", nil, getenv)
+	if err != nil || !slices.Equal(spec.PrivateHosts, []string{"git.corp.test", "llm.corp.test"}) {
+		t.Errorf("listed: %q, %v", spec.PrivateHosts, err)
+	}
+	for _, h := range []string{`"10.0.0.5"`, `"Git.corp.test"`, `"*.corp.test"`, `""`} {
+		if _, _, err := readConfig(strings.NewReader(`{"image": "i", "privateHosts": [`+h+`]}`), "", nil, getenv); err == nil {
+			t.Errorf("%s: accepted", h)
+		}
+	}
+}
+
+// Each kind sends its token under its own user name, and finds it in its own
+// variable.
+func TestKinds(t *testing.T) {
+	for _, c := range []struct {
+		k         gitrepo.Kind
+		user, env string
+	}{{github.Kind, "x-access-token", "GITHUB_TOKEN"}, {gitlab.Kind, "oauth2", "GITLAB_TOKEN"}} {
+		if c.k.User != c.user || c.k.Env != c.env || c.k.Credential != "clam-"+c.k.Name && c.k.Credential != "clam-gitlab-git" {
+			t.Errorf("%s: user %q, env %q", c.k.Name, c.k.User, c.k.Env)
+		}
+	}
+}
+
+// A GitLab repository's token and gitlab.com's API token are two credentials
+// of one sandbox.
+func TestGitLabRepoAndAPI(t *testing.T) {
+	spec := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1}
+	repo := gitrepo.Repo{Kind: gitlab.Kind, Name: "g/x"}
+	if err := repo.UseToken(&spec, "glpat-repo", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := (gitlab.Key{Value: "glpat-api"}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Credentials) != 2 || spec.Credentials[0].Name != "clam-gitlab-git" || spec.Credentials[1].Name != "clam-gitlab" {
+		t.Errorf("credentials %+v", spec.Credentials)
 	}
 }

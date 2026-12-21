@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 
 	"clam/host/provider/github"
+	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
 	"clam/policy"
 )
@@ -30,7 +31,7 @@ func TestPresetsPinned(t *testing.T) {
 	if !*update && len(golden) != len(names) {
 		t.Errorf("%d presets, %d files in testdata/presets", len(names), len(golden))
 	}
-	repo := &github.Repo{Name: "owner/name"}
+	repo := &gitrepo.Repo{Kind: github.Kind, Name: "owner/name"}
 	for _, name := range names {
 		rules, err := presetUse{Name: name}.rules(repo)
 		if err != nil {
@@ -66,7 +67,7 @@ func TestPresetsPinned(t *testing.T) {
 }
 
 func TestReadConfigPreset(t *testing.T) {
-	repo := github.Repo{Name: "me/x"}
+	repo := gitrepo.Repo{Kind: github.Kind, Name: "me/x"}
 	spec, _, err := readConfig(strings.NewReader(`{
 		"image": "i",
 		"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/"}],
@@ -93,16 +94,19 @@ func TestReadConfigPreset(t *testing.T) {
 }
 
 func TestReadConfigPresetRefused(t *testing.T) {
-	repo := &github.Repo{Name: "me/x"}
+	repo := &gitrepo.Repo{Kind: github.Kind, Name: "me/x"}
 	for name, c := range map[string]struct {
 		json string
-		repo *github.Repo
+		repo *gitrepo.Repo
 	}{
-		"no -repo":        {`{"image": "i", "presets": [{"name": "github-read"}]}`, nil},
-		"no such preset":  {`{"image": "i", "presets": [{"name": "github-write"}]}`, repo},
-		"a path":          {`{"image": "i", "presets": [{"name": "../presets/github-read"}]}`, repo},
-		"misspelt field":  {`{"image": "i", "presets": [{"name": "github-read", "credentials": "x"}]}`, repo},
-		"a name, no list": {`{"image": "i", "presets": "github-read"}`, repo},
+		"no -repo":                  {`{"image": "i", "presets": [{"name": "github-read"}]}`, nil},
+		"no such preset":            {`{"image": "i", "presets": [{"name": "github-write"}]}`, repo},
+		"a path":                    {`{"image": "i", "presets": [{"name": "../presets/github-read"}]}`, repo},
+		"misspelt field":            {`{"image": "i", "presets": [{"name": "github-read", "credentials": "x"}]}`, repo},
+		"a name, no list":           {`{"image": "i", "presets": "github-read"}`, repo},
+		"gitlab -repo":              {`{"image": "i", "repo": {"kind": "gitlab"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
+		"gitlab kind on github.com": {`{"image": "i", "repo": {"host": "github.com", "kind": "gitlab"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
+		"another host":              {`{"image": "i", "repo": {"host": "git.corp.test", "kind": "github"}, "presets": [{"name": "github-read"}]}`, &gitrepo.Repo{Name: "me/x"}},
 	} {
 		if _, _, err := readConfig(strings.NewReader(c.json), "", c.repo, getenv); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -148,7 +152,7 @@ func TestPresetFileRefused(t *testing.T) {
 // whatever it holds.
 func TestPresetRepoEscaped(t *testing.T) {
 	for _, name := range []string{`a/b","host":"evil.test`, `a/b\`, `a/b"}]}`} {
-		rules, err := presetUse{Name: "github-read"}.rules(&github.Repo{Name: name})
+		rules, err := presetUse{Name: "github-read"}.rules(&gitrepo.Repo{Kind: github.Kind, Name: name})
 		if err != nil {
 			t.Fatalf("%q: %v", name, err)
 		}

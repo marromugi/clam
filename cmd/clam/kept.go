@@ -14,7 +14,7 @@ import (
 	"clam/host/backend/applecontainer"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
-	"clam/host/provider/github"
+	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
 )
 
@@ -60,7 +60,7 @@ func (o options) record(now time.Time) record {
 func (r record) options(name string, printing bool, args []string) (options, error) {
 	o := options{verb: r.Verb, config: r.Config, helper: r.KeyHelper, kept: name}
 	if r.Repo != nil {
-		o.repo = &github.Repo{Name: r.Repo.Name, Ref: r.Repo.Ref, Branch: r.Repo.Branch}
+		o.repo = &gitrepo.Repo{Name: r.Repo.Name, Ref: r.Repo.Ref, Branch: r.Repo.Branch}
 	}
 	var prompt *string
 	switch r.Verb {

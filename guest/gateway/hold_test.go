@@ -7,9 +7,11 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +38,7 @@ func startRenewed(t *testing.T, server *mcpServer, hold int) *pipeline {
 func (p *pipeline) refused(t *testing.T) string {
 	t.Helper()
 	for range 4 {
-		name, err := sandbox.Refused(t.Context(), vm{p: p})
+		name, _, err := sandbox.Refused(t.Context(), vm{p: p})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +75,7 @@ func TestMCPHeldUntilRenewed(t *testing.T) {
 	if got := server.list(); !equal(got, want) {
 		t.Errorf("server saw %q, want %q", got, want)
 	}
-	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
 		t.Errorf("refused again: %q %v", name, err)
 	}
 }
@@ -158,7 +160,7 @@ func TestMCPFixedTokenNotHeld(t *testing.T) {
 	if !strings.Contains(a.body, "the user sets it again there") {
 		t.Errorf("%d %q", a.code, a.body)
 	}
-	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
 		t.Errorf("refused: %q %v", name, err)
 	}
 }
@@ -278,5 +280,177 @@ func TestMCPHeldKeptEachSend(t *testing.T) {
 	}
 	if n := len(server.list()); n != len(sends) {
 		t.Errorf("the server saw %d requests, %d kept", n, len(sends))
+	}
+}
+
+// startRenewedPlain is startRenewed under a rule that is not an MCP one: a
+// git host's, say.
+func startRenewedPlain(t *testing.T, server *mcpServer, hold int) *pipeline {
+	t.Helper()
+	p := startBefore(t, server, []policy.Rule{{
+		Sender: "agent", Scheme: "https", Host: "docs.test", Methods: []string{"POST"}, PathPrefix: "/mcp", Credential: "git-docs",
+	}}, policy.Credential{Name: "git-docs", Host: "docs.test", Kind: policy.Bearer, HoldSeconds: hold})
+	p.give(t, "git-docs", "expired")
+	return p
+}
+
+// Under any rule, a credential the host renews holds a 401 until a new
+// value comes, then the request is sent again.
+func TestPlainHeldUntilRenewed(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 30)
+	answered := make(chan mcpAnswer, 1)
+	go func() {
+		answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	}()
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Errorf("%d %q", a.code, a.body)
+	}
+	want := []string{`POST /mcp auth="Bearer expired" session="sess-1"`, `POST /mcp auth="Bearer s3cret" session="sess-1"`}
+	if got := server.list(); !equal(got, want) {
+		t.Errorf("server saw %q, want %q", got, want)
+	}
+}
+
+// Under a rule that is not an MCP one, a hold that runs out is answered
+// with a 503 that says why, never the 401.
+func TestPlainHoldRunsOut(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 1)
+	a := mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	if a.code != 503 || !strings.Contains(a.body, "not renewed within 1 seconds") || a.header.Get("WWW-Authenticate") != "" {
+		t.Errorf("%d %q %q", a.code, a.header, a.body)
+	}
+	if got := len(server.list()); got != 1 {
+		t.Errorf("server got %d requests, want 1", got)
+	}
+}
+
+// lateServer answers the request whose body has "late" only once released.
+type lateServer struct {
+	*mcpServer
+	in, release chan struct{}
+}
+
+func (s lateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	if bytes.Contains(body, []byte("late")) && r.Header.Get("Authorization") == "Bearer expired" {
+		s.in <- struct{}{}
+		<-s.release
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	s.mcpServer.ServeHTTP(w, r)
+}
+
+// A 401 of a value the host has already replaced is no refusal of the new
+// one: the host is not told, and the request is sent again with it.
+func TestRefusalOfReplacedValue(t *testing.T) {
+	server := lateServer{&mcpServer{}, make(chan struct{}), make(chan struct{})}
+	p := startBefore(t, server, []policy.Rule{{
+		Sender: "agent", Scheme: "https", Host: "docs.test", Methods: []string{"POST"}, PathPrefix: "/mcp", Credential: "git-docs",
+	}}, policy.Credential{Name: "git-docs", Host: "docs.test", Kind: policy.Bearer, HoldSeconds: 30})
+	p.give(t, "git-docs", "expired")
+	late := make(chan mcpAnswer, 1)
+	go func() { late <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "late"}`) }()
+	<-server.in
+	first := make(chan mcpAnswer, 1)
+	go func() { first <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 2, "method": "ping"}`) }()
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "s3cret")
+	if a := <-first; a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	close(server.release)
+	if a := <-late; a.code != 200 {
+		t.Errorf("late: %d %q", a.code, a.body)
+	}
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+		t.Errorf("told the host %q was refused: %v", name, err)
+	}
+}
+
+// A refusal still waiting to be told when the host gives a newer value is
+// dropped: the host is told only of a refusal of the value it gave last,
+// with the gateway's count of it.
+func TestRefusalWaitingWhenReplaced(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 20)
+	answered := make(chan mcpAnswer, 1)
+	go func() {
+		answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	}()
+	if name, given, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "git-docs" || given != 1 {
+		t.Fatalf("refused %q %d %v", name, given, err)
+	}
+	p.give(t, "git-docs", "bad2")
+	for !slices.ContainsFunc(server.list(), func(s string) bool { return strings.Contains(s, "bad2") }) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	p.give(t, "git-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	if name, _, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+		t.Errorf("after s3cret was taken, the host is told %q was refused: %v", name, err)
+	}
+}
+
+// The gateway counts the values it takes for each credential, the same one
+// given again once.
+func TestGiveCounts(t *testing.T) {
+	p := startRenewedPlain(t, &mcpServer{}, 20) // gives "expired": 1
+	for i, c := range []struct {
+		value string
+		want  uint64
+	}{{"v", 2}, {"v", 2}, {"w", 3}, {"v", 4}} {
+		if n, err := (sandbox.Secrets{VM: vm{p: p}}).Give(t.Context(), "git-docs", c.value); err != nil || n != c.want {
+			t.Errorf("%d: given %d %v, want %d", i, n, err, c.want)
+		}
+	}
+}
+
+// A refusal of a value given again is still the value's: the host is told.
+func TestRefusalOfRegiven(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewed(t, server, 5)
+	go mcpPost(t, p.client("agent"), "https://docs.test/mcp", mcpCall("search"))
+	for len(server.list()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	p.give(t, "mcp-docs", "expired")
+	if name := p.refused(t); name != "mcp-docs" {
+		t.Errorf("refused %q", name)
+	}
+	p.give(t, "mcp-docs", "s3cret")
+}
+
+// A request held on a value replaced and then given back is sent again, and
+// the host is told when the value is refused again.
+func TestHeldValueGivenBack(t *testing.T) {
+	server := &mcpServer{}
+	p := startRenewedPlain(t, server, 20)
+	answered := make(chan mcpAnswer, 1)
+	go func() {
+		answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	}()
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "other")
+	p.give(t, "git-docs", "expired")
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "s3cret")
+	if a := <-answered; a.code != 200 {
+		t.Errorf("%d %q", a.code, a.body)
 	}
 }

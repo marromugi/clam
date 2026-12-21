@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -26,6 +27,11 @@ type Gateway struct {
 	// it is sent.
 	Rules       []Rule       `json:"rules"`
 	Credentials []Credential `json:"credentials,omitempty"`
+	// PrivateHosts are the hosts the connector may reach at a private
+	// address, one of those the name resolves to, whatever rule or grant a
+	// request to them is under: hosts on a network only the user's Mac
+	// reaches, as clam.json lists them.
+	PrivateHosts []string `json:"privateHosts,omitempty"`
 }
 
 // Credential is something the gateway adds to a sender's requests that the
@@ -39,10 +45,34 @@ type Credential struct {
 	User string `json:"user,omitempty"`
 	// Header is the header that holds a Header or HeaderAndBearer credential.
 	Header string `json:"header,omitempty"`
-	// HoldSeconds, when set, says the host renews the value: a request to an
-	// MCP server that answers 401 is held this long for a new one, and sent
+	// HoldSeconds, when set, says the host renews the value: a request it is
+	// added to that answers 401 is held this long for a new one, and sent
 	// again with it.
 	HoldSeconds int `json:"holdSeconds,omitempty"`
+}
+
+// CheckPrivateHosts reports an entry of Gateway.PrivateHosts that is not a
+// host name in lower case: an address, a port or a pattern.
+func CheckPrivateHosts(hosts []string) error {
+	for _, h := range hosts {
+		if !HostName(h) {
+			return fmt.Errorf("privateHosts: %q: want a host name in lower case", h)
+		}
+	}
+	return nil
+}
+
+// HostPattern is a host's name as clam.json writes one where no port is
+// allowed: lower case, with a dot.
+const HostPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
+
+var hostName = regexp.MustCompile(HostPattern)
+
+// HostName reports whether h is a host's name as HostPattern says, and not
+// an IP address or digits and dots alone, which some resolvers take as one.
+func HostName(h string) bool {
+	_, err := netip.ParseAddr(h)
+	return err != nil && hostName.MatchString(h) && strings.Trim(h, "0123456789.") != ""
 }
 
 // MaxHoldSeconds bounds Credential.HoldSeconds.
@@ -160,6 +190,9 @@ func (g Gateway) Validate() error {
 			return fmt.Errorf("%s: uid %d is %s's", name, id.UID, other)
 		}
 		uids[id.UID] = name
+	}
+	if err := CheckPrivateHosts(g.PrivateHosts); err != nil {
+		return err
 	}
 	credentialHost := map[string]string{}
 	for i, c := range g.Credentials {

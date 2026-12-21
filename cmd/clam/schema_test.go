@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"clam/host/mcp"
+	"clam/host/provider/github"
+	"clam/host/provider/gitlab"
 	"clam/host/provider/googlecloud"
 	"clam/policy"
 )
@@ -134,22 +136,25 @@ func merge(a, b obj) obj {
 
 // ruleFields are the shape a Rule's and a Credential's own checks want.
 var ruleFields = map[string]map[string]any{
-	"Rule.scheme":            {"enum": []string{"https", "http"}},
-	"Rule.host":              {"pattern": "^[^A-Z]+$"},
-	"Rule.methods":           {"minItems": 1, "items": obj{"pattern": "^[^a-z]+$"}},
-	"Rule.pathPrefix":        {"pattern": "^/"},
-	"Rule.resultLinks":       {"items": obj{"pattern": policy.ResultLinksPattern}},
-	"Rule.tools":             {"items": obj{"minLength": 1}},
-	"Credential.name":        {"minLength": 1},
-	"Credential.host":        {"pattern": "^[^A-Z]+$"},
-	"Credential.user":        {"pattern": "^[^:]+$"},
-	"Credential.header":      {"pattern": policy.HeaderNamePattern},
-	"Credential.holdSeconds": {"minimum": 0, "maximum": policy.MaxHoldSeconds},
+	"Rule.scheme":       {"enum": []string{"https", "http"}},
+	"Rule.host":         {"pattern": "^[^A-Z]+$"},
+	"Rule.methods":      {"minItems": 1, "items": obj{"pattern": "^[^a-z]+$"}},
+	"Rule.pathPrefix":   {"pattern": "^/"},
+	"Rule.resultLinks":  {"items": obj{"pattern": policy.ResultLinksPattern}},
+	"Rule.tools":        {"items": obj{"minLength": 1}},
+	"Credential.name":   {"minLength": 1},
+	"Credential.host":   {"pattern": "^[^A-Z]+$"},
+	"Credential.user":   {"pattern": "^[^:]+$"},
+	"Credential.header": {"pattern": policy.HeaderNamePattern},
 }
 
 var ruleTypes = map[string]map[string]any{
 	"Rule": {"required": []string{"host", "methods", "pathPrefix"}},
 }
+
+// hostName is policy.HostName: HostPattern, and not digits and dots alone,
+// which the pattern also matches.
+var hostName = obj{"pattern": policy.HostPattern, "not": obj{"pattern": "^[0-9.]+$"}}
 
 // configSchemaOf is clam.json's schema, made from config.
 func configSchemaOf() obj {
@@ -166,6 +171,11 @@ func configSchemaOf() obj {
 		"fromEnv.fromEnv":       {"minLength": 1},
 		"envCredential.fromEnv": {"minLength": 1},
 		"mcpToken.header":       {"pattern": policy.HeaderNamePattern},
+		"config.privateHosts":   {"items": hostName},
+		"repoConfig.host":       hostName,
+		"repoConfig.kind":       {"enum": slices.Sorted(maps.Keys(repoKinds))},
+		"repoToken.fromEnv":     {"minLength": 1},
+		"repoToken.from":        {"enum": repoTokenFrom},
 	} {
 		fields[k] = v
 	}
@@ -178,10 +188,16 @@ func configSchemaOf() obj {
 		"mcpToken":      {"required": []string{"fromEnv"}},
 		"fromEnv":       {"required": []string{"fromEnv"}},
 		"oauthServer":   {"dependencies": obj{"clientSecret": []string{"clientId"}}},
+		// A host other than these two names its kind, as apply wants.
+		"repoConfig": {
+			"if":   obj{"required": []string{"host"}, "properties": obj{"host": obj{"not": obj{"enum": []string{github.Kind.Host, gitlab.Kind.Host}}}}},
+			"then": obj{"required": []string{"kind"}},
+		},
+		"repoToken": {"oneOf": []any{obj{"required": []string{"fromEnv"}}, obj{"required": []string{"from"}}}},
 	} {
 		types[k] = v
 	}
-	m := &schemaMaker{defs: obj{}, omit: map[string]bool{"Rule.sender": true}, fields: fields, types: types}
+	m := &schemaMaker{defs: obj{}, omit: map[string]bool{"Rule.sender": true, "Credential.holdSeconds": true, "envCredential.holdSeconds": true}, fields: fields, types: types}
 	return document(m, reflect.TypeFor[config](), "clam.json")
 }
 

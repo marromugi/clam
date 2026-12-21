@@ -31,13 +31,12 @@ clam schema > clam.schema.json
   "memoryMiB": 4096,
   "pidsMax": 1024,
   "env": {"LANG": "C.UTF-8"},
-  "repo": {"credential": "github"},
+  "repo": {"host": "github.com", "kind": "github", "token": {"fromEnv": "GITHUB_TOKEN"}},
   "rules": [
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
   "presets": [{"name": "github-read", "credential": "github-api"}],
   "credentials": [
-    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"},
     {"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
@@ -60,7 +59,10 @@ clam schema > clam.schema.json
 | `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |
 | `memoryMiB` | 整数 | 4096 | エージェントのメモリの上限 |
-| `repo.credential` | 文字列 | なし | `-repo` の clone と push に使う資格情報の名前（`credentials` の `name`）。`clam claude` と `clam antigravity` では、なければ GitHub のトークンを環境変数かキーチェーンから探す |
+| `repo.host` | 文字列 | `github.com`（`kind` が `gitlab` なら `gitlab.com`） | `-repo` のリポジトリがあるホスト。小文字で、ポートは書けない |
+| `repo.kind` | 文字列 | `host` から決まる | `github` か `gitlab`。トークンの送り方（Basic の `x-access-token` か `oauth2`）、`-repo` を `group/sub/name` と入れ子にできるか（`gitlab` だけ）、キーチェーンでの名前が決まる。`github.com` と `gitlab.com` 以外のホストでは必須 |
+| `repo.token` | [repo.token](#repotoken) | `{"from": "keychain"}` | `-repo` の clone と push に使うトークンの出どころ |
+| `privateHosts` | 文字列の配列 | なし | ゲートウェイが私的アドレス（10/8、172.16/12、192.168/16、fc00::/7）でも届いてよいホスト。どの rule・`allow`・`repo` のリクエストでも同じ。書かなければどのホストも公開アドレスにしか届かず、`repo.host` も自動では入らない。小文字でドットを含むホスト名で、末尾のドット・ポート・`*`・IP アドレスは書けない。ループバック、リンクローカル、マルチキャストなどは書いても届かない。詳しくは [private-hosts.md](private-hosts.md) |
 | `rules` | [rule](#rule) の配列 | なし | エージェントが送ってよいリクエスト |
 | `presets` | [preset](#presets) の配列 | なし | clam に入っている rule の組を名前で足す。`rules` の後に入る |
 | `credentials` | [credential](#credential) の配列 | なし | ゲートウェイがリクエストに足す資格情報 |
@@ -99,13 +101,23 @@ clam に入っている rule の組を名前で使う。中身は `rules` と同
 | `name` | 文字列 | preset の名前 |
 | `credential` | 文字列 | preset の rule すべてに足す資格情報の名前（`credentials` の `name`）。なければ資格情報なし |
 
-preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/name になる。`{repo}` を使う preset は `-repo` がないと読み込みで失敗する。preset 自身は資格情報を名指さない。
+preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/name になる。`{repo}` を使う preset は、`-repo` がないか、`-repo` が `github.com` の GitHub のリポジトリでないと読み込みで失敗する。preset 自身は資格情報を名指さない。
 
 名前が許す範囲は広げない。広げる時は別の名前にする。読むだけ（GET）のものだけを入れている。`-repo owner/name` で展開した rule は `cmd/clam/testdata/presets/<name>.json` に固定してあり、preset を変えるとそこに差分が出る（`go test ./cmd/clam -run TestPresetsPinned -update` で書き直す）。
 
 | 名前 | 許すもの |
 | --- | --- |
 | `github-read` | `api.github.com` への GET。`/repos/{repo}/` の下の `issues`・`pulls`・`commits`・`check-runs`・`actions/runs`（issue、PR、そのコメントとレビュー、コミットとその check run、check run、Actions の run とその job）。ログのダウンロードは別ホストへのリダイレクトで返るので届かない。公開リポジトリなら資格情報は要らない。非公開なら読めるトークンを `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` のように書いて `credential` で指す |
+
+## repo.token
+
+どれか 1 つの形で書く。
+
+| 形 | 出どころ |
+| --- | --- |
+| `{"from": "keychain"}`（書かない時も同じ） | `GITHUB_TOKEN` か `GITLAB_TOKEN`（`github.com` と `gitlab.com` のリポジトリだけ）、なければキーチェーン（`clam key set github owner/name`、`clam key set gitlab group/name`。`github.com` と `gitlab.com` 以外ならホストを名前の後に付ける）、それもなく push するなら聞く |
+| `{"fromEnv": "VAR"}` | clam 自身の環境変数 `VAR`。空や未設定なら読み込みは失敗する |
+| `{"from": "git-credential"}` | この Mac の git の資格情報ヘルパー（gh、glab、osxkeychain など）が `https://<host>/<name>.git` に返すもの（`git credential fill`）。ヘルパーが期限（`password_expiry_utc`）を返す時だけ、期限の前に取り直し、ホストが 401 を返した fetch と push を新しい値が来るまで最大 240 秒止める。返さなければサンドボックスを始める時に 1 回取るだけ |
 
 ## credential
 
@@ -117,7 +129,7 @@ preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/nam
 | `user` | 文字列 | `basic` のユーザー名。`:` は使えない。`basic` 以外では書かない |
 | `header` | 文字列 | `header` と `header-and-bearer` のヘッダー名（英数字と `-`）。それ以外では書かない |
 | `fromEnv` | 文字列 | 値を持つ clam 自身の環境変数。空や未設定なら読み込みは失敗する |
-| `holdSeconds` | 整数 | 0〜600。MCP サーバーが 401 を返したら、新しい値が来るまでこの秒数リクエストを止める。新しい値を送るのは clam が OAuth で取る資格情報だけなので、`clam.json` の資格情報に書いても、止めたあとに「更新中」というエラーが返るだけになる。書かない |
+| `holdSeconds` | 整数 | 書けない（0 でも読み込みは失敗する）。401 で待たせる秒数は、clam が値を更新する資格情報にだけ clam が付ける |
 
 | `kind` | 付け方 |
 | --- | --- |
@@ -173,7 +185,11 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - 知らないフィールド、2 つ目の JSON 値
 - `image` がない（`clam run` の時）
 - `rules` に `sender` を書いた
-- `presets` に知らない名前がある。`{repo}` を使う preset で `-repo` がない
+- `presets` に知らない名前がある。`{repo}` を使う preset で `-repo` がないか、`github.com` の GitHub のものでない
+- `repo` の `kind` が `github` と `gitlab` 以外、`github.com` と `gitlab.com` 以外の `host` で `kind` がない、`host` が小文字のホスト名でない、`token` が上の 3 つの形のどれでもない。`-repo` がなくても確かめる
+- `repo.credential`。トークンは `repo.token` で指す
+- `privateHosts` に小文字のホスト名でないもの（大文字、ポート、`*`、IP アドレス、空）がある
+- 資格情報の `holdSeconds`。401 で待たせる秒数は、clam が値を更新する資格情報にだけ clam が付ける
 - `fromEnv` の変数が未設定か空、値が HTTP ヘッダーに入らない
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
 - `tools` に知らない名前があるか、同じ名前が 2 回ある

@@ -67,7 +67,11 @@ func describe(e audit.Entry) string {
 		}
 		return head + "end"
 	case e.Rules != nil:
-		return head + fmt.Sprintf("rules: %d, credentials: %s", len(e.Rules.Rules), strings.Join(e.Rules.Credentials, ", "))
+		s := head + fmt.Sprintf("rules: %d, credentials: %s", len(e.Rules.Rules), strings.Join(e.Rules.Credentials, ", "))
+		if len(e.Rules.PrivateHosts) > 0 {
+			s += ", privateHosts: " + strings.Join(e.Rules.PrivateHosts, ", ")
+		}
+		return s
 	case e.Secret != nil:
 		return head + "credential " + e.Secret.Credential + " given"
 	case e.Grant != nil:

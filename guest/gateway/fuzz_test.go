@@ -106,7 +106,7 @@ func newFuzzJudge(tb testing.TB) *fuzzJudge {
 			return near, nil
 		},
 	}
-	if err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
+	if _, err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
 		tb.Fatal(err)
 	}
 	refused, err := j.grant(context.Background(), audit.FromHost, checkGrant("agent", []string{"https://docs.test/page?id=1"}, []string{"www.docs.test"}))

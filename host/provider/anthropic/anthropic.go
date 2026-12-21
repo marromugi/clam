@@ -69,6 +69,12 @@ func Rule(method, path string) policy.Rule {
 	return policy.Rule{Host: host, Methods: []string{method}, PathPrefix: path, Credential: credentialName}
 }
 
+// Renewed is the key as credential.Renew keeps it current with r, starting
+// with first.
+func Renewed(r *credential.Renewer, first credential.Value) credential.Renewed {
+	return credential.Renewed{Name: credentialName, Renewer: r, First: first}
+}
+
 // GiveKey replaces the key s was started with.
 func GiveKey(ctx context.Context, s *sandbox.Sandbox, value string) error {
 	return sandbox.GiveSecret(ctx, s.Gateway, protocol.Secret{Credential: credentialName, Value: value})

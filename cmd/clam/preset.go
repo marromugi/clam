@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"clam/host/provider/github"
+	"clam/host/provider/gitrepo"
 	"clam/policy"
 )
 
@@ -51,8 +52,9 @@ func presetNames() []string {
 }
 
 // rules are u's preset's rules, with repo's name for {repo}, each adding u's
-// credential. A preset that has {repo} wants a repo.
-func (u presetUse) rules(repo *github.Repo) ([]policy.Rule, error) {
+// credential. A preset that has {repo} wants a repo on github.com, as its
+// rules are for GitHub's API there.
+func (u presetUse) rules(repo *gitrepo.Repo) ([]policy.Rule, error) {
 	b, err := fs.ReadFile(presets, "presets/"+u.Name+".json")
 	if err != nil {
 		return nil, fmt.Errorf("preset %q: no such preset; clam has %s", u.Name, strings.Join(presetNames(), ", "))
@@ -60,6 +62,9 @@ func (u presetUse) rules(repo *github.Repo) ([]policy.Rule, error) {
 	if bytes.Contains(b, []byte(repoPlaceholder)) {
 		if repo == nil {
 			return nil, fmt.Errorf("preset %s: it is for -repo's repository; there is none", u.Name)
+		}
+		if repo.Kind.Name != github.Kind.Name || repo.Where() != github.Kind.Host+"/"+repo.Name {
+			return nil, fmt.Errorf("preset %s: it is for a repository on %s; -repo is %s", u.Name, github.Kind.Host, repo.Where())
 		}
 		name, err := json.Marshal(repo.Name)
 		if err != nil {
