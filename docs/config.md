@@ -8,10 +8,25 @@
 - 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam antigravity` ではそれも既定のイメージがある。
 - 資格情報の値はファイルに書かない。`fromEnv` が名指す clam 自身の環境変数から読み、値はゲートウェイ VM にだけ渡る。エージェントにも MCP サーバーにも見えない。
 
+## エディタで使う
+
+`clam schema` が、使っている clam に合う `clam.json` の JSON Schema（draft-07）を書き出す。`clam.json` の隣に置いて `$schema` で指すと、VS Code などのエディタがフィールドの補完と形の確認をする。
+
+```sh
+clam schema > clam.schema.json
+```
+
+`clam.json` の先頭に `"$schema": "./clam.schema.json"` を書く。clam は `$schema` を読み飛ばす。ファイルに書きたくなければ、エディタの設定（VS Code なら `json.schemas`）で `clam.json` に結び付けてもよい。
+
+スキーマは Go の型から作り、`cmd/clam/schema/clam.schema.json` に置いてバイナリに埋め込む。preset のファイルのスキーマは `cmd/clam/schema/preset.schema.json` で、`cmd/clam/presets` の各ファイルが `$schema` で指している。型を変えたら `go test ./cmd/clam -run TestSchemaPinned -update` で書き直す。スキーマは編集の助けで、受け付けるかどうかを決めるのは clam の検査（このページの「拒否されるもの」）。スキーマが通しても clam が拒否するもの（重複した資格情報の名前、資格情報と rule のホストの食い違いなど）がある。
+
+`mcpServers` の各サーバーは `type` で種類が決まり、その種類のフィールドしか書けない。スキーマでは `type` ごとの `if`/`then` で書いてあり、種類に無いフィールドはスキーマでも誤りになる。
+
 ## 全体
 
 ```json
 {
+  "$schema": "./clam.schema.json",
   "image": "alpine:3.22",
   "memoryMiB": 4096,
   "pidsMax": 1024,
@@ -20,8 +35,10 @@
   "rules": [
     {"host": "registry.npmjs.org", "methods": ["GET"], "pathPrefix": "/"}
   ],
+  "presets": [{"name": "github-read", "credential": "github-api"}],
   "credentials": [
-    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"}
+    {"name": "github", "host": "github.com", "kind": "basic", "user": "x-access-token", "fromEnv": "GITHUB_TOKEN"},
+    {"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}
   ],
   "allow": {"urls": ["https://example.com/guide"], "hosts": ["docs.example.com"]},
   "mcpServers": {
@@ -38,12 +55,14 @@
 
 | フィールド | 型 | 既定 | 中身 |
 | --- | --- | --- | --- |
+| `$schema` | 文字列 | なし | エディタが使う JSON Schema。clam は読み飛ばす |
 | `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam antigravity` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
 | `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |
 | `memoryMiB` | 整数 | 4096 | エージェントのメモリの上限 |
 | `repo.credential` | 文字列 | なし | `-repo` の clone と push に使う資格情報の名前（`credentials` の `name`）。`clam claude` と `clam antigravity` では、なければ GitHub のトークンを環境変数かキーチェーンから探す |
 | `rules` | [rule](#rule) の配列 | なし | エージェントが送ってよいリクエスト |
+| `presets` | [preset](#presets) の配列 | なし | clam に入っている rule の組を名前で足す。`rules` の後に入る |
 | `credentials` | [credential](#credential) の配列 | なし | ゲートウェイがリクエストに足す資格情報 |
 | `allow.urls` | 文字列の配列 | なし | エージェントが GET と HEAD をしてよい URL 1 つずつ |
 | `allow.hosts` | 文字列の配列 | なし | エージェントが https で GET と HEAD をしてよいホスト全体（ポートは 443 だけ、サブドメインは含まない） |
@@ -68,6 +87,23 @@
 | `tools` | 文字列の配列 | `mcp` の rule で呼んでよいツール |
 
 送り主（`sender`）は書かない。`rules` ならエージェント、stdio の MCP サーバーの `rules` ならそのサーバーになる。`gitPush`・`messagesApi`・`geminiApi`・`mcp` は 1 つの rule に 1 つまで。
+
+## presets
+
+clam に入っている rule の組を名前で使う。中身は `rules` と同じ形の JSON で、`cmd/clam/presets/<name>.json` にあり、clam のバイナリに埋め込まれている（実行時に取りに行かない）。`clam.json` と同じ読み方で読み、展開した rule がそのままゲートウェイに渡り、監査記録にも残る。
+
+| フィールド | 型 | 中身 |
+| --- | --- | --- |
+| `name` | 文字列 | preset の名前 |
+| `credential` | 文字列 | preset の rule すべてに足す資格情報の名前（`credentials` の `name`）。なければ資格情報なし |
+
+preset の中で置き換わるのは `{repo}` だけで、`-repo` の owner/name になる。`{repo}` を使う preset は `-repo` がないと読み込みで失敗する。preset 自身は資格情報を名指さない。
+
+名前が許す範囲は広げない。広げる時は別の名前にする。読むだけ（GET）のものだけを入れている。`-repo owner/name` で展開した rule は `cmd/clam/testdata/presets/<name>.json` に固定してあり、preset を変えるとそこに差分が出る（`go test ./cmd/clam -run TestPresetsPinned -update` で書き直す）。
+
+| 名前 | 許すもの |
+| --- | --- |
+| `github-read` | `api.github.com` への GET。`/repos/{repo}/` の下の `issues`・`pulls`・`commits`・`check-runs`・`actions/runs`（issue、PR、そのコメントとレビュー、コミットとその check run、check run、Actions の run とその job）。ログのダウンロードは別ホストへのリダイレクトで返るので届かない。公開リポジトリなら資格情報は要らない。非公開なら読めるトークンを `{"name": "github-api", "host": "api.github.com", "kind": "bearer", "fromEnv": "GITHUB_READ_TOKEN"}` のように書いて `credential` で指す |
 
 ## credential
 
@@ -135,8 +171,11 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - 知らないフィールド、2 つ目の JSON 値
 - `image` がない（`clam run` の時）
 - `rules` に `sender` を書いた
+- `presets` に知らない名前がある。`{repo}` を使う preset で `-repo` がない
 - `fromEnv` の変数が未設定か空、値が HTTP ヘッダーに入らない
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
+
+`clam mcp login` がファイルを読む時に見るのは、知らないフィールド、2 つ目の JSON 値、リモートの MCP サーバーの形だけ。`presets` や `credentials` は展開も確認もしないので、`-repo` を使う preset があってもよい。
 
 リモートの MCP サーバーの `url` は、トークンを手に入れた後（環境変数・キーチェーン・入力、OAuth ならブラウザでの認可の後）、サンドボックスを始める前に確かめる。`clam mcp login` はこれを見ない。
 
