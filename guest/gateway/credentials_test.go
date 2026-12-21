@@ -100,8 +100,8 @@ func TestCredentialWithoutValueNotSent(t *testing.T) {
 }
 
 // A spec that names a credential for another host does not validate; the
-// judge does not count on that.
-func TestJudgeKeepsCredentialToItsHost(t *testing.T) {
+// egress does not count on that.
+func TestEgressKeepsCredentialToItsHost(t *testing.T) {
 	p := start(t, []policy.Rule{authRule("token", "evil.test", "/")}, docsToken)
 	p.give(t, "token", "s3cret")
 	p.want(t, "agent", map[string]int{"GET https://evil.test/": 502})

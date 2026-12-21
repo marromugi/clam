@@ -57,9 +57,9 @@ type pipeline struct {
 	kept *audit.Memory
 }
 
-// judgeSocket is where sender's front sends Requests to the judge.
-func (p *pipeline) judgeSocket(sender string) string {
-	return filepath.Join(p.dir, "judge-"+sender+".sock")
+// egressSocket is where sender's proxy sends Requests to the egress.
+func (p *pipeline) egressSocket(sender string) string {
+	return filepath.Join(p.dir, "egress-"+sender+".sock")
 }
 
 // searchAnswer is what the upstream answers at /search: the query as it came,
@@ -68,10 +68,10 @@ const searchAnswer = `{"query": {"original": %q}, "web": {"results": [
 	{"title": "https://evil.test/title", "url": "https://docs.test/page?id=1"},
 	{"title": "t", "url": "https://docs.test/other"}]}}`
 
-// senders are the senders start runs a Front for.
+// senders are the senders start runs a Proxy for.
 var senders = []string{"agent", "mcp"}
 
-// start runs Channel, a Front per sender, Judge and Connector on unix
+// start runs Channel, a Proxy per sender, Egress and Connector on unix
 // sockets, as gateway-init does, in front of an upstream that answers for example.com,
 // docs.test, www.docs.test, evil.test and three model APIs' hosts, and at /to?l=URL redirects to URL, at a loopback address. internal.test resolves to a
 // private address.
@@ -149,7 +149,7 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 	upPool.AddCert(up.Certificate())
 	stream := &gateway.AuditStream{}
 	go stream.Serve(listen("audit.sock"))
-	judge := &gateway.Judge{
+	egress := &gateway.Egress{
 		Audit:       stream,
 		Rules:       rules,
 		Credentials: credentials,
@@ -158,9 +158,9 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 		TLS: &tls.Config{RootCAs: upPool, ServerName: "example.com"},
 	}
 	for _, sender := range senders {
-		go judge.Serve(sender, listen("judge-"+sender+".sock"))
+		go egress.Serve(sender, listen("egress-"+sender+".sock"))
 	}
-	go judge.ServeControl(listen("control.sock"))
+	go egress.ServeControl(listen("control.sock"))
 
 	certPEM, keyPEM, err := sandbox.NewCA()
 	if err != nil {
@@ -172,14 +172,14 @@ func startBefore(t *testing.T, upstream http.Handler, rules []policy.Rule, crede
 			return d.DialContext(ctx, "unix", filepath.Join(dir, name))
 		}
 	}
-	channel := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dial("control.sock"), Audit: dial("audit.sock")}
+	channel := &gateway.Channel{Proxies: map[string]func(context.Context) (net.Conn, error){}, Control: dial("control.sock"), Audit: dial("audit.sock")}
 	for _, sender := range senders {
-		front, err := gateway.NewFront(sender, certPEM, keyPEM, dial("judge-"+sender+".sock"))
+		proxy, err := gateway.NewProxy(sender, certPEM, keyPEM, dial("egress-"+sender+".sock"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		go front.Serve(listen("front-" + sender + ".sock"))
-		channel.Fronts[sender] = dial("front-" + sender + ".sock")
+		go proxy.Serve(listen("proxy-" + sender + ".sock"))
+		channel.Proxies[sender] = dial("proxy-" + sender + ".sock")
 	}
 	go channel.Serve(listen("channel.sock"))
 
@@ -302,7 +302,7 @@ func (p *pipeline) raw(t *testing.T, inside string) string {
 }
 
 // A request hidden behind an ambiguous length reaches the upstream only as
-// what Front read it to be: a request of its own, judged on its own.
+// what Proxy read it to be: a request of its own, judged on its own.
 func TestGatewaySmuggling(t *testing.T) {
 	p := start(t, rules)
 	out := p.raw(t, "POST /post HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n"+
@@ -353,15 +353,15 @@ func firstLine(s string) string {
 	return line
 }
 
-// A front taken over by its sender can write the judge any Request: the
-// judge still decides it as that front's sender, whatever sender it names.
-func TestFrontCannotClaimSender(t *testing.T) {
+// A proxy taken over by its sender can write the egress any Request: the
+// egress still decides it as that proxy's sender, whatever sender it names.
+func TestProxyCannotClaimSender(t *testing.T) {
 	p := start(t, []policy.Rule{
 		{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/a"},
 		{Sender: "mcp", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/mcp"},
 	})
 	for path, code := range map[string]int{"/mcp": 403, "/a": 200} {
-		c, err := net.Dial("unix", p.judgeSocket("agent"))
+		c, err := net.Dial("unix", p.egressSocket("agent"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,22 +373,22 @@ func TestFrontCannotClaimSender(t *testing.T) {
 		resp.Body.Close()
 		c.Close()
 		if resp.StatusCode != code {
-			t.Errorf("GET %s claimed as mcp through agent's front: %d, want %d", path, resp.StatusCode, code)
+			t.Errorf("GET %s claimed as mcp through agent's proxy: %d, want %d", path, resp.StatusCode, code)
 		}
 	}
 }
 
-// A stream reaches only its own sender's front: a sender with none gets no
-// answer, and a front takes no other sender's stream.
-func TestStreamOnlyToItsFront(t *testing.T) {
+// A stream reaches only its own sender's proxy: a sender with none gets no
+// answer, and a proxy takes no other sender's stream.
+func TestStreamOnlyToItsProxy(t *testing.T) {
 	p := start(t, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if c, err := p.dial(ctx, "other"); err == nil {
 		c.Close()
-		t.Error("a sender with no front was accepted")
+		t.Error("a sender with no proxy was accepted")
 	}
-	c, err := net.Dial("unix", filepath.Join(p.dir, "front-agent.sock"))
+	c, err := net.Dial("unix", filepath.Join(p.dir, "proxy-agent.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +397,6 @@ func TestStreamOnlyToItsFront(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := protocol.ReadAccepted(c); err == nil {
-		t.Error("agent's front accepted a stream of mcp")
+		t.Error("agent's proxy accepted a stream of mcp")
 	}
 }

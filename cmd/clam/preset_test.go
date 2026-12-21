@@ -86,7 +86,7 @@ func TestReadConfigPreset(t *testing.T) {
 	}) {
 		t.Errorf("no rule %+v in %+v", issues, spec.Rules)
 	}
-	g := policy.Gateway{Channel: policy.Identity{UID: 1, GID: 1}, Fronts: map[string]policy.Identity{"agent": {UID: 2, GID: 2}}, Judge: policy.Identity{UID: 3, GID: 3},
+	g := policy.Gateway{Channel: policy.Identity{UID: 1, GID: 1}, Proxies: map[string]policy.Identity{"agent": {UID: 2, GID: 2}}, Egress: policy.Identity{UID: 3, GID: 3},
 		Connector: policy.Identity{UID: 4, GID: 4}, Rules: spec.Rules, Credentials: spec.Credentials}
 	if err := g.Validate(); err != nil {
 		t.Error(err)

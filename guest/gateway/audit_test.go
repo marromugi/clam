@@ -186,7 +186,7 @@ func TestAuditKeepsMCPCalls(t *testing.T) {
 	}
 }
 
-// With no stream from the host, the judge's recorder keeps nothing.
+// With no stream from the host, the egress's recorder keeps nothing.
 func TestAuditStreamNone(t *testing.T) {
 	var a gateway.AuditStream
 	if _, err := a.Record(context.Background(), audit.Entry{Start: &audit.Start{}}); !errors.Is(err, audit.ErrNoRecorder) {

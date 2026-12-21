@@ -5,8 +5,8 @@ import "testing"
 func TestGatewayValidate(t *testing.T) {
 	good := func() Gateway {
 		return Gateway{
-			Channel: Identity{800, 800}, Judge: Identity{802, 802}, Connector: Identity{803, 803},
-			Fronts:      map[string]Identity{"agent": {801, 801}, "mcp": {804, 804}},
+			Channel: Identity{800, 800}, Egress: Identity{802, 802}, Connector: Identity{803, 803},
+			Proxies:     map[string]Identity{"agent": {801, 801}, "mcp": {804, 804}},
 			Rules:       []Rule{{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/", Credential: "token"}},
 			Credentials: []Credential{{Name: "token", Host: "example.com", Kind: Bearer}},
 		}
@@ -30,12 +30,12 @@ func TestGatewayValidate(t *testing.T) {
 		t.Errorf("a second sender's rule to the same host, without the credential, refused: %v", err)
 	}
 	for name, breakIt := range map[string]func(*Gateway){
-		"root front":                 func(g *Gateway) { g.Fronts["agent"] = Identity{0, 801} },
-		"no fronts":                  func(g *Gateway) { g.Fronts = nil },
-		"fronts share a uid":         func(g *Gateway) { g.Fronts["mcp"] = g.Fronts["agent"] },
-		"front with a path for name": func(g *Gateway) { g.Fronts["../x"] = Identity{805, 805} },
-		"sender with no front":       func(g *Gateway) { g.Rules[0].Sender = "other" },
-		"shared uid":                 func(g *Gateway) { g.Judge.UID = g.Connector.UID },
+		"root proxy":                 func(g *Gateway) { g.Proxies["agent"] = Identity{0, 801} },
+		"no proxies":                 func(g *Gateway) { g.Proxies = nil },
+		"proxies share a uid":        func(g *Gateway) { g.Proxies["mcp"] = g.Proxies["agent"] },
+		"proxy with a path for name": func(g *Gateway) { g.Proxies["../x"] = Identity{805, 805} },
+		"sender with no proxy":       func(g *Gateway) { g.Rules[0].Sender = "other" },
+		"shared uid":                 func(g *Gateway) { g.Egress.UID = g.Connector.UID },
 		"no sender":                  func(g *Gateway) { g.Rules[0].Sender = "" },
 		"other scheme":               func(g *Gateway) { g.Rules[0].Scheme = "ftp" },
 		"upper case host":            func(g *Gateway) { g.Rules[0].Host = "Example.com" },

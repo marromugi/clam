@@ -29,8 +29,8 @@ CONSTANTS
     SenderFromSocket,    \* the sender is the socket a request arrived on, never what it claims
     \* Gateway
     GatewayPerSandbox,   \* each sandbox has its own gateway VM, holding only its own credentials
-    GatewaySplit,        \* the gateway runs as three processes: a front per sender that parses
-                         \* the agent's bytes (no credentials, no network), a judge that applies
+    GatewaySplit,        \* the gateway runs as three processes: a proxy per sender that parses
+                         \* the agent's bytes (no credentials, no network), an egress that applies
                          \* the rules and adds credentials (no network), and a connector that
                          \* dials (no credentials, private addresses refused but for listed hosts)
     PrivateOnlyListed,   \* the connector reaches a private address only for a host clam.json's
@@ -61,8 +61,8 @@ CONSTANTS
                          \* the host's recorder has not kept first
     \* Breaches the design must contain
     BreakVmSeparation,   \* the agent gets past the separation inside its VM (a guest kernel bug)
-    BreakGatewayFront,   \* the agent takes over the gateway's front for its own sender
-    BreakGatewayJudge    \* the agent takes over the part of the gateway holding the credentials
+    BreakGatewayProxy,   \* the agent takes over the gateway's proxy for its own sender
+    BreakGatewayEgress   \* the agent takes over the part of the gateway holding the credentials
 
 None == "none"
 
@@ -300,12 +300,12 @@ ActForSender(s) ==
 
 Quiet == last' = NoReq /\ resolved' = NoName /\ onHost' = NoEffect /\ audited' = TRUE
 
-\* A front holds nothing beyond what its own sender already has, and the judge
-\* learns its sender from which front a request came through: once split, taking
-\* a front gives the agent nothing new. Unsplit, the front is the whole gateway.
+\* A proxy holds nothing beyond what its own sender already has, and the egress
+\* learns its sender from which proxy a request came through: once split, taking
+\* a proxy gives the agent nothing new. Unsplit, the proxy is the whole gateway.
 \* Taking the part with the credentials: the agent learns every credential held there.
 TakeGateway(s) ==
-    /\ BreakGatewayJudge \/ (BreakGatewayFront /\ ~GatewaySplit)
+    /\ BreakGatewayEgress \/ (BreakGatewayProxy /\ ~GatewaySplit)
     /\ s \notin broken
     /\ broken' = broken \cup {s}
     /\ known' = [known EXCEPT ![s] = @ \cup {c \in Creds : CredOwner[c] \in Served(s)}]
@@ -328,7 +328,7 @@ GatewaySend(s) ==
                       path |-> p, data |-> d, chan |-> IF d = None THEN None ELSE "body", cred |-> c]
           /\ resolved' = <<h, None>>
     /\ onHost' = NoEffect
-    \* The taken judge need not ask the recorder.
+    \* The taken egress need not ask the recorder.
     /\ audited' = FALSE
     /\ UNCHANGED <<known, dyn, given, broken, recorderUp>>
 
@@ -388,11 +388,11 @@ RecorderFlips(s) ==
     /\ Quiet
     /\ UNCHANGED <<known, dyn, given, broken>>
 
-\* A server refuses a credential the host renews, and the judge tells the
+\* A server refuses a credential the host renews, and the egress tells the
 \* host, which renews it: it refreshes, or opens in the browser the
 \* authorization page of the server it configured for that credential, at
 \* most once a minute. By name alone, what the host opens is its own choice,
-\* even from a taken judge, which can only name another of the host's own.
+\* even from a taken egress, which can only name another of the host's own.
 \* The count told with the name only lets the host skip a renewal, so it is
 \* not modelled.
 \* Told more (a page from the server's answer, or anything of the agent's

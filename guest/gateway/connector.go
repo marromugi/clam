@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Connector opens TCP connections for Judge to public addresses only, but for
+// Connector opens TCP connections for Egress to public addresses only, but for
 // PrivateHosts. A request on its listener is one line, "host:port", answered by
 // "ok" and then the connection's bytes, or by "refused: why".
 type Connector struct {

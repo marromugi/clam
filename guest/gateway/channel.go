@@ -10,17 +10,17 @@ import (
 )
 
 // Channel takes every stream the host opens and hands it on whole, header
-// included: a Control to Judge, the audit stream to Judge's AuditStream, a
-// sender's stream to that sender's Front. A
-// Front reads what its sender sends and may be taken over by it, so no Control
+// included: a Control to Egress, the audit stream to Egress's AuditStream, a
+// sender's stream to that sender's Proxy. A
+// Proxy reads what its sender sends and may be taken over by it, so no Control
 // and no other sender's stream passes through it. Channel reads only
 // headers, which the host writes.
 type Channel struct {
-	// Fronts open connections to each sender's Front, keyed by the sender.
-	Fronts map[string]func(ctx context.Context) (net.Conn, error)
-	// Control opens connections to Judge.ServeControl.
+	// Proxies open connections to each sender's Proxy, keyed by the sender.
+	Proxies map[string]func(ctx context.Context) (net.Conn, error)
+	// Control opens connections to Egress.ServeControl.
 	Control func(ctx context.Context) (net.Conn, error)
-	// Audit opens connections to the judge's AuditStream.Serve.
+	// Audit opens connections to the egress's AuditStream.Serve.
 	Audit func(ctx context.Context) (net.Conn, error)
 }
 
@@ -42,7 +42,7 @@ func (c *Channel) handle(conn net.Conn) {
 		log.Printf("channel: %v", err)
 		return
 	}
-	dial, ok := c.Fronts[h.Sender]
+	dial, ok := c.Proxies[h.Sender]
 	switch {
 	case h.Control:
 		dial, ok = c.Control, true
@@ -50,7 +50,7 @@ func (c *Channel) handle(conn net.Conn) {
 		dial, ok = c.Audit, c.Audit != nil
 	}
 	if !ok {
-		log.Printf("channel: no front for sender %q", h.Sender)
+		log.Printf("channel: no proxy for sender %q", h.Sender)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

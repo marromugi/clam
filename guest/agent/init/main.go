@@ -43,8 +43,8 @@ import (
 	"syscall"
 	"time"
 
-	"clam/guest/agent/egress"
 	"clam/guest/agent/googlecloud"
+	"clam/guest/agent/proxyenv"
 	"clam/guest/agent/relay"
 	"clam/guest/confine"
 	fitrim "clam/internal/trim"
@@ -203,7 +203,7 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 	defer logf.Close()
 	var bundle string
 	if sb.CA != "" {
-		if bundle, err = egress.AddCA("/", []byte(sb.CA)); err != nil {
+		if bundle, err = proxyenv.AddCA("/", []byte(sb.CA)); err != nil {
 			return "", fmt.Errorf("add the sandbox's CA: %w", err)
 		}
 	}
@@ -211,13 +211,13 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 	if err != nil {
 		return "", err
 	}
-	if err := egress.NameSelf("/", name); err != nil {
+	if err := nameSelf("/", name); err != nil {
 		return "", fmt.Errorf("name the VM in /etc/hosts: %w", err)
 	}
 	launch := confine.Launch{
 		Command: a.Command,
 		Dir:     a.Dir,
-		Env:     egress.Env(a.Env, policy.ProxyAddr, bundle),
+		Env:     proxyenv.Env(a.Env, policy.ProxyAddr, bundle),
 		UID:     a.UID,
 		GID:     a.GID,
 		Network: netns,

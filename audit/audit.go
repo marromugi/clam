@@ -1,5 +1,5 @@
 // Package audit is what a sandbox keeps of what it let out: the entries, and
-// the Recorder that keeps them. The judge asks for decisions, results, grants
+// the Recorder that keeps them. The egress asks for decisions, results, grants
 // and secrets; the host for each run's start and end. An entry has no field
 // for a body, a header or a query, nor for a credential's value.
 package audit
@@ -82,7 +82,7 @@ type Secret struct {
 	Credential string `json:"credential"`
 }
 
-// Decision is what the judge decided for one request, kept before it is sent.
+// Decision is what the egress decided for one request, kept before it is sent.
 type Decision struct {
 	Sender string `json:"sender"`
 	Method string `json:"method"`

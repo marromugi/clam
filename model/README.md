@@ -45,7 +45,7 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | A link in the user's prompt allows one URL, not its domain | `PromptGranularity = "url"` | `prompt-by-domain` | `NoDataLeak` |
 | Prompt links reach the gateway from the host, not through the VM | `PromptFromHost = TRUE` | `prompt-through-vm` | `DynFromTrustedSources` |
 | Links to private hosts are never allowed | `FilterPrivateDyn = TRUE` | `private-links-kept` | `NoPrivateReach` |
-| The connector reaches a private address only for a host `clam.json`'s `privateHosts` lists, which the host's policy carries; nothing is listed but by the user, and loopback, link-local and the like never (`gateway.Private`). It shows only once the judge is taken, so its case takes the judge too | `PrivateOnlyListed = TRUE` | `gateway-judge-private-any` | `NoPrivateReach` |
+| The connector reaches a private address only for a host `clam.json`'s `privateHosts` lists, which the host's policy carries; nothing is listed but by the user, and loopback, link-local and the like never (`gateway.Private`). It shows only once the egress is taken, so its case takes the egress too | `PrivateOnlyListed = TRUE` | `gateway-egress-private-any` | `NoPrivateReach` |
 | Dynamically allowed hosts are opened, not passed through | `DynPassthrough = FALSE` | `dyn-passthrough` | `NoDataLeak` |
 | A name is resolved only once the request is allowed | `ResolveAfterCheck = TRUE` | `resolve-before-check` | `NoDnsLeak` |
 | Copying into the VM skips what the host's `.gitignore` names | `CopyInHonorsIgnore = TRUE` | `copy-in-env` | `NoSecretInVm` |
@@ -72,13 +72,13 @@ The model takes these as given. `host/backend/contract` tests them against a bac
 
 ## Breaches
 
-The design does not assume these never happen; it limits what they reach. Each is off in `Sandbox.cfg`. The gateway is three processes (`GatewaySplit`): a front per sender that parses the agent's bytes, a judge that applies the rules and adds credentials, and a connector that dials.
+The design does not assume these never happen; it limits what they reach. Each is off in `Sandbox.cfg`. The gateway is three processes (`GatewaySplit`): a proxy per sender that parses the agent's bytes, an egress that applies the rules and adds credentials, and a connector that dials.
 
 | Breach | Constant | What breaks | What still holds |
 | --- | --- | --- | --- |
 | The agent gets past the separation inside its VM | `BreakVmSeparation` | `SenderIsOrigin`: it sends as the MCP server (`vm-separation-broken`) | `StaysInSandbox` (`vm-separation-contained`); `AuditedBeforeSent` (`vm-separation-audited`) |
-| The agent takes over the gateway's front for its own sender | `BreakGatewayFront` | nothing: a front holds no credentials and no network, and the judge knows the sender by which front a request came through (`gateway-front-taken`; in the code `TestFrontCannotClaimSender`); an unsplit gateway loses its credentials (`gateway-front-unsplit`) | every invariant |
-| The agent takes over the gateway's judge, which holds the credentials | `BreakGatewayJudge` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-judge-taken`); `AuditedBeforeSent`: what it sends need not be kept (`gateway-judge-unkept`). What was kept before stays kept | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-judge-contained`); `NoPrivateReach`, because only the connector dials (`gateway-judge-no-private`); `HostRunsNothingFromVm`, because it can only name a credential the host gave it, which has the host renew it no more than once a minute (`gateway-judge-renews`). A shared gateway loses the first (`gateway-shared-judge-taken`), an unsplit one the second (`gateway-judge-unsplit`) |
+| The agent takes over the gateway's proxy for its own sender | `BreakGatewayProxy` | nothing: a proxy holds no credentials and no network, and the egress knows the sender by which proxy a request came through (`gateway-proxy-taken`; in the code `TestProxyCannotClaimSender`); an unsplit gateway loses its credentials (`gateway-proxy-unsplit`) | every invariant |
+| The agent takes over the gateway's egress, which holds the credentials | `BreakGatewayEgress` | `NoSecretInVm`, and with it data and DNS leaks: it learns the credentials and sends what it likes (`gateway-egress-taken`); `AuditedBeforeSent`: what it sends need not be kept (`gateway-egress-unkept`). What was kept before stays kept | `StaysInSandbox`, because each sandbox has its own gateway (`gateway-egress-contained`); `NoPrivateReach`, because only the connector dials (`gateway-egress-no-private`); `HostRunsNothingFromVm`, because it can only name a credential the host gave it, which has the host renew it no more than once a minute (`gateway-egress-renews`). A shared gateway loses the first (`gateway-shared-egress-taken`), an unsplit one the second (`gateway-egress-unsplit`) |
 
 ## Accepted by design
 
@@ -89,5 +89,5 @@ The design does not assume these never happen; it limits what they reach. Each i
 - A server that refuses its OAuth token again and again has the host refresh it, or show its authorization page in the browser, at most once a minute. The page is the server's own, from the metadata the host fetched, and only https.
 - Pushing is not limited to some branches: the model lets the agent push wherever its rule allows. What may be pushed is the remote's to guard.
 - A fetch of an allowed URL carries no data (the gateway drops the sender's headers), but which allowed URLs get fetched, and when, can still encode a few bits. Not modelled.
-- That the judge sends exactly what it decided (no request smuggling, no host or path read differently from the upstream) is not modelled: the model assumes it. Gateway tests check it by fuzzing against a test upstream.
+- That the egress sends exactly what it decided (no request smuggling, no host or path read differently from the upstream) is not modelled: the model assumes it. Gateway tests check it by fuzzing against a test upstream.
 - Credentialed hosts must not reflect request headers back (`EchoHosts = {}`, case `cred-host-echoes`). This holds for each host only as far as that host's API does.

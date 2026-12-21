@@ -12,7 +12,7 @@ import (
 
 // ToGateway returns a handler for ServeChannel that carries each stream to
 // the sandbox's gateway VM, opened with a header naming the stream's sender:
-// the gateway hands the stream to that sender's front, and the host took the
+// the gateway hands the stream to that sender's proxy, and the host took the
 // name from the agent VM's relay, never from the stream.
 func ToGateway(ctx context.Context, gw backend.VM) func(Stream) {
 	return func(s Stream) {

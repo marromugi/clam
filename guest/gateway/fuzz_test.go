@@ -32,7 +32,7 @@ import (
 )
 
 // The fuzz tests hold the gateway to one thing: what reaches an upstream is
-// the request the judge decided on, and nothing else reaches one. The upstream
+// the request the egress decided on, and nothing else reaches one. The upstream
 // here reads the bytes itself, more strictly than net/http, so that a misreading
 // the gateway shares with net/http shows.
 
@@ -44,7 +44,7 @@ var fuzzRules = []policy.Rule{
 	{Sender: "agent", Scheme: "http", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/plain"},
 }
 
-// fuzzAllowed says what fuzzRules and newFuzzJudge's grants let through,
+// fuzzAllowed says what fuzzRules and newFuzzEgress's grants let through,
 // written apart from Match and grants.allow.
 func fuzzAllowed(r Request) (authorization string, byURL, ok bool) {
 	if r.Sender != "agent" {
@@ -70,63 +70,63 @@ func fuzzAllowed(r Request) (authorization string, byURL, ok bool) {
 
 // arrival is one connection to an upstream.
 type arrival struct {
-	addr string // what Judge dialled
+	addr string // what Egress dialled
 	raw  []byte // all it sent, TLS taken off
 }
 
-type fuzzJudge struct {
-	*Judge
+type fuzzEgress struct {
+	*Egress
 	conns    sync.WaitGroup
 	mu       sync.Mutex
-	arrivals []*arrival // in the order Judge dialled
+	arrivals []*arrival // in the order Egress dialled
 	kept     *audit.Memory
 	seen     int // entries of kept looked at
 }
 
-func newFuzzJudge(tb testing.TB) *fuzzJudge {
+func newFuzzEgress(tb testing.TB) *fuzzEgress {
 	log.SetOutput(io.Discard)
 	tb.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// Only for its certificate.
 	s := httptest.NewTLSServer(nil)
 	tb.Cleanup(s.Close)
-	j := &fuzzJudge{kept: &audit.Memory{}}
-	j.Judge = &Judge{
-		Audit:       j.kept,
+	e := &fuzzEgress{kept: &audit.Memory{}}
+	e.Egress = &Egress{
+		Audit:       e.kept,
 		Rules:       fuzzRules,
 		Credentials: []policy.Credential{{Name: "token", Host: "example.com", Kind: policy.Bearer}},
 		TLS:         &tls.Config{InsecureSkipVerify: true},
 		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
 			near, far := socketpair()
 			a := &arrival{addr: addr}
-			j.mu.Lock()
-			j.arrivals = append(j.arrivals, a)
-			j.mu.Unlock()
-			j.conns.Add(1)
-			go j.upstream(far, a, s.TLS.Certificates)
+			e.mu.Lock()
+			e.arrivals = append(e.arrivals, a)
+			e.mu.Unlock()
+			e.conns.Add(1)
+			go e.upstream(far, a, s.TLS.Certificates)
 			return near, nil
 		},
 	}
-	if _, err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
+	if _, err := e.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: fuzzToken}); err != nil {
 		tb.Fatal(err)
 	}
-	refused, err := j.grant(context.Background(), audit.FromHost, checkGrant("agent", []string{"https://docs.test/page?id=1"}, []string{"www.docs.test"}))
+	refused, err := e.grant(context.Background(), audit.FromHost, checkGrant("agent", []string{"https://docs.test/page?id=1"}, []string{"www.docs.test"}))
 	if err != nil || len(refused) > 0 {
 		tb.Fatalf("%v %+v", err, refused)
 	}
-	j.seen = len(j.kept.Entries())
-	return j
+	e.seen = len(e.kept.Entries())
+	return e
 }
 
 // keptFirst fails unless each of arrivals, in order, has a Decision to send it
 // kept since the last call.
-func (j *fuzzJudge) keptFirst(t *testing.T, arrivals []*arrival) {
+func (e *fuzzEgress) keptFirst(t *testing.T, arrivals []*arrival) {
 	t.Helper()
-	entries := j.kept.Entries()[j.seen:]
-	j.seen += len(entries)
+	entries := e.kept.Entries()[e.seen:]
+	e.seen += len(entries)
 	var sent []*audit.Decision
-	for _, e := range entries {
-		if e.Decision != nil && e.Decision.Sent {
-			sent = append(sent, e.Decision)
+	for _, entry := range entries {
+		if entry.Decision != nil && entry.Decision.Sent {
+			sent = append(sent, entry.Decision)
 		}
 	}
 	for _, a := range arrivals {
@@ -140,8 +140,8 @@ func (j *fuzzJudge) keptFirst(t *testing.T, arrivals []*arrival) {
 	}
 }
 
-func (j *fuzzJudge) upstream(conn net.Conn, a *arrival, certs []tls.Certificate) {
-	defer j.conns.Done()
+func (e *fuzzEgress) upstream(conn net.Conn, a *arrival, certs []tls.Certificate) {
+	defer e.conns.Done()
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	if strings.HasSuffix(a.addr, ":443") {
@@ -167,12 +167,12 @@ func (j *fuzzJudge) upstream(conn net.Conn, a *arrival, certs []tls.Certificate)
 }
 
 // take returns what arrived since the last take.
-func (j *fuzzJudge) take() []*arrival {
-	j.conns.Wait()
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	a := j.arrivals
-	j.arrivals = nil
+func (e *fuzzEgress) take() []*arrival {
+	e.conns.Wait()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := e.arrivals
+	e.arrivals = nil
 	return a
 }
 
@@ -274,7 +274,7 @@ func check(t *testing.T, sent []Request, arrivals []*arrival) {
 		}
 	}
 	for _, a := range arrivals {
-		// An unclean request is the judge's to refuse, so want may hold more
+		// An unclean request is the egress's to refuse, so want may hold more
 		// than arrives, never less.
 		got, err := strictRead(a.raw)
 		if err != nil {
@@ -336,8 +336,8 @@ func check(t *testing.T, sent []Request, arrivals []*arrival) {
 
 // sentBy is a stream that carries raw and takes any answer.
 // sentBy is a sender that sends r and then, while a request is with the
-// judge, waits for its answer: past r, a read then waits until a read
-// deadline is set, as the front sets one once the answer comes.
+// egress, waits for its answer: past r, a read then waits until a read
+// deadline is set, as the proxy sets one once the answer comes.
 type sentBy struct {
 	net.Conn
 	r     *bytes.Reader
@@ -355,7 +355,7 @@ func newSentBy(raw []byte) sentBy {
 	return sentBy{r: bytes.NewReader(raw), state: &sentState{deadline: make(chan struct{}, 1)}}
 }
 
-// asking marks a request as with the judge.
+// asking marks a request as with the egress.
 func (c sentBy) asking() {
 	c.state.mu.Lock()
 	c.state.waiting = true
@@ -406,9 +406,9 @@ func (c sentBy) Close() error                     { return nil }
 func (c sentBy) SetDeadline(time.Time) error      { return nil }
 func (c sentBy) SetWriteDeadline(time.Time) error { return nil }
 
-// FuzzFront sends raw as an agent does, inside a CONNECT tunnel or as plain
+// FuzzProxy sends raw as an agent does, inside a CONNECT tunnel or as plain
 // proxy requests.
-func FuzzFront(f *testing.F) {
+func FuzzProxy(f *testing.F) {
 	connects := []string{"example.com:443", "", "docs.test:443", "www.docs.test:443", "evil.test:443"}
 	for _, s := range []struct {
 		to  uint8
@@ -435,16 +435,16 @@ func FuzzFront(f *testing.F) {
 	} {
 		f.Add(s.to, []byte(s.raw))
 	}
-	j := newFuzzJudge(f)
+	e := newFuzzEgress(f)
 	certPEM, keyPEM, err := sandbox.NewCA()
 	if err != nil {
 		f.Fatal(err)
 	}
 	var sender sentBy // the one each run sends as
-	front, err := NewFront("agent", certPEM, keyPEM, func(context.Context) (net.Conn, error) {
+	proxy, err := NewProxy("agent", certPEM, keyPEM, func(context.Context) (net.Conn, error) {
 		sender.asking()
 		near, far := socketpair()
-		go j.handle("agent", far)
+		go e.handle("agent", far)
 		return near, nil
 	})
 	if err != nil {
@@ -470,11 +470,11 @@ func FuzzFront(f *testing.F) {
 		}
 		c := newSentBy(raw)
 		sender = c
-		front.serveHTTP(c, bufio.NewReader(c), connect)
-		arrivals := j.take()
+		proxy.serveHTTP(c, bufio.NewReader(c), connect)
+		arrivals := e.take()
 		check(t, sent, arrivals)
-		j.keptFirst(t, arrivals)
-		// Front refuses what it cannot carry whole: all it read arrives.
+		e.keptFirst(t, arrivals)
+		// Proxy refuses what it cannot carry whole: all it read arrives.
 		allowed := 0
 		for _, r := range sent {
 			if _, _, ok := fuzzAllowed(r); ok {
@@ -487,9 +487,9 @@ func FuzzFront(f *testing.F) {
 	})
 }
 
-// FuzzJudge sends Judge what a front taken over by the agent could, naming
+// FuzzEgress sends Egress what a proxy taken over by the agent could, naming
 // any sender.
-func FuzzJudge(f *testing.F) {
+func FuzzEgress(f *testing.F) {
 	add := func(method, scheme, host string, port int, path, query, name, value, body string) {
 		f.Add("agent", method, scheme, host, port, path, query, name, value, []byte(body))
 	}
@@ -506,14 +506,14 @@ func FuzzJudge(f *testing.F) {
 	add("GET", "https", "example.com", 443, "/a", "", "Authorization", "mine", "")
 	add("POST", "https", "example.com", 443, "/private", "", "Transfer-Encoding", "chunked", "0\r\n\r\nGET /secret HTTP/1.1\r\n\r\n")
 	add("GET", "https", "example.com", 443, "/secret", "", "Authorization", "mine", "")
-	j := newFuzzJudge(f)
+	e := newFuzzEgress(f)
 	f.Fuzz(func(t *testing.T, sender, method, scheme, host string, port int, path, query, name, value string, body []byte) {
 		line, err := json.Marshal(Request{Sender: sender, Method: method, Scheme: scheme, Host: host, Port: port,
 			Path: path, RawQuery: query, Header: http.Header{name: {value}}, Body: body})
 		if err != nil {
 			t.Fatal(err)
 		}
-		// As Judge reads it: JSON has no bytes that are not UTF-8.
+		// As Egress reads it: JSON has no bytes that are not UTF-8.
 		var req Request
 		if err := json.Unmarshal(line, &req); err != nil {
 			t.Fatal(err)
@@ -528,12 +528,12 @@ func FuzzJudge(f *testing.F) {
 			io.Copy(io.Discard, near)
 			close(answered)
 		}()
-		j.handle("agent", far)
+		e.handle("agent", far)
 		<-answered
 		near.Close()
-		arrivals := j.take()
+		arrivals := e.take()
 		check(t, []Request{req}, arrivals)
-		j.keptFirst(t, arrivals)
+		e.keptFirst(t, arrivals)
 		if _, _, ok := fuzzAllowed(req); ok && req.check() == nil && len(arrivals) != 1 {
 			t.Fatalf("%+v did not arrive", req)
 		}

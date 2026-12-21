@@ -66,59 +66,59 @@ func (s *secrets) await(ctx context.Context, name string, old uint64) error {
 	}
 }
 
-func (j *Judge) credential(name string) (policy.Credential, bool) {
-	i := slices.IndexFunc(j.Credentials, func(c policy.Credential) bool { return c.Name == name })
+func (e *Egress) credential(name string) (policy.Credential, bool) {
+	i := slices.IndexFunc(e.Credentials, func(c policy.Credential) bool { return c.Name == name })
 	if i < 0 {
 		return policy.Credential{}, false
 	}
-	return j.Credentials[i], true
+	return e.Credentials[i], true
 }
 
 // takeSecret keeps that s came in the audit record, then holds it, and
 // returns its count, which rises only when the value changes.
-func (j *Judge) takeSecret(ctx context.Context, s protocol.Secret) (uint64, error) {
-	if _, ok := j.credential(s.Credential); !ok {
+func (e *Egress) takeSecret(ctx context.Context, s protocol.Secret) (uint64, error) {
+	if _, ok := e.credential(s.Credential); !ok {
 		return 0, fmt.Errorf("no credential %q", s.Credential)
 	}
 	if err := s.Validate(); err != nil {
 		return 0, err
 	}
-	if _, err := j.record(ctx, audit.Entry{Secret: &audit.Secret{Credential: s.Credential}}); err != nil {
+	if _, err := e.record(ctx, audit.Entry{Secret: &audit.Secret{Credential: s.Credential}}); err != nil {
 		return 0, err
 	}
-	j.secrets.mu.Lock()
-	defer j.secrets.mu.Unlock()
-	if j.secrets.values == nil {
-		j.secrets.values = map[string]string{}
+	e.secrets.mu.Lock()
+	defer e.secrets.mu.Unlock()
+	if e.secrets.values == nil {
+		e.secrets.values = map[string]string{}
 	}
-	if j.secrets.given == nil {
-		j.secrets.given = map[string]uint64{}
+	if e.secrets.given == nil {
+		e.secrets.given = map[string]uint64{}
 	}
-	if old, ok := j.secrets.values[s.Credential]; !ok || old != s.Value {
-		j.secrets.given[s.Credential]++
+	if old, ok := e.secrets.values[s.Credential]; !ok || old != s.Value {
+		e.secrets.given[s.Credential]++
 	}
-	j.secrets.values[s.Credential] = s.Value
-	if ch := j.secrets.changed[s.Credential]; ch != nil {
+	e.secrets.values[s.Credential] = s.Value
+	if ch := e.secrets.changed[s.Credential]; ch != nil {
 		close(ch)
-		delete(j.secrets.changed, s.Credential)
+		delete(e.secrets.changed, s.Credential)
 	}
-	return j.secrets.given[s.Credential], nil
+	return e.secrets.given[s.Credential], nil
 }
 
 // authorize adds the credential called name to out, bound for req's host, and
 // returns the value it added. It fails, and out must not be sent, when the
 // credential is another host's or its value has not come.
-func (j *Judge) authorize(out *http.Request, req Request, name string) (string, error) {
-	c, ok := j.credential(name)
+func (e *Egress) authorize(out *http.Request, req Request, name string) (string, error) {
+	c, ok := e.credential(name)
 	if !ok {
 		return "", fmt.Errorf("no credential %q", name)
 	}
 	if req.Scheme != "https" || req.Host != c.Host {
 		return "", fmt.Errorf("credential %q is for https on %s only", name, c.Host)
 	}
-	j.secrets.mu.Lock()
-	value, ok := j.secrets.values[name]
-	j.secrets.mu.Unlock()
+	e.secrets.mu.Lock()
+	value, ok := e.secrets.values[name]
+	e.secrets.mu.Unlock()
 	if !ok {
 		return "", fmt.Errorf("credential %q has no value yet", name)
 	}

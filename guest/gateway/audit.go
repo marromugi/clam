@@ -17,7 +17,7 @@ import (
 // auditWait bounds how long one entry waits for the host to keep it.
 const auditWait = 10 * time.Second
 
-// AuditStream is the judge's audit.Recorder: it writes each entry on the
+// AuditStream is the egress's audit.Recorder: it writes each entry on the
 // stream the host opened for it and waits for the host to keep it. With no
 // stream, or once one breaks, Record fails until the host opens another.
 type AuditStream struct {
