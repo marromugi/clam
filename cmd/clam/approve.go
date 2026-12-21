@@ -114,29 +114,43 @@ const (
 )
 
 // approvalOf is how e stands in s, with the record of e's path, if it has one.
-func approvalOf(s approval.Store, e effective) (approvalState, approval.Record, error) {
-	r, ok, loadErr := s.Load(e.path)
-	broken := errors.Is(loadErr, approval.ErrUnreadable)
-	if loadErr != nil && !broken {
-		return 0, r, loadErr
+//
+// unread is why e's own record does not read, or nil.
+func approvalOf(s approval.Store, e effective) (state approvalState, r approval.Record, unread, err error) {
+	r, ok, err := s.Load(e.path)
+	if errors.Is(err, approval.ErrUnreadable) {
+		unread, err = err, nil
+	}
+	if err != nil {
+		return 0, r, nil, err
 	}
 	switch {
 	case ok && r.Hash == e.hash:
-		return approved, r, nil
+		return approved, r, nil, nil
 	case ok:
-		return changed, r, nil
+		return changed, r, nil, nil
 	}
 	known, err := s.Known(e.hash)
 	if err != nil {
-		return 0, r, err
+		return 0, r, unread, err
 	}
 	switch {
 	case known:
-		return approvedElsewhere, r, nil
-	case broken:
-		return unreadable, r, nil
+		return approvedElsewhere, r, unread, nil
+	case unread != nil:
+		return unreadable, r, unread, nil
 	}
-	return neverApproved, r, nil
+	return neverApproved, r, nil, nil
+}
+
+// elsewhere is what is said of e approved as the same content at another
+// path, whose own record, if any, did not read.
+func elsewhere(e effective, unread error) string {
+	text := e.path + ": approved as the same content at another path"
+	if unread != nil {
+		text += "; the record here, which does not read, is replaced: " + unread.Error()
+	}
+	return text
 }
 
 // changes are e's sections set against those of before, which may be nil.
@@ -191,17 +205,17 @@ func (a approver) check(path string) (configFile, error) {
 	if err != nil {
 		return configFile{}, err
 	}
-	state, r, err := approvalOf(a.store, e)
+	state, r, unread, err := approvalOf(a.store, e)
 	if err != nil {
 		return configFile{}, err
 	}
 	switch state {
 	case approved:
 	case approvedElsewhere:
-		say.Note(path + ": approved as the same content at another path")
+		say.Note(elsewhere(e, unread))
 		err = approve(a.store, e)
 	case changed, neverApproved, unreadable:
-		err = a.confirm(e, state, r)
+		err = a.confirm(e, state, r, unread)
 	default:
 		panic(fmt.Sprintf("approval state %d", state))
 	}
@@ -211,12 +225,15 @@ func (a approver) check(path string) (configFile, error) {
 	return configFile{path: e.path, raw: e.raw}, nil
 }
 
-func (a approver) confirm(e effective, state approvalState, r approval.Record) error {
+func (a approver) confirm(e effective, state approvalState, r approval.Record, unread error) error {
 	how := map[approvalState]string{
 		changed:       "changed since it was approved",
 		neverApproved: "was never approved here",
 		unreadable:    "has a record here that does not read",
 	}[state]
+	if unread != nil {
+		how += " (" + unread.Error() + ")"
+	}
 	retry := "clam approve -config " + shellQuote(e.path)
 	if a.ask == nil {
 		return fmt.Errorf("%s: %w: it %s; see what it allows and approve it with `%s`", e.path, errNotApproved, how, retry)
@@ -263,7 +280,7 @@ func runApprove(args []string) error {
 	if err != nil {
 		return err
 	}
-	state, r, err := approvalOf(a.store, e)
+	state, r, unread, err := approvalOf(a.store, e)
 	if err != nil {
 		return err
 	}
@@ -272,13 +289,13 @@ func runApprove(args []string) error {
 		say.Done(path + " is approved as it is")
 		return nil
 	case approvedElsewhere:
-		say.Done(path + ": approved as the same content at another path")
+		say.Done(elsewhere(e, unread))
 		return approve(a.store, e)
 	}
 	if a.ask == nil {
 		return errors.New("approving wants a terminal to ask in")
 	}
-	return a.confirm(e, state, r)
+	return a.confirm(e, state, r, unread)
 }
 
 // askNo asks a yes or no question whose answer is no unless said.

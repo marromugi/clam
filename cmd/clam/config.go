@@ -517,7 +517,7 @@ func oneKeyEach(raw []byte) error {
 			}
 			isMap := false
 			if top != nil && top.object {
-				top.wantKey, isMap = true, mapFields[top.key]
+				top.wantKey, isMap = true, mapFields[foldKey(top.key)]
 			}
 			stack = append(stack, &level{object: t == '{', wantKey: true, isMap: isMap, keys: map[string]string{}})
 		case string:
@@ -544,7 +544,8 @@ func oneKeyEach(raw []byte) error {
 }
 
 // mapFields are the fields of clam.json whose objects are maps, by name.
-var mapFields = map[string]bool{"env": true, "mcpServers": true}
+// Keys are as foldKey gives them, since Go fills a field whatever its case.
+var mapFields = map[string]bool{foldKey("env"): true, foldKey("mcpServers"): true}
 
 // foldKey is s with each letter as the least of those Unicode folds it with,
 // so two keys Go's encoding/json matches fold alike.

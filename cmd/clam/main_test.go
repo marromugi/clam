@@ -374,7 +374,18 @@ func TestReadConfigRefuses(t *testing.T) {
 			t.Errorf("%s: the error holds the value: %v", name, err)
 		}
 	}
-	// A map keeps every key as written, so only the same key twice is one.
+	// A map keeps every key as written, so only the same key twice is one,
+	// whatever case its field is written in.
+	for _, c := range []string{
+		`{"image": "i", "Env": {"PATH": "/bin", "path": "x"}}`,
+		`{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "ENV": {"A": "1", "a": "2"}}}}`,
+		`{"image": "i", "credentials": [{"name": "a b", "host": "a.test", "fromEnv": "T"}]}`,
+		`{"image": "i", "mcpServers": {"six": {"type": "http", "url": "https://[2001:db8::1]/mcp", "tools": ["t"], "token": {"fromEnv": "T"}}}}`,
+	} {
+		if _, _, err := readConfig(strings.NewReader(c), "", nil, func(string) string { return "v" }); err != nil {
+			t.Errorf("%s: %v", c, err)
+		}
+	}
 	if _, _, err := readConfig(strings.NewReader(`{"image": "i", "env": {"PATH": "/bin", "path": "x"}}`), "", nil, getenv); err != nil {
 		t.Errorf("env keys in two cases: %v", err)
 	}
@@ -492,15 +503,21 @@ func TestHelp(t *testing.T) {
 		"key delete mcp-client docs":    "`clam logout mcp docs`",
 		"mcp login -config c.json docs": "`clam login mcp docs -config c.json`",
 		"key list":                      "`clam login status` lists",
+		"key set github 'a b'":          "`clam login repo 'a b'`",
 		"key list x":                    "`clam login status` lists",
 		"mcp login docs":                "`clam login mcp docs`",
 		"mcp login -config 'a b' docs":  "`clam login mcp docs -config 'a b'`",
 		"key set mcp":                   "`clam login status` lists",
+		"mcp login docs -config c.json": "`clam login mcp docs -config c.json`",
+		"mcp login -config=c.json docs": "`clam login mcp docs '-config=c.json'`",
 	} {
 		var stdout, stderr bytes.Buffer
 		words := strings.Fields(args)
 		if strings.Contains(args, "'a b'") {
 			words = []string{"mcp", "login", "-config", "a b", "docs"}
+		}
+		if args == "key set github 'a b'" {
+			words = []string{"key", "set", "github", "a b"}
 		}
 		if cli(words, &stdout, &stderr); !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "mcp `") {
 			t.Errorf("clam %s: %q, want %s", args, stderr.String(), want)

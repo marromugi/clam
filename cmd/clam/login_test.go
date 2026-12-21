@@ -326,6 +326,16 @@ func TestLoginStatus(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q", p, line, err, want)
 		}
 	}
+	if line, _ := approvalLine(broken); !strings.Contains(line, "unexpected end of JSON") {
+		t.Errorf("no reason the record does not read: %q", line)
+	}
+	// A token the keychain cannot name is only ever from its variable.
+	six := writeConfig(t, `{"mcpServers": {"six": {"type": "http", "url": "https://[2001:db8::1]/mcp", "tools": ["t"], "token": {"fromEnv": "SIX"}}}}`)
+	out.Reset()
+	runLoginStatus([]string{"-config", six, "run"}, &out, k)
+	if !strings.Contains(out.String(), "export SIX=…") || strings.Contains(out.String(), "clam login mcp six") {
+		t.Errorf("%s", out.String())
+	}
 
 	// A keychain that does not read is said so, not missing.
 	failing := fakeKeyring(env, kept, nil)

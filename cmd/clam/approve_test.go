@@ -4,6 +4,11 @@ import (
 	"clam/host/approval"
 	"clam/host/harness/antigravity"
 	"clam/host/harness/claude"
+	"clam/host/provider/github"
+	"clam/host/provider/gitrepo"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -64,6 +69,16 @@ func TestApproveCheck(t *testing.T) {
 	}
 	if _, ok, err := quiet.store.Load(elsewhere); !ok || err != nil {
 		t.Errorf("elsewhere not recorded: %v", err)
+	}
+
+	// A record that does not read says why, asked about or not.
+	unread := writeConfig(t, `{"image": "other"}`)
+	unread, _ = filepath.EvalSymlinks(unread)
+	sum := sha256.Sum256([]byte(unread))
+	os.WriteFile(filepath.Join(quiet.store.Dir, hex.EncodeToString(sum[:])+".json"), []byte("{"), 0o600)
+	quiet.ask = nil
+	if _, err := quiet.check(unread); err == nil || !strings.Contains(err.Error(), "not a record clam can read") {
+		t.Errorf("an unreadable record: %v", err)
 	}
 
 	// The agent widens its own rules.
@@ -322,6 +337,29 @@ func TestRepoConfigPath(t *testing.T) {
 		t.Errorf("GIT_DIR followed: %q, %v", got, err)
 	}
 	os.Unsetenv("GIT_DIR")
+	t.Setenv("GIT_WORK_TREE", mine)
+	if _, err := repoConfigPath(other, "acme/app"); err == nil || !strings.Contains(err.Error(), "acme/other") {
+		t.Errorf("GIT_WORK_TREE followed: %v", err)
+	}
+	os.Unsetenv("GIT_WORK_TREE")
+	// git's own settings from the environment apply, as to the user's git.
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url.https://github.com/acme/app.git.insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/other.git")
+	if got, err := repoConfigPath(other, "acme/app"); err != nil || got == "" {
+		t.Errorf("GIT_CONFIG_* not applied: %q, %v", got, err)
+	}
+	os.Unsetenv("GIT_CONFIG_COUNT")
+	// macOS's git with no Command Line Tools is a stub: no git.
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		t.Setenv("PATH", "/usr/bin:/bin")
+		before := toolsInstalled
+		toolsInstalled = func() bool { return false }
+		if got, err := repoConfigPath(mine, "acme/app"); err == nil || !strings.Contains(err.Error(), "no git checkout") {
+			t.Errorf("the stub run: %q, %v", got, err)
+		}
+		toolsInstalled = before
+	}
 
 	// With no git, no folder is a checkout: a clam.json there is not read.
 	t.Setenv("PATH", t.TempDir())
@@ -434,6 +472,8 @@ func TestOneKeyEach(t *testing.T) {
 		`{"a": {}, "A": 2}`:                           false,
 		`{"x": [{"a": 1, "a": 2}]}`:                   false,
 		`{"env": {"A": "1", "a": "2"}}`:               true,
+		`{"mcpServers": {"Docs": {}, "docs": {}}}`:    true,
+		`{"MCPSERVERS": {"Docs": {}, "docs": {}}}`:    true,
 	} {
 		if err := oneKeyEach([]byte(raw)); (err == nil) != want {
 			t.Errorf("%s: %v", raw, err)
@@ -447,5 +487,69 @@ func TestFlattenQuotesKeys(t *testing.T) {
 	got := flatten("env", map[string]any{"A B": "1"})
 	if len(got) != 1 || got[0].Name != `env."A B"` {
 		t.Errorf("%+v", got)
+	}
+}
+
+// Each kind of sandbox runs its own command, and `clam run` with -repo gets
+// the repository's token.
+func TestSpecOfEachKind(t *testing.T) {
+	cf := configFile{path: writeConfig(t, `{"image": "i"}`), raw: []byte(`{"image": "i"}`)}
+	ks := keysFrom(map[string]string{"ANTHROPIC_API_KEY": "k", "GEMINI_API_KEY": "g", "GH": "repo-token-value"}, nil, noAsk)
+	repo := &gitrepo.Repo{Name: "me/x", Kind: github.Kind, Token: gitrepo.Token{FromEnv: "GH"}}
+	commands := map[string]string{}
+	for name, o := range map[string]options{
+		"run":         {command: []string{"true"}, repo: repo},
+		"claude":      {claude: &claude.Claude{Prompt: "p", Print: true}},
+		"antigravity": {agy: &antigravity.Agy{Prompt: "p", Print: true}},
+	} {
+		spec, err := o.spec(cf, ks)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		commands[name] = strings.Join(spec.Command, " ")
+		if name == "run" && (len(spec.Secrets) != 1 || len(spec.Credentials) != 1 || spec.Credentials[0].Host != "github.com") {
+			t.Errorf("run with -repo: no token in %+v", spec)
+		}
+	}
+	if commands["run"] != "true" || !strings.Contains(commands["claude"], "claude") || commands["antigravity"] == "" || commands["antigravity"] == commands["claude"] {
+		t.Errorf("commands %q", commands)
+	}
+}
+
+// What a rule or value shows tells it apart from any other.
+func TestSectionsLookalikes(t *testing.T) {
+	for v, want := range map[any]string{
+		"true": `"true"`, "false": `"false"`, "{}": `"{}"`, "-1": `"-1"`, "0": `"0"`, "1.5": `"1.5"`,
+		"1e5": `"1e5"`, "1E+5": `"1E+5"`, "1E5": `"1E5"`, "1e-5": `"1e-5"`, "01": "01", "1x": "1x", "a<b&c": `"a<b&c"`,
+	} {
+		if got := scalar(v); got != want {
+			t.Errorf("scalar(%q) = %s, want %s", v, got, want)
+		}
+	}
+	line := func(raw string) string {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			t.Fatal(err)
+		}
+		return ruleLine(r)
+	}
+	for _, pair := range [][2]string{
+		{`{"host": "a", "pathPrefix": ".evil.com/z"}`, `{"host": "a.evil.com", "pathPrefix": "/z"}`},
+		{`{"host": "A.com", "pathPrefix": "/x"}`, `{"host": "a.com", "pathPrefix": "/x"}`},
+		{`{"host": "a.com:8443", "pathPrefix": "/x"}`, `{"host": "a.com", "pathPrefix": ":8443/x"}`},
+		{`{"scheme": "https://good.com/#", "host": "c.com", "pathPrefix": "/"}`, `{"host": "good.com", "pathPrefix": "/#://c.com/"}`},
+	} {
+		if a, b := line(pair[0]), line(pair[1]); a == b {
+			t.Errorf("%s and %s both show %q", pair[0], pair[1], a)
+		}
+	}
+	for _, host := range []string{"*.a.com", "{repo}.a.com"} {
+		if got := line(`{"host": "` + host + `", "pathPrefix": "/"}`); !strings.Contains(got, "https://"+host+"/") {
+			t.Errorf("%s: %q", host, got)
+		}
+	}
+	items := ruleItems([]any{"r", "r", "r"})
+	if len(items) != 3 || items[1].Key == items[2].Key {
+		t.Errorf("a rule three times: %+v", items)
 	}
 }

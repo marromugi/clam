@@ -119,14 +119,15 @@ func ruleLine(v any) string {
 		delete(rest, "methods")
 	}
 	scheme := "https"
-	if s, ok := r["scheme"].(string); ok {
+	if s, ok := r["scheme"].(string); ok && (s == "http" || s == "https") {
 		scheme = s
 		delete(rest, "scheme")
 	}
 	host, hasHost := r["host"].(string)
 	path, hasPath := r["pathPrefix"].(string)
-	// A host that is not a bare name would read as part of the path.
-	if hasHost && !hostLike.MatchString(host) {
+	// Joined, a host that is not a bare name, or a path that does not start
+	// with /, would read as another URL.
+	if hasHost && !hostLike.MatchString(host) || hasPath && !strings.HasPrefix(path, "/") {
 		hasHost = false
 	}
 	if hasHost && hasPath {

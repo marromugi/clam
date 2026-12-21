@@ -124,11 +124,26 @@ var removed = map[string]string{
 // "" when there is no one command.
 func insteadOf(args []string) string {
 	if len(args) >= 3 && args[0] == "mcp" && args[1] == "login" {
-		words := []string{"clam login mcp"}
-		for _, a := range append(args[len(args)-1:], args[2:len(args)-1]...) {
-			words = append(words, shellQuote(a))
+		// Its one flag, -config, takes a value; the word left is the server.
+		var server string
+		var opts []string
+		for rest := args[2:]; len(rest) > 0; rest = rest[1:] {
+			switch a := rest[0]; {
+			case strings.HasPrefix(a, "-") && !strings.Contains(a, "=") && len(rest) > 1:
+				opts = append(opts, shellQuote(a), shellQuote(rest[1]))
+				rest = rest[1:]
+			case strings.HasPrefix(a, "-"):
+				opts = append(opts, shellQuote(a))
+			case server == "":
+				server = shellQuote(a)
+			default:
+				return ""
+			}
 		}
-		return strings.Join(words, " ")
+		if server == "" {
+			return ""
+		}
+		return strings.Join(append([]string{"clam login mcp", server}, opts...), " ")
 	}
 	if len(args) < 3 || args[0] != "key" {
 		return ""

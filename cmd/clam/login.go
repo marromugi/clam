@@ -661,7 +661,7 @@ func approvalLine(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	state, _, err := approvalOf(s, e)
+	state, _, unread, err := approvalOf(s, e)
 	if err != nil {
 		return "", err
 	}
@@ -673,7 +673,7 @@ func approvalLine(path string) (string, error) {
 	case changed:
 		return "clam.json: " + path + " (changed since it was approved: " + retry + ")", nil
 	case unreadable:
-		return "clam.json: " + path + " (its record of approval does not read: " + retry + ")", nil
+		return "clam.json: " + path + " (its record of approval does not read, " + unread.Error() + ": " + retry + ")", nil
 	}
 	return "clam.json: " + path + " (not approved: " + retry + ")", nil
 }
@@ -778,7 +778,10 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 			out = append(out, s)
 		case r.key != nil:
 			fix := "clam login mcp " + r.Name
-			if r.key.Env != "" {
+			switch {
+			case r.key.Env != "" && keychain.Name(r.key.Name) != nil:
+				fix = "export " + r.key.Env + "=…"
+			case r.key.Env != "":
 				fix = "export " + r.key.Env + "=…, or clam login mcp " + r.Name
 			}
 			out = append(out, key("mcp", r.Name, *r.key, fix))

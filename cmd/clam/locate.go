@@ -98,9 +98,10 @@ var git = func(dir, no string, args ...string) (out string, ok bool, err error) 
 	}
 	cmd := exec.Command(path, append([]string{"-C", dir}, args...)...)
 	// Only dir says which checkout: GIT_DIR and the like in clam's own
-	// environment, as in a git hook, would name another.
+	// environment, as in a git hook, would name another. The rest, such as
+	// GIT_CONFIG_*, apply as they do to the user's own git.
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
+		if name, _, _ := strings.Cut(kv, "="); !checkoutVars[name] {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -118,6 +119,14 @@ var git = func(dir, no string, args ...string) (out string, ok bool, err error) 
 	return strings.TrimSpace(stdout.String()), true, nil
 }
 
+// checkoutVars are the variables by which git is told a checkout other than
+// the folder it is in.
+var checkoutVars = map[string]bool{
+	"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_COMMON_DIR": true, "GIT_INDEX_FILE": true,
+	"GIT_OBJECT_DIRECTORY": true, "GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_IMPLICIT_WORK_TREE": true, "GIT_PREFIX": true,
+}
+
 // gitInstalled reports whether git at path is git: macOS's /usr/bin/git is
 // a stub until the Command Line Tools are installed, and running it offers to
 // install them.
@@ -125,8 +134,11 @@ func gitInstalled(path string) bool {
 	if path != "/usr/bin/git" {
 		return true
 	}
-	return exec.Command("/usr/bin/xcode-select", "-p").Run() == nil
+	return toolsInstalled()
 }
+
+// toolsInstalled reports whether the Command Line Tools are installed.
+var toolsInstalled = func() bool { return exec.Command("/usr/bin/xcode-select", "-p").Run() == nil }
 
 // repoConfigPath is the clam.json for -repo name, as locate.path says, run in
 // cwd.

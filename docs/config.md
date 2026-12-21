@@ -8,7 +8,7 @@
 
 1. `-config file` があればそのファイル。`-config ''` なら読まない。
 2. `-dir folder` があれば `folder/clam.json`。
-3. `-repo name` があれば、今いる git のチェックアウトの origin（`git remote get-url origin`、git が取ってくる先）が `name` のリポジトリ（`clam.json` の `repo` のホストで比べる）のときだけ、その一番上の `clam.json`、なければ `./clam.json`。origin が別のリポジトリ、origin がない、チェックアウトの外、のどれかで読むはずの `clam.json` があれば、理由を言って失敗する。
+3. `-repo name` があれば、今いる git のチェックアウトの origin（`git remote get-url origin`、git が取ってくる先）が `name` のリポジトリ（`clam.json` の `repo` のホストで比べる）のときだけ、その一番上の `clam.json`、なければ `./clam.json`。origin が別のリポジトリ、origin がない、チェックアウトの外、のどれかで読むはずの `clam.json` があれば、理由を言って失敗する。チェックアウトはフォルダだけで決め、`GIT_DIR`、`GIT_WORK_TREE` などのチェックアウトを指す変数は git に渡さない。Command Line Tools のない Mac の `/usr/bin/git` は git がないものとして扱う。
 4. それ以外は `./clam.json`。
 5. 2〜4 のファイルがなければ `clam.json` なしで動く。`clam run` は `image` が要るので失敗する。
 
@@ -197,7 +197,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 ファイルを読む時に拒否され、エラーの頭にファイルのパスが付くもの:
 
 - 知らないフィールド、2 つ目の JSON 値
-- 1 つのオブジェクトに同じキーが 2 つある。フィールドは大文字小文字（Unicode の畳み込み）だけ違うものも同じキーと見る。Go は最後の 1 つだけを読むため。`env` と `mcpServers` の名前は書いたとおりに区別する
+- 1 つのオブジェクトに同じキーが 2 つある。フィールドは大文字小文字（Unicode の畳み込み）だけ違うものも同じキーと見る。Go は最後の 1 つだけを読むため。`env` と `mcpServers` の中の名前は書いたとおりに区別する
 - `image` がない（`clam run` の時）
 - `rules` に `sender` を書いた
 - `presets` に知らない名前がある。`{repo}` を使う preset で `-repo` がないか、`github.com` の GitHub のものでない
