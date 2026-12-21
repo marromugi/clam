@@ -16,7 +16,7 @@ func TestStartCheckImage(t *testing.T) {
 	var got map[string]string
 	_, err := Start(context.Background(), b, Spec{Name: "s", Image: "i", Command: []string{"true"}, AuditPath: "a",
 		CheckImage: func(l map[string]string) error { got = l; return errors.New("lacks x") }})
-	if err == nil || err.Error() != "image i: lacks x" || got["a"] != "b" {
+	if err == nil || err.Error() != "image i: lacks x" || got["a"] != "b" || b.read != "i" {
 		t.Errorf("got %v, labels %v", err, got)
 	}
 	if len(b.vols) != 0 {

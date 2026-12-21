@@ -27,6 +27,10 @@ func TestCheckImage(t *testing.T) {
 	if err := spec.CheckImage(map[string]string{Label: "gh"}); err == nil || !strings.Contains(err.Error(), "not glab") {
 		t.Errorf("lacking glab: %v", err)
 	}
+	want = `its clam.tools label names "x", not glab gh: make it from images/ with --build-arg TOOLS="x glab gh", or name glab gh in that label of your own Dockerfile`
+	if err := spec.CheckImage(map[string]string{Label: "x"}); err == nil || err.Error() != want {
+		t.Errorf("lacking both: %v", err)
+	}
 	// An image made without the label, as `container commit` makes one.
 	if err := spec.CheckImage(nil); err == nil {
 		t.Error("no label, yet both taken as there")

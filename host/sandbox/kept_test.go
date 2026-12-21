@@ -23,9 +23,12 @@ type volumes struct {
 	// labels are every image's, unless labelsErr is set.
 	labels    map[string]string
 	labelsErr error
+	// read is the image ImageLabels was last asked for.
+	read string
 }
 
-func (v *volumes) ImageLabels(context.Context, string) (map[string]string, error) {
+func (v *volumes) ImageLabels(_ context.Context, image string) (map[string]string, error) {
+	v.read = image
 	return v.labels, v.labelsErr
 }
 

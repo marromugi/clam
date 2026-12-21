@@ -4,6 +4,7 @@
 package tool
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,25 +28,39 @@ type Tool struct {
 }
 
 // Apply lets spec's agent run t, with key as its credential's value, and has
-// the sandbox start only from an image whose Label names t.
+// the sandbox start only from an image whose Label names t, with the tools
+// applied before it.
 func (t Tool) Apply(spec *sandbox.Spec, key string) error {
 	before := spec.CheckImage
 	spec.CheckImage = func(labels map[string]string) error {
+		var lacking *lacks
 		if before != nil {
-			if err := before(labels); err != nil {
+			if err := before(labels); !errors.As(err, &lacking) && err != nil {
 				return err
 			}
 		}
-		return t.check(labels)
+		if !slices.Contains(strings.Fields(labels[Label]), t.Name) {
+			if lacking == nil {
+				lacking = &lacks{label: labels[Label]}
+			}
+			lacking.tools = append(lacking.tools, t.Name)
+		}
+		if lacking == nil {
+			return nil
+		}
+		return lacking
 	}
 	return t.Use(spec, key)
 }
 
-func (t Tool) check(labels map[string]string) error {
-	has := strings.Fields(labels[Label])
-	if slices.Contains(has, t.Name) {
-		return nil
-	}
+// lacks is an image whose Label, label, does not name tools.
+type lacks struct {
+	label string
+	tools []string
+}
+
+func (l *lacks) Error() string {
+	names := strings.Join(l.tools, " ")
 	return fmt.Errorf("its %s label names %q, not %s: make it from images/ with --build-arg TOOLS=%q, or name %[3]s in that label of your own Dockerfile",
-		Label, labels[Label], t.Name, strings.Join(append(has, t.Name), " "))
+		Label, l.label, names, strings.Join(append(strings.Fields(l.label), l.tools...), " ")).Error()
 }

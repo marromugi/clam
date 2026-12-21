@@ -192,8 +192,8 @@ func (b *Backend) ImageLabels(ctx context.Context, image string) (map[string]str
 	if err != nil {
 		// `container run` fetches an image this machine does not have; so
 		// does this, before it reads one.
-		if _, err := run(ctx, "image", "pull", "--progress", "none", image); err != nil {
-			return nil, err
+		if _, pullErr := run(ctx, "image", "pull", "--progress", "none", image); pullErr != nil {
+			return nil, fmt.Errorf("%w; fetching it: %w", err, pullErr)
 		}
 		if out, err = run(ctx, "image", "inspect", image); err != nil {
 			return nil, err

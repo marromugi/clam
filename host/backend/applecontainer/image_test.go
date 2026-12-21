@@ -69,6 +69,13 @@ func TestImageLabels(t *testing.T) {
 		t.Errorf("built: %v, %v", labels, err)
 	}
 
+	// One that is nowhere: why it is not here is kept, with why it was not
+	// fetched.
+	nowhere := fmt.Sprintf("clam-labels-nowhere-%d:1", time.Now().UnixNano())
+	if _, err := b.ImageLabels(ctx, nowhere); err == nil || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), "; fetching it: ") {
+		t.Errorf("nowhere: %v", err)
+	}
+
 	const absent = "docker.io/library/busybox:1.36.1"
 	if _, err := run(ctx, "image", "inspect", absent); err == nil {
 		t.Skipf("%s is here already", absent)
