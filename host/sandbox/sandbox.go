@@ -132,7 +132,7 @@ func readOnlyFrom(i int) string { return fmt.Sprintf("ro-%d", i) }
 
 // write writes d's files below dir.
 func (d ReadOnlyDir) write(dir string) error {
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	if err := mkdirAll(dir); err != nil {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(d.Files)) {
@@ -140,7 +140,7 @@ func (d ReadOnlyDir) write(dir string) error {
 			return fmt.Errorf("read-only folder %s: file %q: want a path inside it", d.Path, name)
 		}
 		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := mkdirAll(filepath.Dir(path)); err != nil {
 			return err
 		}
 		mode := fs.FileMode(0o644)
@@ -150,8 +150,28 @@ func (d ReadOnlyDir) write(dir string) error {
 		if err := os.WriteFile(path, d.Files[name].Data, mode); err != nil {
 			return err
 		}
+		// CopyIn keeps modes, and the agent's uid reads them whatever this
+		// process's umask took off.
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// mkdirAll makes dir and its missing parents with mode 0755, whatever the
+// umask.
+func mkdirAll(dir string) error {
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return nil
+	}
+	if err := mkdirAll(filepath.Dir(dir)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o755)
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).

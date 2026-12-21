@@ -63,7 +63,8 @@ func TestUserConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(home, "settings.json"), `{"model": "opus", "apiKeyHelper": "get-key", "hooks": {"Stop": []}, "statusLine": {"type": "command"},
-		"enabledPlugins": {}, "env": {"LANG": "C", "ANTHROPIC_API_KEY": "sk-real", "CLAUDE_CODE_USE_VERTEX": "1", "VERTEX_REGION_CLAUDE_HAIKU_4_5": "us"}}`, 0o644)
+		"enabledPlugins": {}, "permissions": {"allow": ["Bash"], "disableBypassPermissionsMode": "disable"},
+		"env": {"LANG": "C", "ANTHROPIC_API_KEY": "sk-real", "AWS_BEARER_TOKEN_BEDROCK": "tok", "CLAUDE_CODE_USE_VERTEX": "1", "VERTEX_REGION_CLAUDE_HAIKU_4_5": "us"}}`, 0o644)
 	files, err := UserConfig(home)
 	if err != nil {
 		t.Fatal(err)
@@ -86,8 +87,9 @@ func TestUserConfig(t *testing.T) {
 	if err := json.Unmarshal(files["settings.json"].Data, &settings); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]any{"model": "opus", "env": map[string]any{"LANG": "C"}}; !reflect.DeepEqual(settings, want) {
-		t.Errorf("settings %v, want %v", settings, want)
+	wantSettings := map[string]any{"model": "opus", "env": map[string]any{"LANG": "C"}, "permissions": map[string]any{"allow": []any{"Bash"}}}
+	if !reflect.DeepEqual(settings, wantSettings) {
+		t.Errorf("settings %v, want %v", settings, wantSettings)
 	}
 	if files, err := UserConfig(filepath.Join(dir, "none")); err != nil || len(files) != 0 {
 		t.Errorf("no ~/.claude: %v, %v", files, err)

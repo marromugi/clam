@@ -60,6 +60,7 @@ func TestGatewayWhere(t *testing.T) {
 		"http://llm.corp.test", "https://llm.corp.test:8443", "https://u:p@llm.corp.test", "https://llm.corp.test/a?b=c",
 		"https://llm.corp.test/a#b", "https://LLM.corp.test", "https://10.0.0.5", "https://llm", "https://api.anthropic.com",
 		"https://llm.corp.test/a%2fb", "https://llm.corp.test//a", "https://llm.corp.test/a/../b", "llm.corp.test", "", "https:llm.corp.test",
+		"https://llm.corp.test/?", "https://llm.corp.test#", "https://llm.corp.test//", "https://llm.corp.test/a//",
 	} {
 		if _, _, err := (Gateway{BaseURL: url}).Where(); err == nil {
 			t.Errorf("%s: taken", url)

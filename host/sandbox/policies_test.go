@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"clam/policy"
@@ -30,12 +31,13 @@ func TestPoliciesReadOnly(t *testing.T) {
 // A read-only folder is written with its files' modes, below folders made
 // for them; a name outside it is refused.
 func TestReadOnlyDirWrite(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077))
 	dir := filepath.Join(t.TempDir(), "ro-0")
 	d := ReadOnlyDir{Path: "/etc/x", Files: map[string]File{"a.json": {Data: []byte("{}")}, "skills/s/run.sh": {Data: []byte("#!/bin/sh"), Exec: true}}}
 	if err := d.write(dir); err != nil {
 		t.Fatal(err)
 	}
-	for name, mode := range map[string]os.FileMode{"a.json": 0o644, "skills/s/run.sh": 0o755} {
+	for name, mode := range map[string]os.FileMode{".": 0o755, "skills/s": 0o755, "a.json": 0o644, "skills/s/run.sh": 0o755} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || info.Mode().Perm() != mode {
 			t.Errorf("%s: %v, %v", name, info, err)

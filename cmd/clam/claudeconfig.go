@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"clam/host/credential"
@@ -98,8 +100,8 @@ func (c claudeConfig) check() error {
 	if _, _, err := (anthropic.Gateway{BaseURL: g.BaseURL}).Where(); err != nil {
 		return fmt.Errorf("provider: %w", err)
 	}
-	if g.Header != "" && !headerName.MatchString(g.Header) {
-		return fmt.Errorf("provider: header %q: want a header's name", g.Header)
+	if g.Header != "" && (!headerName.MatchString(g.Header) || slices.Contains(framingHeaders, strings.ToLower(g.Header))) {
+		return fmt.Errorf("provider: header %q: want a header's name, other than one that frames the request", g.Header)
 	}
 	t := g.Token
 	switch {
@@ -118,6 +120,9 @@ func (c claudeConfig) check() error {
 	}
 	return nil
 }
+
+// framingHeaders are headers HTTP itself sets, which cannot hold a token.
+var framingHeaders = []string{"connection", "content-length", "host", "te", "trailer", "transfer-encoding", "upgrade"}
 
 // headerName is a header's name, as a credential's header has to be.
 var headerName = regexp.MustCompile(policy.HeaderNamePattern)

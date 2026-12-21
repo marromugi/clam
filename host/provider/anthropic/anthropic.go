@@ -126,7 +126,7 @@ func (g Gateway) Where() (name, base string, err error) {
 	switch {
 	case err != nil:
 		return "", "", fmt.Errorf("baseUrl: %w", err)
-	case u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "":
+	case u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(g.BaseURL, "#") || u.Opaque != "":
 		return "", "", fmt.Errorf("baseUrl %q: want https://host/path, with no port, user, query or fragment", g.BaseURL)
 	case !policy.HostName(u.Hostname()):
 		return "", "", fmt.Errorf("baseUrl %q: want a host name in lower case", g.BaseURL)
@@ -136,7 +136,7 @@ func (g Gateway) Where() (name, base string, err error) {
 		return "", "", fmt.Errorf("baseUrl %q: want a path with no escapes", g.BaseURL)
 	}
 	base = strings.TrimSuffix(u.Path, "/")
-	if base != "" && path.Clean(base) != base {
+	if base != "" && path.Clean(base) != base || strings.HasSuffix(u.Path, "//") {
 		return "", "", fmt.Errorf("baseUrl %q: want a clean path", g.BaseURL)
 	}
 	return u.Hostname(), base, nil

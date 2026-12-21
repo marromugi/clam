@@ -98,6 +98,7 @@ func TestClaudeGatewayRefused(t *testing.T) {
 		"nothing kept":      {gw(`{"from": "keychain"}`), noHelper, "claude-gateway"},
 		"a failing command": {gw(`{"from": "command", "command": "exit 3"}`), noHelper, "the gateway's token command"},
 		"-key-helper":       {gw(`{"fromEnv": "T"}`), keyHelper{Flag: "get-key", Find: noHelper.Find}, "-key-helper"},
+		"header Host":       {`{"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "header": "Host", "token": {"fromEnv": "T"}}}`, noHelper, "frames the request"},
 	} {
 		path := claudeConfigFile(t, c.config)
 		ks := keysFrom(map[string]string{"T": "t"}, nil, func(k credential.Key) (string, error) { return "", errors.New("asked for " + k.Name) })

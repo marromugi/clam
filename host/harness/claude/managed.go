@@ -77,6 +77,11 @@ func teamSettings(team []byte, env map[string]string) ([]byte, error) {
 			return nil, fmt.Errorf("managed settings: env: %w", err)
 		}
 	}
+	for _, name := range hostOnlyEnv {
+		if _, ok := set[name]; ok {
+			return nil, fmt.Errorf("managed settings: env: %s: a credential, which stays in the gateway VM", name)
+		}
+	}
 	var replaced []string
 	for name, value := range env {
 		if _, ok := set[name]; ok {

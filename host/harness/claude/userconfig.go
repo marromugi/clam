@@ -41,7 +41,11 @@ var hostOnly = append([]string{
 
 // hostOnlyEnv are variables of a user's settings env clam sets itself, or
 // that hold a credential, which stays on the host.
-var hostOnlyEnv = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"}
+var hostOnlyEnv = []string{
+	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS",
+	"ANTHROPIC_FOUNDRY_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+}
 
 // UserConfig is what is copied of dir, the host's ~/.claude, into the
 // agent's: each of userConfigNames that dir has, links followed, its
@@ -140,7 +144,8 @@ func ReadAtMost(path string, max int) ([]byte, error) {
 }
 
 // userSettings is a user's settings.json without hostOnly, and without
-// hostOnlyEnv and clam's own variables in its env.
+// hostOnlyEnv and clam's own variables in its env, and without
+// permissions.disableBypassPermissionsMode, as managed settings are.
 func userSettings(b []byte) ([]byte, error) {
 	settings, err := jsonObject(b)
 	if err != nil {
@@ -148,6 +153,16 @@ func userSettings(b []byte) ([]byte, error) {
 	}
 	for _, k := range hostOnly {
 		delete(settings, k)
+	}
+	if raw, ok := settings["permissions"]; ok {
+		p, err := jsonObject(raw)
+		if err != nil {
+			return nil, fmt.Errorf("permissions: %w", err)
+		}
+		delete(p, "disableBypassPermissionsMode")
+		if settings["permissions"], err = json.Marshal(p); err != nil {
+			return nil, err
+		}
 	}
 	if raw, ok := settings["env"]; ok {
 		env, err := jsonObject(raw)

@@ -91,8 +91,12 @@ func prepareRoot(r Root, uid, gid int) error {
 		if !info.IsDir() {
 			return fmt.Errorf("bind from %q: not a folder", b.From)
 		}
-		if _, err := os.Stat(b.To[:strings.LastIndex(b.To, "/")]); err != nil {
+		top, err := os.Lstat(filepath.Dir(b.To))
+		if err != nil {
 			return fmt.Errorf("bind to %q: %w", b.To, err)
+		}
+		if !top.IsDir() {
+			return fmt.Errorf("bind to %q: %s is no folder: %s", b.To, filepath.Dir(b.To), top.Mode().Type())
 		}
 	}
 	if err := os.MkdirAll(LayerRoot, 0o700); err != nil {

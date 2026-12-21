@@ -58,6 +58,8 @@ func TestTeamSettingsRefused(t *testing.T) {
 		"env not an object":      `{"env": ["A=1"]}`,
 		"env null":               `{"env": null}`,
 		"permissions null":       `{"permissions": null}`,
+		"a key in env":           `{"env": {"ANTHROPIC_API_KEY": "sk-team"}}`,
+		"a token in env":         `{"env": {"AWS_BEARER_TOKEN_BEDROCK": "t"}}`,
 	} {
 		if _, err := teamSettings([]byte(team), env(nil)); err == nil || strings.Contains(err.Error(), "<nil>") {
 			t.Errorf("%s: %v", name, err)
