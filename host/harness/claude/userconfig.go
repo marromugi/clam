@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -79,10 +80,14 @@ func (t *taker) take(path, name string, depth int) error {
 	case err != nil:
 		return err
 	case info.Mode().IsRegular():
-		if len(t.files) >= maxUserConfigFiles || t.bytes+int(info.Size()) > maxUserConfigBytes {
-			return fmt.Errorf("more than %d files or %d MiB: too much to copy into the sandbox", maxUserConfigFiles, maxUserConfigBytes>>20)
+		tooMuch := fmt.Errorf("more than %d files or %d MiB: too much to copy into the sandbox", maxUserConfigFiles, maxUserConfigBytes>>20)
+		if len(t.files) >= maxUserConfigFiles {
+			return tooMuch
 		}
-		b, err := os.ReadFile(path)
+		b, err := readAtMost(path, maxUserConfigBytes-t.bytes)
+		if errors.Is(err, errTooBig) {
+			return tooMuch
+		}
 		if err != nil {
 			return err
 		}
@@ -104,20 +109,50 @@ func (t *taker) take(path, name string, depth int) error {
 	return nil
 }
 
+// errTooBig is ReadAtMost's error for a file over its bound.
+var errTooBig = errors.New("too big")
+
+// readAtMost is the file at path, or errTooBig when it has more than max
+// bytes.
+func readAtMost(path string, max int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > max {
+		return nil, errTooBig
+	}
+	return b, nil
+}
+
+// ReadAtMost is the file at path, refused over max bytes.
+func ReadAtMost(path string, max int) ([]byte, error) {
+	b, err := readAtMost(path, max)
+	if errors.Is(err, errTooBig) {
+		return nil, fmt.Errorf("%s: more than %d KiB", path, max>>10)
+	}
+	return b, err
+}
+
 // userSettings is a user's settings.json without hostOnly, and without
 // hostOnlyEnv and clam's own variables in its env.
 func userSettings(b []byte) ([]byte, error) {
-	var settings map[string]json.RawMessage
-	if err := json.Unmarshal(b, &settings); err != nil || settings == nil {
-		return nil, fmt.Errorf("want a JSON object: %v", err)
+	settings, err := jsonObject(b)
+	if err != nil {
+		return nil, err
 	}
 	for _, k := range hostOnly {
 		delete(settings, k)
 	}
 	if raw, ok := settings["env"]; ok {
-		var env map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &env); err != nil || env == nil {
-			return nil, fmt.Errorf("env: want an object: %v", err)
+		env, err := jsonObject(raw)
+		if err != nil {
+			return nil, fmt.Errorf("env: %w", err)
 		}
 		for name := range env {
 			if clamEnv(name) || strings.HasPrefix(name, "VERTEX_REGION_CLAUDE_") {

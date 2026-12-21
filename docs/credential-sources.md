@@ -46,7 +46,7 @@ type Source interface {
 | --- | --- | --- | --- |
 | 固定 | clam の環境変数、なければキーチェーン（`credential.Keys`） | しない | `credential.Static` |
 | clam の OAuth | キーチェーンに置いたトークン。refresh token で更新し、だめならブラウザで承認 | する | `oauth.Keeper` |
-| ホストのコマンド | ホストで動かすコマンドの出力 | する | Claude Code の apiKeyHelper（`claude.Helper`）、`git credential fill`（`credential.GitCredential`） |
+| ホストのコマンド | ホストで動かすコマンドの出力 | する | Claude Code の apiKeyHelper と API ゲートウェイのトークンのコマンド（`claude.Helper`）、`git credential fill`（`credential.GitCredential`） |
 
 固定の値は拒まれても新しくならないので、`Get` に `refused` として自分の値を渡されたらエラーを返す。
 
@@ -65,7 +65,7 @@ type Source interface {
 
 ゲートウェイとのやりとりは `credential.Renew` が、サンドボックス 1 つにつき 1 本で受け持つ。
 
-- 更新されるすべての資格情報（`credential.Renewed`。資格情報の名前、`Renewer`、最初の値）をまとめて受け取る。設定から作るものは `sandbox.Spec.Renew` に入れ、`clam` はサンドボックスが動き出したら、それに apiKeyHelper の鍵を足して `credential.Renew` を 1 本動かす。拒まれた名前を聞くのはこの 1 本だけなので、出どころの種類が増えても 1 本のまま。
+- 更新されるすべての資格情報（`credential.Renewed`。資格情報の名前、`Renewer`、最初の値）をまとめて受け取る。どれも `sandbox.Spec.Renew` に入れ（apiKeyHelper の鍵も）、`clam` はサンドボックスが動き出したら `credential.Renew` を 1 本動かす。拒まれた名前を聞くのはこの 1 本だけなので、出どころの種類が増えても 1 本のまま。
 - 新しい値は制御ストリームで渡す（`sandbox.GiveSecret`）。ゲートウェイは受け取りを監査の記録に残してから使う。残せなければ使わない（`docs/audit-log.md`）。
 - 拒まれた名前を聞く（`sandbox.Refused`）。ゲートウェイが言うのは名前と、拒まれた値がその名前で何番目に受け取った値か（`ControlReply.Given`）だけ。番号は値が変わった時だけ増え、同じ値をもう一度渡しても変わらない。番号はホストが渡したものを数えたもので、秘密でもエージェントの言ったことでもない。ゲートウェイは、もう置き換えられた値の拒否は言わない。渡すたびにゲートウェイは番号を返すので、ホストは最後に渡した値の拒否かどうかがわかる。ホストはそのサンドボックスに渡した資格情報の名前にだけ応じる。知らない名前は 1 度だけログに書き、何もしない。聞くのは 1 秒に 1 回まで。
 

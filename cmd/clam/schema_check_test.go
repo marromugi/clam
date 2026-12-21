@@ -108,7 +108,6 @@ func TestSchemaExamples(t *testing.T) {
 		"an API that makes secrets":    `{"gcloud": {"apis": ["iamcredentials"]}}`,
 		"an API as a host":             `{"gcloud": {"apis": ["storage.googleapis.com"]}}`,
 		"an API twice":                 `{"gcloud": {"apis": ["storage", "storage"]}}`,
-		"credential's drop":            `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "drop": ["Authorization"]}]}`,
 		"provider of no type":          `{"claude": {"provider": {"baseUrl": "https://llm.corp.test"}}}`,
 		"provider of a type unknown":   `{"claude": {"provider": {"type": "vertex", "project": "p", "region": "global"}}}`,
 		"anthropic with a baseUrl":     `{"claude": {"provider": {"type": "anthropic", "baseUrl": "https://llm.corp.test"}}}`,

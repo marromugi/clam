@@ -57,9 +57,10 @@ func TestTeamSettingsRefused(t *testing.T) {
 		"permissions not object": `{"permissions": "all"}`,
 		"env not an object":      `{"env": ["A=1"]}`,
 		"env null":               `{"env": null}`,
+		"permissions null":       `{"permissions": null}`,
 	} {
-		if _, err := teamSettings([]byte(team), env(nil)); err == nil {
-			t.Errorf("%s: taken", name)
+		if _, err := teamSettings([]byte(team), env(nil)); err == nil || strings.Contains(err.Error(), "<nil>") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

@@ -56,7 +56,7 @@ clam schema > clam.schema.json
 | --- | --- | --- | --- |
 | `$schema` | 文字列 | なし | エディタが使う JSON Schema。clam は読み飛ばす |
 | `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam antigravity` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
-| `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない |
+| `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない。`clam claude` では、clam が Claude Code に決める変数（`ANTHROPIC_BASE_URL`、`CLAUDE_CODE_USE_VERTEX` など）と鍵の代わりの値の変数（`ANTHROPIC_API_KEY` など）は書けない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |
 | `memoryMiB` | 整数 | 4096 | エージェントのメモリの上限 |
 | `repo.host` | 文字列 | `github.com`（`kind` が `gitlab` なら `gitlab.com`） | `-repo` のリポジトリがあるホスト。小文字で、ポートは書けない |
@@ -273,5 +273,6 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - 1 つの資格情報を 2 つの送り主の rule が使う
 - 資格情報の値が、エージェントや MCP サーバーのコマンド・環境変数に含まれている
 - `claude.managedSettings` が JSON のオブジェクトでない、資格情報を取るコマンドの設定か `permissions.disableBypassPermissionsMode` がある、ファイルが無いか 1 MiB を超える（`clam claude` の時）
+- `clam claude` で、`env` に clam が Claude Code に決める変数か鍵の代わりの値の変数がある
 - `~/.claude` から写すものが 10000 ファイルか 64 MiB を超える、リンクが輪になっている、`settings.json` が JSON のオブジェクトでない（`clam claude` の時）
 - `tools` があり、イメージの `clam.tools` ラベルがその tool を名指ししていない（このマシンに無いイメージは先に取ってきてから読む）。VM を始める前に止まる

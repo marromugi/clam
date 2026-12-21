@@ -19,11 +19,11 @@
 
 `claude.provider` は `cmd/clam/config.go` の `union` と `readKind` で読む。種類のフィールドしか書けず、スキーマ（`cmd/clam/schema/clam.schema.json`）にも `type` ごとに出る。
 
-`clam claude` が読む clam.json は `docs/team-config.md` の「clam.json の場所」の順で選ぶ（`-config`、`-dir` なら `<folder>/clam.json`、それ以外は `./clam.json`）。読んだ clam.json は承認（`clam approve`）を通る。
+`clam claude` は `-config` で名指した clam.json だけを読む。`-config` なしで見つけることと承認は、`claude/login-design-7d27d3` の `docs/team-config.md` と一緒に入る。
 
 ### `"type": "anthropic"`
 
-今の動きそのもの。Claude API（`api.anthropic.com`）に、API キー、プランのトークン、または apiKeyHelper の鍵で届く。鍵を選ぶ順（`-key-helper`、`ANTHROPIC_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーン、managed settings と `~/.claude/settings.json` の apiKeyHelper）は変えない。フィールドはない。
+Claude API（`api.anthropic.com`）に、API キー、apiKeyHelper の鍵、またはプランのトークンで届く。鍵を選ぶ順は README の「Claude Code」のとおり（`-key-helper`、`ANTHROPIC_API_KEY`、managed settings と `~/.claude/settings.json` の apiKeyHelper、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーン）。フィールドはない。
 
 ```json
 {"claude": {"provider": {"type": "anthropic"}}}
@@ -84,7 +84,7 @@
 | ゲートウェイが足すもの | x-api-key、Bearer、または両方 | `header` に本物の値 |
 | rule | Messages API、`/api/claude_code/settings` と `policy_limits` の GET | 下の「gateway の rule」 |
 
-どの種類でも次も入れる。今の `spec.Env` にあるもの。
+どの種類でも次も入れる。
 
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
 - `DISABLE_UPDATES=1`
@@ -94,7 +94,7 @@
 
 `ANTHROPIC_API_KEY` を使うときは、今と同じく `~/.claude.json` の `customApiKeyResponses` で代わりの値を承認済みにしておく。`ANTHROPIC_AUTH_TOKEN` には承認の確認がない。
 
-`--disallowedTools WebSearch,WebFetch` は今のまま両方の種類に付ける。
+`--disallowedTools WebSearch,WebFetch` は両方の種類に付ける。
 
 ### gateway の rule
 
@@ -146,7 +146,7 @@ clam.json の `env`（エージェントのプロセスの環境）に clam の�
 
 ### 読み取り専用の入れ子のマウント
 
-今の `confine.Root.ReadOnly` は最上位のフォルダしか取らない。`/etc` は overlay で、upper の中のフォルダの写しはすべてエージェントの uid が持つ（`prepareLayer`）。だから `/etc/claude-code` をただ置いただけでは、エージェントが名前を変えたり消したりして、自分の `managed-settings.json` を置ける。
+`confine.Root.ReadOnly` は最上位のフォルダしか取らない。`/etc` は overlay で、upper の中のフォルダの写しはすべてエージェントの uid が持つ（`prepareLayer`）。だから `/etc/claude-code` をただ置いただけでは、エージェントが名前を変えたり消したりして、自分の `managed-settings.json` を置ける。
 
 `confine.Root.Binds` で、入れ子のフォルダを読み取り専用で見せる。
 
@@ -253,7 +253,7 @@ type ReadOnlyDir struct {
 
 | 置き場所 | 1 つの仕事 |
 | --- | --- |
-| `host/provider/anthropic` | Claude API と、Messages API の形で話す会社のゲートウェイへの rule と資格情報。今の `Key` と、新しい `Gateway{BaseURL, Header}` |
+| `host/provider/anthropic` | Claude API と、Messages API の形で話す会社のゲートウェイへの rule と資格情報。`Key` と `Gateway` |
 | `host/harness/claude` | Claude Code を動かすこと。provider から VM の環境変数と代わりの値を決める、managed settings を作る、`~/.claude` の写しを作る、コマンドを組む |
 | `cmd/clam` | clam.json の `claude` を読み、`union` で provider を選び、スキーマに出す |
 | `host/sandbox` | `Spec.ReadOnly` を VM に渡す |
@@ -324,7 +324,7 @@ Vertex のホストを `modelAPIHosts` から外し、どの rule や grant で�
 
 ### トークン
 
-ホストで `gcloud config config-helper --format=json` を動かし、`credential.access_token` を値、`credential.token_expiry` を期限とする。`credential-sources.md` の「ホストのコマンド」の出どころで、期限が分かるので、期限の前に取り直す。gcloud は今のアカウントを使う。
+ホストで `gcloud config config-helper --format=json` を動かし、`credential.access_token` を値、`credential.token_expiry` を期限とする。`credential-sources.md` の「ホストのコマンド」の出どころで、期限が分かるので、期限の前に取り直す。gcloud はその時のアカウントを使う。
 
 ### 最初に確かめること
 
@@ -351,7 +351,7 @@ Vertex のホストを `modelAPIHosts` から外し、どの rule や grant で�
 
 code.claude.com で確かめた。次は文書から確かめられなかったので、VM テストと手での確認で見る。
 
-- apiKeyHelper の出力が `/v1/messages` でどのヘッダに入るか（今の実装は両方に付ける）。
+- apiKeyHelper の出力が `/v1/messages` でどのヘッダに入るか（clam は両方に付ける）。
 - gateway の種類で、`/api/claude_code/settings` のようなパスを `ANTHROPIC_BASE_URL` の下に取りに行くか。行けば rule がないので拒まれ、監査の記録に残る。
 - settings の `env` に `""` を入れたとき、Claude Code がそれを「ない」と同じに扱うか。文書は、シェルの `CLAUDE_CODE_USE_VERTEX` を消す方法としてだけ書いている。
 - fast mode の確認は、ゲートウェイの種類でも `api.anthropic.com` に行くと文書にある。gateway の種類では rule がないので拒まれる。それで Claude Code が困らないか。

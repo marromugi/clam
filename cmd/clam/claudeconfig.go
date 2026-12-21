@@ -209,6 +209,7 @@ func (c claudeConfig) files(cl *claude.Claude, dir string, getenv func(string) s
 	}
 	home := claude.ConfigDir(getenv)
 	if !filepath.IsAbs(home) {
+		say.Warn("~/.claude not copied: no HOME or CLAUDE_CONFIG_DIR that is an absolute path")
 		return nil
 	}
 	cl.UserConfig, err = claude.UserConfig(home)
@@ -231,8 +232,8 @@ func readTeamFile(dir string, name *string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxTeamFile {
-		return nil, fmt.Errorf("%s: want a file of at most %d KiB", path, maxTeamFile>>10)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: want a file", path)
 	}
-	return os.ReadFile(path)
+	return claude.ReadAtMost(path, maxTeamFile)
 }

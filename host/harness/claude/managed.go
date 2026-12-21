@@ -34,13 +34,26 @@ func managedFiles(team, claudeMd []byte, env map[string]string) (map[string]sand
 	return files, nil
 }
 
+// jsonObject is b's JSON object, refusing any other value.
+func jsonObject(b []byte) (map[string]json.RawMessage, error) {
+	var o map[string]json.RawMessage
+	if err := json.Unmarshal(b, &o); err != nil {
+		return nil, fmt.Errorf("want a JSON object: %w", err)
+	}
+	if o == nil {
+		return nil, errors.New("want a JSON object, not null")
+	}
+	return o, nil
+}
+
 // teamSettings is team, a JSON object or nil, with each of env set in its
 // env. One team sets is replaced, and the user told once.
 func teamSettings(team []byte, env map[string]string) ([]byte, error) {
 	settings := map[string]json.RawMessage{}
 	if team != nil {
-		if err := json.Unmarshal(team, &settings); err != nil || settings == nil {
-			return nil, fmt.Errorf("managed settings: want a JSON object: %v", err)
+		var err error
+		if settings, err = jsonObject(team); err != nil {
+			return nil, fmt.Errorf("managed settings: %w", err)
 		}
 	}
 	for _, k := range helperKeys {
@@ -49,9 +62,9 @@ func teamSettings(team []byte, env map[string]string) ([]byte, error) {
 		}
 	}
 	if raw, ok := settings["permissions"]; ok {
-		var p map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, fmt.Errorf("managed settings: permissions: want an object: %v", err)
+		p, err := jsonObject(raw)
+		if err != nil {
+			return nil, fmt.Errorf("managed settings: permissions: %w", err)
 		}
 		if _, ok := p["disableBypassPermissionsMode"]; ok {
 			return nil, errors.New("managed settings: permissions.disableBypassPermissionsMode: Claude Code runs in the sandbox with --dangerously-skip-permissions")
@@ -59,8 +72,9 @@ func teamSettings(team []byte, env map[string]string) ([]byte, error) {
 	}
 	set := map[string]json.RawMessage{}
 	if raw, ok := settings["env"]; ok {
-		if err := json.Unmarshal(raw, &set); err != nil || set == nil {
-			return nil, fmt.Errorf("managed settings: env: want an object: %v", err)
+		var err error
+		if set, err = jsonObject(raw); err != nil {
+			return nil, fmt.Errorf("managed settings: env: %w", err)
 		}
 	}
 	var replaced []string

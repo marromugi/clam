@@ -171,7 +171,7 @@ func TestClaudeFiles(t *testing.T) {
 	}
 	big := claudeConfigFile(t, `{"managedSettings": "big.json"}`)
 	os.WriteFile(filepath.Join(filepath.Dir(big), "big.json"), bytes.Repeat([]byte(" "), maxTeamFile+1), 0o644)
-	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "at most") {
+	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "more than 1024 KiB") {
 		t.Errorf("a team file too big: %v", err)
 	}
 }

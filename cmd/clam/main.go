@@ -242,7 +242,7 @@ func parse(verb string, args []string) (options, error) {
 	switch verb {
 	case "claude":
 		o.claude, printing, prompt = &cl, &cl.Print, &cl.Prompt
-		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
+		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach, and how Claude Code reaches a model and the team's settings")
 		flags.BoolVar(&cl.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
 		flags.StringVar(&o.helper, "key-helper", "", "shell command, run here, that prints the API key (default Claude Code's apiKeyHelper setting)")
 		flags.StringVar(&cl.Model, "model", "", "model for Claude Code to use (default its own)")
