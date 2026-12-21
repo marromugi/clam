@@ -85,6 +85,7 @@ Look at what is kept afterwards:
 bin/clam list                     # kept sandboxes
 bin/clam log clam-1a2b3c4d        # what it let out and was refused
 bin/clam resume clam-1a2b3c4d     # start it again where it left off
+bin/clam shell clam-1a2b3c4d      # open a shell in it, in this terminal
 bin/clam delete clam-1a2b3c4d     # take it away
 ```
 

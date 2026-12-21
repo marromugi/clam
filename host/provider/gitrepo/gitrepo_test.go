@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,10 @@ func TestRepoApply(t *testing.T) {
 	if pushes != 1 {
 		t.Errorf("%d rules allow a push, want one, for the repository with a branch", pushes)
 	}
+	held := Repo{Kind: gh, Name: "me/x", Branch: "clam/a", NoPush: true}
+	if !reflect.DeepEqual(held.rules(), (Repo{Kind: gh, Name: "me/x", Branch: "clam/a"}).rules()) {
+		t.Errorf("NoPush changed the rules: %+v", held.rules())
+	}
 
 	spec, r := base(), Repo{Kind: gh, Name: "me/x"}
 	if r.UseToken(&spec, "a b", 0) == nil || r.Credential != "" || len(spec.Credentials)+len(spec.Secrets) != 0 {
@@ -87,9 +92,11 @@ func TestCloneScript(t *testing.T) {
 		// folder, as a resumed sandbox has it, ending with againCode.
 		again     string
 		againCode int
-		say       string // in what the second run prints
-		refs      string // the remote's, after
-		file      string // a.txt on clam/work
+		// againNoPush has the second run made with NoPush, as `clam shell` is.
+		againNoPush bool
+		say         string // in what the second run prints
+		refs        string // the remote's, after
+		file        string // a.txt on clam/work
 	}{
 		{name: "read only", command: "cat a.txt; echo changed > a.txt; exit 3", code: 3, refs: "main old"},
 		{name: "ref", ref: "old", command: "grep first a.txt", refs: "main old"},
@@ -106,6 +113,8 @@ func TestCloneScript(t *testing.T) {
 			again: "cat a.txt && ! [ -e junk ]", refs: "main old"},
 		{name: "read only resumed", command: "echo changed > a.txt", again: "grep changed a.txt", refs: "main old"},
 		{name: "resumed", branch: "clam/work", command: "echo new > a.txt", again: "grep new a.txt && echo newer > a.txt", refs: "clam/work main old", file: "newer\n"},
+		{name: "resumed in a shell", branch: "clam/work", command: "echo new > a.txt", again: "echo newer > a.txt", againNoPush: true,
+			refs: "clam/work main old", file: "new\n"},
 		{name: "resumed with nothing done", branch: "clam/work", command: "echo new > a.txt", again: "exit 4", againCode: 4, say: "clam: nothing to push", refs: "clam/work main old", file: "new\n"},
 		{name: "resumed after a refused push", branch: "clam/work", command: "echo new > a.txt; git remote set-url origin /no/such", code: PushFailed,
 			again: `git remote set-url origin "$REMOTE"`, refs: "clam/work main old", file: "new\n"},
@@ -137,9 +146,12 @@ func TestCloneScript(t *testing.T) {
 			if err := os.Mkdir(work, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			script := func(command string, want int) string {
+			script := func(command string, want int, noPush bool) string {
 				t.Helper()
-				out, err := run(work, "/bin/sh", "-c", cloneScript, "clam", remote, c.ref, c.branch, "/bin/sh", "-c", command)
+				r := Repo{Kind: gh, Name: "me/x", Ref: c.ref, Branch: c.branch, NoPush: noPush}
+				args := r.command([]string{"/bin/sh", "-c", command})
+				args[4] = remote // the URL
+				out, err := run(work, args...)
 				code := 0
 				if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 					code = exit.ExitCode() // -1 when a signal ended the script itself
@@ -149,9 +161,9 @@ func TestCloneScript(t *testing.T) {
 				}
 				return out
 			}
-			out := script(c.command, c.code)
+			out := script(c.command, c.code, false)
 			if c.again != "" {
-				second := script(c.again, c.againCode)
+				second := script(c.again, c.againCode, c.againNoPush)
 				if !strings.Contains(second, c.say) {
 					t.Errorf("second run said %q, want %q", second, c.say)
 				}

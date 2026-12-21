@@ -10,6 +10,7 @@
 //	clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
 //	clam resume [-p] name [prompt]
 //	clam resume name [-- command...]
+//	clam shell name
 //	clam list
 //	clam delete name...
 //	clam key set|delete anthropic
@@ -31,7 +32,8 @@
 // The sandbox's workspace and home are kept once it ends: clam resume starts
 // new VMs on them, with the same options and keys looked up again, and runs
 // the command again or, for an agent, opens it again. clam list shows what is
-// kept, clam delete takes it away.
+// kept, clam delete takes it away. clam shell opens a shell in a kept
+// sandbox's workspace, in this terminal, in the agent's place.
 //
 // clam claude opens Claude Code, running in the VM, in this terminal; Ctrl-]
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
@@ -102,6 +104,7 @@ var commands = []command{
   clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]`},
 	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran.", `  clam resume [-p] name [prompt]
   clam resume name [-- command...]`},
+	{"shell", "Open a shell in a kept sandbox's workspace, in this terminal, where its agent or command would run. It pushes nothing: the sandbox is kept, and the next `clam resume` that ends pushes what the shell left.", `  clam shell name`},
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
@@ -194,6 +197,9 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	case args[0] == "resume":
 		code, err = resume(args[1:])
 		say.Drop()
+	case args[0] == "shell":
+		code, err = shell(args[1:])
+		say.Drop()
 	default:
 		code, err = run(args[0], args[1:])
 		say.Drop()
@@ -222,6 +228,7 @@ type options struct {
 	claude  *claude.Claude   // in place of command; nil but for `clam claude`
 	agy     *antigravity.Agy // in place of command; nil but for `clam antigravity`
 	helper  string           // -key-helper
+	shell   bool             // sandbox.Shell in this terminal, in place of the command or agent
 }
 
 // parse reads the arguments of `clam run`, `clam claude` or `clam antigravity`.
@@ -331,8 +338,11 @@ func run(verb string, args []string) (code int, err error) {
 
 // start runs the sandbox o says, a new one or the kept one o.kept.
 func start(o options) (code int, err error) {
-	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
+	inTerminal := o.shell || o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
+		if o.shell {
+			return failed, errors.New("not in a terminal; `clam resume name -- command` runs a command without one")
+		}
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
 	}
 	if err := containerReady(); err != nil {
@@ -373,6 +383,10 @@ func start(o options) (code int, err error) {
 	}
 	if err != nil {
 		return failed, err
+	}
+	if o.shell {
+		spec.Command = sandbox.Shell
+		waiting = "Starting the shell"
 	}
 	if o.repo != nil {
 		if err := o.repo.Apply(&spec); err != nil {

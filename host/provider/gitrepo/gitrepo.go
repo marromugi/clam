@@ -55,6 +55,9 @@ type Repo struct {
 	// branch its work is pushed to once the command ends. Which refs a push may
 	// change is left to the token and the repository's branch protection.
 	Branch string
+	// NoPush leaves the work unpushed when the command ends; with a Branch the
+	// command may still push, and the next run that pushes takes it along.
+	NoPush bool
 }
 
 // Token is where a repository's token comes from: FromEnv, else git's
@@ -220,7 +223,11 @@ exit $code
 
 // command is what runs args in a clone of r.
 func (r Repo) command(args []string) []string {
-	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.Where() + ".git", r.Ref, r.Branch}, args...)
+	branch := r.Branch
+	if r.NoPush {
+		branch = ""
+	}
+	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.Where() + ".git", r.Ref, branch}, args...)
 }
 
 // Apply has spec's command run in a clone of r, and lets it fetch r and, with a

@@ -14,7 +14,7 @@ bin/clam run -dir ./project -- ./agent.sh
 
 When Apple Container is not installed or not running, clam says how to install or start it; in a terminal it offers to run `brew install container` (when Homebrew is there) and `container system start` itself.
 
-`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity`, `resume`, `list`, `delete`, `log` and `key`.
+`bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `antigravity`, `resume`, `shell`, `list`, `delete`, `log` and `key`.
 
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
@@ -31,6 +31,7 @@ Nothing comes back to this Mac. A sandbox's `/workspace` and `/home` (the agent'
 ```bash
 bin/clam list                        # name, when made, what it takes of the disk, and where from
 bin/clam resume clam-1a2b3c4d        # start it again where it left off
+bin/clam shell clam-1a2b3c4d         # open a shell in it, in this terminal
 bin/clam delete clam-1a2b3c4d        # take it and what is in it away
 bin/clam log clam-1a2b3c4d           # what it let out and was refused
 ```
@@ -39,7 +40,9 @@ Each sandbox has an audit record on this Mac, `~/Library/Application Support/cla
 
 `clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time.
 
-With `-repo` the clone is not made again. With `-push` every run that ends pushes what it left to the same branch; one ended by Ctrl-C or Ctrl-] pushes nothing, and the next run that ends pushes its work too. A sandbox whose clone failed is not kept.
+`clam shell` starts a kept sandbox as `clam resume` would, with the same options and keys, and opens a shell in `/workspace` in this terminal in place of the command or agent: `bash` where the image has it, else `sh`. The shell runs where the agent runs, as the same user and with the same limits, and reaches what the agent may reach. `exit` ends it; Ctrl-] leaves at once. Either way the sandbox is kept, and nothing is pushed, even with `-push`: the next `clam resume` run that ends pushes what the shell left.
+
+With `-repo` the clone is not made again. With `-push` every run that ends pushes what it left to the same branch; one ended by Ctrl-C or Ctrl-], or a `clam shell`, pushes nothing, and the next run that ends pushes its work too. A sandbox whose clone failed is not kept.
 
 A volume's file on this Mac grows as the agent writes and does not shrink when it deletes. The agent VM gives back the space of deleted files before the agent starts and once it ends, so what `clam list` shows stays near what is in it, about 70 MB more for the two file systems. `node_modules` and the like count in full.
 

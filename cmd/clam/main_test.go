@@ -475,6 +475,8 @@ func TestHelp(t *testing.T) {
 		"run -dir . -help": "-config",
 		"resume -h":        "clam resume name [-- command...]",
 		"help resume":      "-p",
+		"shell -h":         "clam shell name",
+		"help shell":       "pushes nothing",
 		"list -h":          "clam list",
 		"delete -h":        "clam delete name...",
 		"claude --help":    "-key-helper",
@@ -577,6 +579,56 @@ func TestParseResume(t *testing.T) {
 	}
 	if _, _, _, err := parseResume(nil); err == nil {
 		t.Error("no name accepted")
+	}
+}
+
+func TestParseShell(t *testing.T) {
+	if name, err := parseShell([]string{"clam-0123abcd"}); name != "clam-0123abcd" || err != nil {
+		t.Errorf("one name: %q, %v", name, err)
+	}
+	for args, want := range map[string]string{
+		"":                    "which sandbox",
+		"clam-0123abcd ls":    "clam resume clam-0123abcd -- command",
+		"clam-0123abcd -- ls": "clam resume clam-0123abcd -- command",
+	} {
+		if _, err := parseShell(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("clam shell %s: %v, want %q", args, err, want)
+		}
+	}
+}
+
+// A shell starts the kept sandbox as `clam resume name` would, its keys and
+// rules included, with the shell in place of what it ran.
+func TestShellOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for verb, made := range map[string][]string{
+		"claude":      {"-repo", "me/x", "-push", "-model", "m", "fix it"},
+		"antigravity": {"-dir", ".", "-model", "g"},
+		"run":         {"-dir", ".", "--", "make", "test"},
+	} {
+		o, err := parse(verb, made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := o.record(time.Now())
+		resumed, err := r.options("clam-0123abcd", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.shellOptions("clam-0123abcd")
+		if err != nil || !got.shell {
+			t.Errorf("%s: %+v, %v; want a shell", verb, got, err)
+		}
+		if got.repo != nil {
+			if !got.repo.NoPush {
+				t.Errorf("%s: a shell's work would be pushed", verb)
+			}
+			got.repo.NoPush = false
+		}
+		got.shell = false
+		if !reflect.DeepEqual(got, resumed) {
+			t.Errorf("%s: %+v, want %+v as resumed, with the shell", verb, got, resumed)
+		}
 	}
 }
 

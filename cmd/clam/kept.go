@@ -117,18 +117,70 @@ func resume(args []string) (int, error) {
 	} else if err != nil {
 		return failed, err
 	}
-	if err := containerReady(); err != nil {
-		return failed, err
-	}
-	kept, err := sandbox.Find(context.Background(), applecontainer.New(), name)
+	r, err := keptRecord(name)
 	if err != nil {
 		return failed, err
 	}
-	var r record
-	if err := json.Unmarshal([]byte(kept.Record), &r); err != nil {
-		return failed, fmt.Errorf("%s: its record of how it was made does not read (%v); `clam delete %[1]s` takes it away", name, err)
-	}
 	o, err := r.options(name, printing, rest)
+	if err != nil {
+		return failed, err
+	}
+	return start(o)
+}
+
+// keptRecord is the record of the kept sandbox name.
+func keptRecord(name string) (record, error) {
+	var r record
+	if err := containerReady(); err != nil {
+		return r, err
+	}
+	kept, err := sandbox.Find(context.Background(), applecontainer.New(), name)
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal([]byte(kept.Record), &r); err != nil {
+		return r, fmt.Errorf("%s: its record of how it was made does not read (%v); `clam delete %[1]s` takes it away", name, err)
+	}
+	return r, nil
+}
+
+// parseShell reads the arguments of `clam shell`: the sandbox's name alone.
+func parseShell(args []string) (name string, err error) {
+	switch {
+	case len(args) > 0 && isHelp(args[0]):
+		return "", commandHelp("shell", "")
+	case len(args) == 0:
+		return "", errors.New("which sandbox? `clam list` shows them")
+	case len(args) > 1:
+		return "", fmt.Errorf("`clam shell` takes a sandbox's name alone; `clam resume %s -- command` runs a command", args[0])
+	}
+	return args[0], nil
+}
+
+// shellOptions are what opens a shell in the kept sandbox name, made with r:
+// its options as `clam resume name` has them, with the shell in place of the
+// command or agent, and nothing pushed when it ends.
+func (r record) shellOptions(name string) (options, error) {
+	o, err := r.options(name, false, nil)
+	o.shell = true
+	if o.repo != nil {
+		o.repo.NoPush = true
+	}
+	return o, err
+}
+
+func shell(args []string) (int, error) {
+	name, err := parseShell(args)
+	if help := helpText(""); errors.As(err, &help) {
+		return 0, err
+	} else if err != nil {
+		return failed, err
+	}
+	r, err := keptRecord(name)
+	if err != nil {
+		return failed, err
+	}
+	o, err := r.shellOptions(name)
 	if err != nil {
 		return failed, err
 	}
