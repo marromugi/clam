@@ -198,6 +198,9 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		say.Fail(err.Error())
+		if tips := (withTips{}); errors.As(err, &tips) {
+			say.Tips(tips.tips)
+		}
 	}
 	return code
 }
@@ -325,6 +328,9 @@ func start(o options) (code int, err error) {
 	inTerminal := o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
 	if inTerminal && (!terminal.Is(os.Stdin) || !terminal.Is(os.Stdout)) {
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
+	}
+	if err := containerReady(); err != nil {
+		return failed, err
 	}
 
 	var spec sandbox.Spec

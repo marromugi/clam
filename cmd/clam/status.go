@@ -49,6 +49,7 @@ const (
 	yellow = "33"
 	cyan   = "36"
 	dim    = "2"
+	link   = "4;36"
 )
 
 func (s *status) paint(code, text string) string {
@@ -172,6 +173,32 @@ func (s *status) say(code, mark, text string) {
 	fmt.Fprintf(s.w, "%s %s\n", s.paint(code, mark), text)
 	if s.doing != "" {
 		s.draw()
+	}
+}
+
+// tip is a line of what to do about a failure, with the commands to run or
+// the page to open.
+type tip struct {
+	text string
+	cmds []string
+	link string
+}
+
+// Tips writes tips under the failure they are for, a blank line after each.
+func (s *status) Tips(tips []tip) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintln(s.w)
+	for _, t := range tips {
+		line := "  " + t.text
+		if t.link != "" {
+			line += " " + s.paint(link, t.link)
+		}
+		fmt.Fprintln(s.w, line)
+		for _, c := range t.cmds {
+			fmt.Fprintln(s.w, "    "+s.paint(cyan, c))
+		}
+		fmt.Fprintln(s.w)
 	}
 }
 

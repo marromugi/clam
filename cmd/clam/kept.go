@@ -117,6 +117,9 @@ func resume(args []string) (int, error) {
 	} else if err != nil {
 		return failed, err
 	}
+	if err := containerReady(); err != nil {
+		return failed, err
+	}
 	kept, err := sandbox.Find(context.Background(), applecontainer.New(), name)
 	if err != nil {
 		return failed, err
@@ -138,6 +141,9 @@ func runList(args []string, stdout io.Writer) error {
 			return commandHelp("list", "")
 		}
 		return errors.New("`clam list` takes no arguments")
+	}
+	if err := containerReady(); err != nil {
+		return err
 	}
 	kept, err := sandbox.List(context.Background(), applecontainer.New())
 	if err != nil {
@@ -184,6 +190,9 @@ func runDelete(args []string) error {
 	}
 	if isHelp(args[0]) {
 		return commandHelp("delete", "")
+	}
+	if err := containerReady(); err != nil {
+		return err
 	}
 	b := applecontainer.New()
 	var errs []error
