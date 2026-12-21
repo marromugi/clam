@@ -67,7 +67,8 @@ clam schema > clam.schema.json
 | `allow.urls` | 文字列の配列 | なし | エージェントが GET と HEAD をしてよい URL 1 つずつ |
 | `allow.hosts` | 文字列の配列 | なし | エージェントが https で GET と HEAD をしてよいホスト全体（ポートは 443 だけ、サブドメインは含まない） |
 | `mcpServers` | 名前→[MCP サーバー](#mcpservers) | なし | エージェントのハーネスに教える MCP サーバー |
-| `tools` | 文字列の配列 | なし | エージェントがイメージの中で使う [tool](../README.md#tools) の名前（今は `glab` だけ）。tool ごとに、その provider の rule と資格情報が足され、資格情報の値は環境変数・キーチェーン・入力の順に探す |
+| `tools` | 文字列の配列 | なし | エージェントがイメージの中で使う [tool](../README.md#tools) の名前（`glab`、`gcloud`）。tool ごとに、その provider の rule と資格情報が足される。`glab` のトークンは環境変数・キーチェーン・入力の順に探し、`gcloud` はこの Mac の gcloud のアカウント・プロジェクト・トークンを使う |
+| `gcloud.apis` | 文字列の配列 | なし | `gcloud` が呼んでよい Google Cloud の API。ホスト `<name>.googleapis.com` の `<name>` で書く。`tools` に `gcloud` がある時は 1 つ以上必須 |
 
 ## rule
 
@@ -176,6 +177,8 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - `fromEnv` の変数が未設定か空、値が HTTP ヘッダーに入らない
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
 - `tools` に知らない名前があるか、同じ名前が 2 回ある
+- `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
+- `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
 
 `clam mcp login` がファイルを読む時に見るのは、知らないフィールド、2 つ目の JSON 値、リモートの MCP サーバーの形だけ。`presets` や `credentials` は展開も確認もしないので、`-repo` を使う preset があってもよい。
 

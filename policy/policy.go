@@ -12,9 +12,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"clam/protocol"
+)
+
+var (
+	googleCloudEmail   = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,127}@[a-z0-9][a-z0-9.-]{0,127}$`)
+	googleCloudProject = regexp.MustCompile(`^[a-z][a-z0-9:.-]{0,127}$`)
 )
 
 // Agent is what agent-init sets up.
@@ -30,7 +36,22 @@ type Agent struct {
 	// MCP are the MCP servers the agent reaches through their sockets, each a
 	// sender of its own.
 	MCP []Server `json:"mcp,omitempty"`
+	// GoogleCloud, when set, has the relay answer at GoogleCloudAddr as a
+	// Compute Engine metadata server, for gcloud and Google's libraries.
+	GoogleCloud *GoogleCloud `json:"googleCloud,omitempty"`
 }
+
+// GoogleCloud is the Google account gcloud and Google's libraries in the
+// agent take themselves to be. Its tokens are stand-ins, which the gateway
+// replaces.
+type GoogleCloud struct {
+	Email   string `json:"email"`
+	Project string `json:"project"`
+}
+
+// GoogleCloudAddr is where the relay answers as Compute Engine's metadata
+// server, in the agent's own network namespace.
+const GoogleCloudAddr = "127.0.0.1:8174"
 
 // Server is an MCP server agent-init starts for each connection the agent
 // opens to MCPSocket(Name), with the connection as its stdin and stdout. It
@@ -123,6 +144,9 @@ func (s Agent) Validate() error {
 		if filepath.Dir(w) != "/" || filepath.Clean(w) != w || w == "/" || slices.Contains(systemFolders, w) {
 			return fmt.Errorf("agent: shared folder %q: must be a top-level folder of its own", w)
 		}
+	}
+	if m := s.GoogleCloud; m != nil && (!googleCloudEmail.MatchString(m.Email) || !googleCloudProject.MatchString(m.Project)) {
+		return fmt.Errorf("googleCloud: account %q, project %q: want an email address and a project's id", m.Email, m.Project)
 	}
 	uids := map[int]string{s.Relay.UID: "the relay", p.UID: "the agent"}
 	names := map[string]bool{}

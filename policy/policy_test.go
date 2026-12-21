@@ -41,6 +41,16 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("valid policy refused: %v", err)
 	}
 	ca, leaf, key := certificate(t, true), certificate(t, false), "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+	withGoogleCloud := valid()
+	for _, g := range []GoogleCloud{
+		{Email: "agent@made-up-proj.iam.gserviceaccount.com", Project: "made-up-proj"},
+		{Email: "me+x@example.com", Project: "google.com:proj"},
+	} {
+		withGoogleCloud.GoogleCloud = &g
+		if err := withGoogleCloud.Validate(); err != nil {
+			t.Errorf("googleCloud %+v refused: %v", g, err)
+		}
+	}
 	withCA := valid()
 	withCA.CA = ca
 	if err := withCA.Validate(); err != nil {
@@ -62,6 +72,12 @@ func TestValidate(t *testing.T) {
 		{"no pids limit", func(s *Agent) { s.Process.PidsMax = 0 }, "both must be set"},
 		{"no memory limit", func(s *Agent) { s.Process.MemoryMiB = 0 }, "both must be set"},
 		{"no shared folder", func(s *Agent) { s.Process.Shared = nil }, "shared"},
+		{"googleCloud email", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "me", Project: "p"} }, "googleCloud: account"},
+		{"googleCloud email upper", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "Me@example.com", Project: "p"} }, "googleCloud: account"},
+		{"googleCloud email space", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "m e@example.com", Project: "p"} }, "googleCloud: account"},
+		{"googleCloud email line", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "me@example.com\nx", Project: "p"} }, "googleCloud: account"},
+		{"googleCloud project", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "me@example.com", Project: "P"} }, "googleCloud: account"},
+		{"googleCloud project space", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "me@example.com", Project: "p q"} }, "googleCloud: account"},
 		{"empty shared folder", func(s *Agent) { s.Process.Shared = []string{""} }, "shared"},
 		{"second shared folder is a system one", func(s *Agent) { s.Process.Shared = []string{"/workspace", "/etc"} }, "shared"},
 		{"workspace is /", func(s *Agent) { s.Process.Shared = []string{"/"} }, "shared"},

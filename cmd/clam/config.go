@@ -26,6 +26,7 @@ import (
 	"clam/host/provider/google"
 	"clam/host/sandbox"
 	"clam/host/tool"
+	"clam/host/tool/gcloud"
 	"clam/host/tool/glab"
 	"clam/policy"
 	"clam/protocol"
@@ -59,16 +60,30 @@ type config struct {
 	MCPServers mcpServers `json:"mcpServers"`
 	// Tools name programs of the image, of knownTools, the agent may run.
 	Tools []string `json:"tools"`
+	// Gcloud is what the tool gcloud may call.
+	Gcloud gcloudConfig `json:"gcloud"`
 }
 
-// knownTools are what a config's tools may name.
-var knownTools = []tool.Tool{glab.Tool}
+type gcloudConfig struct {
+	// APIs are Google Cloud's, each the first part of its host,
+	// <name>.googleapis.com.
+	APIs []string `json:"apis"`
+}
+
+// knownTools are what a config's tools may name, each made from the config.
+var knownTools = []struct {
+	name string
+	make func(config) (tool.Tool, error)
+}{
+	{glab.Tool.Name, func(config) (tool.Tool, error) { return glab.Tool, nil }},
+	{gcloud.Name, func(c config) (tool.Tool, error) { return gcloud.New(c.Gcloud.APIs) }},
+}
 
 // toolNames are the names of knownTools.
 func toolNames() []string {
 	names := make([]string, len(knownTools))
 	for i, t := range knownTools {
-		names[i] = t.Name
+		names[i] = t.name
 	}
 	return names
 }
@@ -83,14 +98,21 @@ type unkeyed struct {
 func (c config) tools() ([]tool.Tool, error) {
 	var out []tool.Tool
 	for i, name := range c.Tools {
-		j := slices.IndexFunc(knownTools, func(t tool.Tool) bool { return t.Name == name })
+		j := slices.Index(toolNames(), name)
 		switch {
 		case j < 0:
 			return nil, fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
 		case slices.Contains(c.Tools[:i], name):
 			return nil, fmt.Errorf("tool %q: named twice", name)
 		}
-		out = append(out, knownTools[j])
+		t, err := knownTools[j].make(c)
+		if err != nil {
+			return nil, fmt.Errorf("tool %s: %w", name, err)
+		}
+		out = append(out, t)
+	}
+	if c.Gcloud.APIs != nil && !slices.Contains(c.Tools, gcloud.Name) {
+		return nil, fmt.Errorf("gcloud.apis: tools names no %s", gcloud.Name)
 	}
 	return out, nil
 }
@@ -569,9 +591,12 @@ func openConfig(path, image string, repo *github.Repo, getenv func(string) strin
 // useTools lets spec's agent run ts, each with its key from ks.
 func useTools(spec *sandbox.Spec, ts []tool.Tool, ks credential.Keys) error {
 	for _, t := range ts {
-		key, err := ks.Get(t.Key, true)
-		if err != nil {
-			return fmt.Errorf("tool %s: %w", t.Name, err)
+		var key string
+		if t.Key != (credential.Key{}) {
+			var err error
+			if key, err = ks.Get(t.Key, true); err != nil {
+				return fmt.Errorf("tool %s: %w", t.Name, err)
+			}
 		}
 		if err := t.Apply(spec, key); err != nil {
 			return fmt.Errorf("tool %s: %w", t.Name, err)

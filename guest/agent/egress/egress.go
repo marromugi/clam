@@ -88,6 +88,8 @@ func Env(given []string, addr, bundle string) []string {
 			"REQUESTS_CA_BUNDLE="+bundle,
 			// OpenSSL built to look elsewhere, as in Python not from the distribution.
 			"SSL_CERT_FILE="+bundle,
+			// gcloud carries CAs of its own, and reads no other variable.
+			"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+bundle,
 		)
 	}
 	env := slices.Clone(given)

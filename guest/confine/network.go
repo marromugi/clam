@@ -53,6 +53,32 @@ func NewNetwork(addr string) (netns, listener *os.File, err error) {
 	return netns, listener, nil
 }
 
+// ListenIn listens on addr in the network namespace open as netns, and returns
+// the listener open. As for NewNetwork, the calling goroutine must be locked to
+// its thread.
+func ListenIn(netns *os.File, addr string) (*os.File, error) {
+	orig, err := os.Open("/proc/thread-self/ns/net")
+	if err != nil {
+		return nil, err
+	}
+	defer orig.Close()
+	if err := unix.Setns(int(netns.Fd()), unix.CLONE_NEWNET); err != nil {
+		return nil, fmt.Errorf("enter network namespace: %w", err)
+	}
+	defer func() {
+		if serr := unix.Setns(int(orig.Fd()), unix.CLONE_NEWNET); serr != nil {
+			// This thread would stay in the other namespace.
+			panic(fmt.Sprintf("return to the VM's network namespace: %v", serr))
+		}
+	}()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	return l.(*net.TCPListener).File()
+}
+
 func loopbackUp() error {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
