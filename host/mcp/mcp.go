@@ -79,6 +79,12 @@ func ValidName(s string) error {
 	return nil
 }
 
+// Check returns why r's URL is not one clam takes, or nil.
+func (r Remote) Check() error {
+	_, err := r.endpoint()
+	return err
+}
+
 // endpoint is r's URL taken apart.
 func (r Remote) endpoint() (*url.URL, error) {
 	u, err := url.Parse(r.URL)

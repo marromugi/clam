@@ -336,18 +336,6 @@ func loginRepo(ctx context.Context, l locate, name string, k keyring) error {
 	return k.keep(r.Key())
 }
 
-// allCredentials are c's credentials, the agent's and then the stdio MCP
-// servers'.
-func allCredentials(c config) []envCredential {
-	all := slices.Clone(c.Credentials)
-	for _, s := range slices.Sorted(maps.Keys(c.MCPServers)) {
-		if st := c.MCPServers[s].Stdio; st != nil {
-			all = append(all, st.Credentials...)
-		}
-	}
-	return all
-}
-
 // credentialOf is the credential called name in c, the agent's or a stdio
 // MCP server's.
 func credentialOf(c config, name string) (envCredential, bool) {
@@ -523,7 +511,7 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 		case "claude":
 			keys = []credential.Key{anthropic.APIKey, anthropic.PlanToken}
 			if h, err := k.helper(); err != nil {
-				return err
+				say.Warn("Claude Code's settings do not read, so whether its apiKeyHelper gives the key is not known: " + err.Error())
 			} else if h != nil {
 				say.Note("Claude Code's apiKeyHelper gives the key, and clam keeps none of it; it comes before the keychain")
 			}
@@ -830,18 +818,8 @@ func parseConfig(raw []byte) (config, error) {
 	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
 		return c, err
 	}
-	seen := map[string]bool{}
-	for _, cr := range allCredentials(c) {
-		if seen[cr.Name] {
-			return c, fmt.Errorf("credential %q: named twice; the agent's and the stdio MCP servers' credentials share their names", cr.Name)
-		}
-		seen[cr.Name] = true
-		if cr.FromEnv != "" {
-			continue
-		}
-		if err := keptCredential(cr.Credential); err != nil {
-			return c, err
-		}
+	if err := checkCredentials(c); err != nil {
+		return c, err
 	}
 	if err := c.Repo.apply(&gitrepo.Repo{}); err != nil {
 		return c, fmt.Errorf("repo: %w", err)

@@ -134,6 +134,9 @@ func (s Store) Known(hash string) (bool, error) {
 		return false, err
 	}
 	for _, f := range files {
+		if info, err := os.Stat(f); err == nil && !info.Mode().IsRegular() {
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return false, err

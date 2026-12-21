@@ -208,6 +208,12 @@ func TestSections(t *testing.T) {
 		{"the first rule that fits decides", `{"rules": [` + mcpRule + `, ` + anyPost + `]}`, `{"rules": [` + anyPost + `, ` + mcpRule + `]}`},
 		{"a path is not a field", `{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x credential=tok"}], ` + tok + `}`,
 			`{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x", "credential": "tok"}], ` + tok + `}`},
+		{"a rule given again", `{"rules": [` + mcpRule + `, ` + anyPost + `, ` + mcpRule + `]}`, `{"rules": [` + anyPost + `, ` + anyPost + `, ` + mcpRule + `]}`},
+		{"null is not the string null", `{"env": {"A": null}}`, `{"env": {"A": "null"}}`},
+		{"no credential is not one named null", `{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/", "credential": null}]}`,
+			`{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/", "credential": "null"}]}`},
+		{"a host is not a path", `{"rules": [{"host": "a.test/x", "methods": ["GET"], "pathPrefix": "/"}]}`,
+			`{"rules": [{"host": "a.test", "methods": ["GET"], "pathPrefix": "/x/"}]}`},
 	} {
 		before, err := readEffective(writeConfig(t, c.before))
 		if err != nil {
@@ -229,6 +235,8 @@ func TestRepoConfigPath(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
+	// git speaks the user's language; clam reads it in its own.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
 	gitIn := func(dir string, args ...string) {
 		t.Helper()
 		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
@@ -284,6 +292,31 @@ func TestRepoConfigPath(t *testing.T) {
 	if _, err := repoConfigPath(bare, "acme/app"); err == nil || !strings.Contains(err.Error(), "no git checkout") {
 		t.Errorf("no checkout: %v", err)
 	}
+	// The checkout's top has none: the folder's own is read, as the origin
+	// says.
+	for repo, want := range map[string]string{"acme/app": "found", "acme/other": "!"} {
+		top := checkout("https://github.com/acme/app.git", "")
+		sub := filepath.Join(top, "sub")
+		os.WriteFile(filepath.Join(sub, "clam.json"), []byte(`{}`), 0o644)
+		got, err := repoConfigPath(sub, repo)
+		if want == "!" && (err == nil || !strings.Contains(err.Error(), "not read")) || want == "found" && (err != nil || filepath.Base(filepath.Dir(got)) != "sub") {
+			t.Errorf("fallback for %s: %q, %v", repo, got, err)
+		}
+	}
+	// git that fails for another reason says so, in its words.
+	broken := checkout("https://github.com/acme/app.git", `{}`)
+	os.WriteFile(filepath.Join(broken, ".git", "config"), []byte("[core\n"), 0o644)
+	if _, err := repoConfigPath(broken, "acme/app"); err == nil || !strings.Contains(err.Error(), "bad config") {
+		t.Errorf("a broken checkout: %v", err)
+	}
+	// Only the folder says which checkout, not GIT_DIR.
+	other := checkout("https://github.com/acme/other.git", `{}`)
+	t.Setenv("GIT_DIR", filepath.Join(mine, ".git"))
+	if got, err := repoConfigPath(other, "acme/app"); err == nil || !strings.Contains(err.Error(), "acme/other") {
+		t.Errorf("GIT_DIR followed: %q, %v", got, err)
+	}
+	os.Unsetenv("GIT_DIR")
+
 	// With no git, no folder is a checkout: a clam.json there is not read.
 	t.Setenv("PATH", t.TempDir())
 	if got, err := repoConfigPath(mine, "acme/app"); err == nil || !strings.Contains(err.Error(), "no git checkout") {

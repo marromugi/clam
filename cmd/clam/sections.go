@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -90,8 +89,14 @@ func sections(v map[string]any) []approval.Section {
 func ruleItems(v any) []approval.Item {
 	list, _ := v.([]any)
 	var out []approval.Item
+	seen := map[string]int{}
 	for i, x := range list {
-		out = append(out, approval.Item{Key: ruleLine(x), Fields: []approval.Field{{Name: "order", Values: []string{strconv.Itoa(i + 1)}}}})
+		key := ruleLine(x)
+		// A rule given again is an item of its own, so each place shows.
+		if seen[key]++; seen[key] > 1 {
+			key += fmt.Sprintf("  (again, #%d)", seen[key])
+		}
+		out = append(out, approval.Item{Key: key, Fields: []approval.Field{{Name: "order", Values: []string{strconv.Itoa(i + 1)}}}})
 	}
 	return out
 }
@@ -120,6 +125,10 @@ func ruleLine(v any) string {
 	}
 	host, hasHost := r["host"].(string)
 	path, hasPath := r["pathPrefix"].(string)
+	// A host that is not a bare name would read as part of the path.
+	if hasHost && !hostLike.MatchString(host) {
+		hasHost = false
+	}
 	if hasHost && hasPath {
 		delete(rest, "host")
 		delete(rest, "pathPrefix")
@@ -209,17 +218,22 @@ func flatten(prefix string, v any) []approval.Field {
 	return []approval.Field{{Name: prefix, Values: []string{scalar(v)}}}
 }
 
-var bare = regexp.MustCompile(`^[A-Za-z0-9_./:@*{}-]+$`)
+var (
+	bare     = regexp.MustCompile(`^[A-Za-z0-9_./:@*{}-]+$`)
+	hostLike = regexp.MustCompile(`^[a-z0-9.*{}-]+$`)
+	// notString is what a bare string would be read as another JSON value.
+	notString = regexp.MustCompile(`^(null|true|false|\{\}|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$`)
+)
 
-// scalar is a plain JSON value as text: a string bare when it reads plainly,
-// else quoted.
+// scalar is a plain JSON value as text: a string bare when it reads plainly
+// and as no other value, else quoted.
 func scalar(v any) string {
 	switch v := v.(type) {
 	case string:
-		if bare.MatchString(v) {
+		if bare.MatchString(v) && !notString.MatchString(v) {
 			return v
 		}
-		b, _ := json.Marshal(v)
+		b, _ := approval.Marshal(v)
 		return string(b)
 	case nil:
 		return "null"

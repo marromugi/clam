@@ -124,8 +124,11 @@ var removed = map[string]string{
 // "" when there is no one command.
 func insteadOf(args []string) string {
 	if len(args) >= 3 && args[0] == "mcp" && args[1] == "login" {
-		server := args[len(args)-1]
-		return strings.Join(append([]string{"clam login mcp", server}, args[2:len(args)-1]...), " ")
+		words := []string{"clam login mcp"}
+		for _, a := range append(args[len(args)-1:], args[2:len(args)-1]...) {
+			words = append(words, shellQuote(a))
+		}
+		return strings.Join(words, " ")
 	}
 	if len(args) < 3 || args[0] != "key" {
 		return ""

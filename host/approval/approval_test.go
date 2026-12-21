@@ -105,6 +105,13 @@ func TestStore(t *testing.T) {
 	if _, _, err := s.Load("/a/clam.json"); !errors.Is(err, ErrUnreadable) {
 		t.Errorf("a broken record: %v", err)
 	}
+	// A folder among the records is none of them.
+	if err := os.Mkdir(filepath.Join(s.Dir, "x.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Known("sha256:1"); err != nil {
+		t.Errorf("a folder: %v", err)
+	}
 }
 
 // Diff says what was added, removed and changed, by section; nothing for the

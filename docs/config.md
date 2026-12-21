@@ -197,6 +197,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 ファイルを読む時に拒否され、エラーの頭にファイルのパスが付くもの:
 
 - 知らないフィールド、2 つ目の JSON 値
+- 1 つのオブジェクトに同じキーが 2 つある。フィールドは大文字小文字（Unicode の畳み込み）だけ違うものも同じキーと見る。Go は最後の 1 つだけを読むため。`env` と `mcpServers` の名前は書いたとおりに区別する
 - `image` がない（`clam run` の時）
 - `rules` に `sender` を書いた
 - `presets` に知らない名前がある。`{repo}` を使う preset で `-repo` がないか、`github.com` の GitHub のものでない
@@ -205,14 +206,15 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - `privateHosts` に小文字のホスト名でないもの（大文字、ポート、`*`、IP アドレス、空）がある
 - 資格情報の `holdSeconds`。401 で待たせる秒数は、clam が値を更新する資格情報にだけ clam が付ける
 - `fromEnv` の変数が未設定か空、値が HTTP ヘッダーに入らない
+- 資格情報の名前が、エージェントと stdio の MCP サーバーを通して 2 回ある
+- `fromEnv` のない資格情報の名前に空白がある、名前かホストにキーチェーンが持てない文字（英数字、空白、`. _ / -` 以外）がある
+- リモートの MCP サーバーの `url` が `https://host/path` の形でない（ポート、ユーザー、クエリ、フラグメント、エスケープ、大文字のホスト）。`token.fromEnv` がなく、`url` のホストがキーチェーンの名前にならない（IPv6 アドレス、英数字以外のホスト）
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
 - `tools` に知らない名前があるか、同じ名前が 2 回ある
 - `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
 - `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
 
-`clam login`、`clam logout`、`clam approve` がファイルを読む時は、資格情報の値を探さない。見るのは、知らないフィールド、2 つ目の JSON 値、MCP サーバー・`tools`・`privateHosts`・`repo` の形、`presets` の名前。preset は展開しないので、`-repo` を使う preset があってもよい。
-
-リモートの MCP サーバーの `url` は、トークンを手に入れた後（環境変数・キーチェーン・入力、OAuth ならブラウザでの認可の後）、サンドボックスを始める前に確かめる。`clam login` はこれを見ない。
+`clam login`、`clam logout`、`clam approve` がファイルを読む時は、資格情報の値を探さない。見るのは、知らないフィールド、2 つ目の JSON 値、同じキー、MCP サーバー（`url` を含む）・`tools`・`privateHosts`・`repo` の形、`presets` の名前、資格情報の名前。preset は展開しないので、`-repo` を使う preset があってもよい。
 
 サンドボックスを始める時に拒否されるもの。ほかの rule が足された後に確かめるので、エラーの `rule <n>` は `-repo` の rule、ハーネスの rule、MCP サーバーの rule を前に数えた番号で、`clam.json` の中の位置とは一致しないことがある。`clam login` はファイルを読むだけなので、これらは見ない:
 

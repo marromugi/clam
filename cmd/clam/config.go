@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"clam/host/credential"
 	"clam/host/harness/antigravity"
@@ -107,6 +108,36 @@ type unkeyed struct {
 // never gets it.
 func credentialKey(c policy.Credential) credential.Key {
 	return credential.Key{What: "the value of the credential " + c.Name + " for " + c.Host, Name: "credential " + c.Name + " " + c.Host}
+}
+
+// allCredentials are c's credentials, the agent's and then the stdio MCP
+// servers'.
+func allCredentials(c config) []envCredential {
+	all := slices.Clone(c.Credentials)
+	for _, s := range slices.Sorted(maps.Keys(c.MCPServers)) {
+		if st := c.MCPServers[s].Stdio; st != nil {
+			all = append(all, st.Credentials...)
+		}
+	}
+	return all
+}
+
+// checkCredentials returns why c's credentials, the agent's and its stdio
+// MCP servers', cannot be told apart, or kept where clam.json says, or nil.
+func checkCredentials(c config) error {
+	seen := map[string]bool{}
+	for _, cr := range allCredentials(c) {
+		if seen[cr.Name] {
+			return fmt.Errorf("credential %q: named twice; the agent's and the stdio MCP servers' credentials share their names", cr.Name)
+		}
+		seen[cr.Name] = true
+		if cr.FromEnv == "" {
+			if err := keptCredential(cr.Credential); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // keptCredential returns why the keychain cannot keep c's value apart from
@@ -246,6 +277,9 @@ func (c config) remotes() ([]remote, error) {
 			continue
 		}
 		r := remote{Remote: mcp.Remote{Name: name, URL: s.URL, Tools: s.Tools}}
+		if err := r.Check(); err != nil {
+			return nil, fmt.Errorf("MCP server %s: %w", name, err)
+		}
 		if s.Token != nil && s.OAuth != nil {
 			return nil, fmt.Errorf("MCP server %s: token and oauth: want one", name)
 		}
@@ -265,6 +299,11 @@ func (c config) remotes() ([]remote, error) {
 		if s.Token != nil {
 			k := mcp.Key(name, s.URL, s.Token.FromEnv)
 			r.key, r.Header = &k, s.Token.Header
+		}
+		if r.key != nil && r.key.Env == "" {
+			if err := keychain.Name(r.key.Name); err != nil {
+				return nil, fmt.Errorf("MCP server %s: with no token.fromEnv its token is kept in the macOS keychain, and %w; give it token.fromEnv", name, err)
+			}
 		}
 		out = append(out, r)
 	}
@@ -385,6 +424,9 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
 		return sandbox.Spec{}, unkeyed{}, err
 	}
+	if err := checkCredentials(c); err != nil {
+		return sandbox.Spec{}, unkeyed{}, err
+	}
 	spec := sandbox.Spec{
 		Image:        c.Image,
 		PidsMax:      c.PidsMax,
@@ -445,23 +487,23 @@ func readJSON(r io.Reader, v any) error {
 	return nil
 }
 
-// oneKeyEach refuses an object of raw with a key twice, in any case: Go reads
-// the last of them, matching case or not, so the others would show in what
-// is approved and do nothing.
+// oneKeyEach refuses an object of raw with a key twice. In a struct's object
+// Go matches keys whatever their case, by Unicode's folding, and reads the
+// last, so the others would show in what is approved and do nothing; a map's
+// keys, those of mapFields, are each kept, so there only the same key twice
+// is refused.
 func oneKeyEach(raw []byte) error {
 	type level struct {
-		object, wantKey bool
-		keys            map[string]string
+		object, wantKey, isMap bool
+		key                    string // the last key read
+		keys                   map[string]string
 	}
 	var stack []*level
 	d := json.NewDecoder(bytes.NewReader(raw))
 	for {
 		tok, err := d.Token()
-		if err == io.EOF {
-			return nil
-		}
 		if err != nil {
-			return nil // the decoding after says what is wrong
+			return nil // at the end, or the decoding after says what is wrong
 		}
 		var top *level
 		if len(stack) > 0 {
@@ -473,17 +515,21 @@ func oneKeyEach(raw []byte) error {
 				stack = stack[:len(stack)-1]
 				continue
 			}
+			isMap := false
 			if top != nil && top.object {
-				top.wantKey = true
+				top.wantKey, isMap = true, mapFields[top.key]
 			}
-			stack = append(stack, &level{object: t == '{', wantKey: true, keys: map[string]string{}})
+			stack = append(stack, &level{object: t == '{', wantKey: true, isMap: isMap, keys: map[string]string{}})
 		case string:
 			if top != nil && top.object && top.wantKey {
-				folded := strings.ToLower(t)
-				if was, ok := top.keys[folded]; ok {
+				same := t
+				if !top.isMap {
+					same = foldKey(t)
+				}
+				if was, ok := top.keys[same]; ok {
 					return fmt.Errorf("%q and %q: one key twice in an object, which reads as the last alone", was, t)
 				}
-				top.keys[folded], top.wantKey = t, false
+				top.keys[same], top.key, top.wantKey = t, t, false
 				continue
 			}
 			if top != nil && top.object {
@@ -495,6 +541,23 @@ func oneKeyEach(raw []byte) error {
 			}
 		}
 	}
+}
+
+// mapFields are the fields of clam.json whose objects are maps, by name.
+var mapFields = map[string]bool{"env": true, "mcpServers": true}
+
+// foldKey is s with each letter as the least of those Unicode folds it with,
+// so two keys Go's encoding/json matches fold alike.
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }
 
 // union is a value of clam.json whose "type" picks its kind: kinds has a
@@ -544,9 +607,6 @@ func addCredentials(spec *sandbox.Spec, crs []envCredential, getenv func(string)
 			return fmt.Errorf("credential %q: holdSeconds: set by clam for a credential it renews, never in clam.json", cr.Name)
 		}
 		if cr.FromEnv == "" {
-			if err := keptCredential(cr.Credential); err != nil {
-				return err
-			}
 			*kept = append(*kept, cr.Credential)
 			continue
 		}

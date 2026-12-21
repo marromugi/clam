@@ -134,7 +134,6 @@ func approvalOf(s approval.Store, e effective) (approvalState, approval.Record, 
 	case known:
 		return approvedElsewhere, r, nil
 	case broken:
-		say.Warn(loadErr.Error())
 		return unreadable, r, nil
 	}
 	return neverApproved, r, nil
@@ -197,11 +196,14 @@ func (a approver) check(path string) (configFile, error) {
 		return configFile{}, err
 	}
 	switch state {
+	case approved:
 	case approvedElsewhere:
 		say.Note(path + ": approved as the same content at another path")
 		err = approve(a.store, e)
 	case changed, neverApproved, unreadable:
 		err = a.confirm(e, state, r)
+	default:
+		panic(fmt.Sprintf("approval state %d", state))
 	}
 	if err != nil {
 		return configFile{}, err
@@ -225,7 +227,6 @@ func (a approver) confirm(e effective, state approvalState, r approval.Record) e
 		return err
 	}
 	if !yes {
-		say.Warn("Not approved")
 		return fmt.Errorf("%s: %w", e.path, errNotApproved)
 	}
 	if err := approve(a.store, e); err != nil {

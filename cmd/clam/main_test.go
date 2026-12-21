@@ -342,6 +342,9 @@ func TestReadConfigRefuses(t *testing.T) {
 		"a key twice":                  `{"image": "i", "image": "j"}`,
 		"a key twice, in another case": `{"image": "i", "rules": [{"host": "safe.test", "methods": ["GET"], "pathPrefix": "/"}], "RULES": [{"host": "evil.test", "methods": ["POST"], "pathPrefix": "/"}]}`,
 		"a rule's key twice":           `{"image": "i", "rules": [{"host": "safe.test", "HOST": "evil.test", "methods": ["GET"], "pathPrefix": "/"}]}`,
+		"a key twice, by Unicode":      `{"image": "i", "rules": [], "rule\u017f": [{"host": "evil.test", "methods": ["GET"], "pathPrefix": "/"}]}`,
+		"an MCP URL with a port":       `{"image": "i", "mcpServers": {"docs": {"type": "http", "url": "https://d.test:8443/mcp", "token": {"fromEnv": "T"}}}}`,
+		"an MCP host no keychain name": `{"image": "i", "mcpServers": {"docs": {"type": "http", "url": "https://[2001:db8::1]/mcp", "token": {}}}}`,
 		"another sender":               `{"image": "i", "rules": [{"sender": "mcp"}]}`,
 		"value in the file":            cred + `, "value": "s3cret"}]}`,
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
@@ -370,6 +373,13 @@ func TestReadConfigRefuses(t *testing.T) {
 		} else if strings.Contains(err.Error(), "a b") {
 			t.Errorf("%s: the error holds the value: %v", name, err)
 		}
+	}
+	// A map keeps every key as written, so only the same key twice is one.
+	if _, _, err := readConfig(strings.NewReader(`{"image": "i", "env": {"PATH": "/bin", "path": "x"}}`), "", nil, getenv); err != nil {
+		t.Errorf("env keys in two cases: %v", err)
+	}
+	if _, _, err := readConfig(strings.NewReader(`{"image": "i", "env": {"A": "1", "A": "2"}}`), "", nil, getenv); err == nil {
+		t.Error("an env key twice: accepted")
 	}
 }
 
