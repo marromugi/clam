@@ -1,0 +1,375 @@
+# チームで clam.json を持つ
+
+チームが clam.json をリポジトリに置き、メンバーそれぞれが自分の資格情報を用意するための設計。次の 4 つを決める。
+
+- 何をリポジトリに置き、何を各自が持つか
+- 資格情報を 1 つずつ用意するコマンド（`clam login`）
+- clam.json が変わったときの承認（`clam approve`）
+- clam が clam.json をどこから読むか
+
+clam.json の各フィールドは `docs/config.md`、資格情報の出どころは `docs/credential-sources.md`、`clam claude` の provider と managed settings は `docs/claude-harness.md` に従う。
+
+## 分け方
+
+| | 置き場所 | 変え方 | 中身 |
+| --- | --- | --- | --- |
+| clam.json | リポジトリ | PR | 届く先と許すこと: MCP サーバー、呼んでよいツール、rule、preset、provider、managed settings のファイル、私的アドレスのホスト。資格情報は出どころ（`fromEnv` の変数名、`from`）だけ |
+| 資格情報の値 | 各自の macOS キーチェーン、または各自の環境変数 | `clam login`、`clam logout`、シェル | トークン、鍵、OAuth のトークン |
+| 承認の記録 | 各自のホストの `~/Library/Application Support/clam/approved/` | `clam approve` | 各自が最後に承認した clam.json の中身 |
+
+- clam.json を書き換えるコマンドは作らない（`clam mcp add` などはない）。clam.json はエディタで書き、PR で変える。
+- clam.json に値は書けない。値の入るフィールドがない（`docs/config.md`）。
+
+## コマンド
+
+```
+clam login mcp <server>        [-config file | -dir folder]
+clam login repo <owner/name>   [-config file | -dir folder]
+clam login provider claude|antigravity [-config file | -dir folder]
+clam login status [-config file | -dir folder | -repo name] [claude|antigravity|run]
+clam logout mcp|repo|provider <name> [-config file | -dir folder]
+clam approve [-config file | -dir folder | -repo name]
+```
+
+- 素の `clam login` は使い方を出し、`clam login status` を勧めて、失敗で終わる。何も読まず、何も変えない。
+- `status` は種類の名前に使わない。種類を足すときも `status` は取らない。
+- `-config`、`-dir`、`-repo` は `clam run` や `clam claude` と同じ意味で、同じ clam.json を選ぶ（「clam.json の場所」）。`clam claude -dir ~/src/app` で使う資格情報は `clam login status -dir ~/src/app` で確かめる。
+- どの `clam login` も、使う clam.json のパスを最初に 1 行出す。
+
+### 例
+
+新しいメンバーが、チームのリポジトリで初めて使うとき。
+
+```
+$ cd ~/src/app
+$ clam login status -repo acme/app
+clam.json: /Users/me/src/app/clam.json（まだ承認していない: clam approve -repo acme/app）
+
+種類        名前        状態         足りなければ
+provider    claude      ない         clam login provider claude
+repo        acme/app    ない         clam login repo acme/app
+mcp         linear      ない         clam login mcp linear
+mcp         docs        ない         export DOCS_MCP_TOKEN=…（または clam login mcp docs）
+credential  tracker     ない         export TRACKER_TOKEN=…
+$ clam login provider claude
+$ clam login repo acme/app
+$ clam login mcp linear
+$ clam approve -repo acme/app
+$ clam claude -repo acme/app
+```
+
+## `clam login`
+
+どの種類も、使うときに clam が値を探す順（`credential.Keys` など、`docs/credential-sources.md` の出どころ）をそのまま使う。`clam login` は、その順で今使える値があるかを確かめ、なければ用意する。値が環境変数から来るときは何も保存せず、その変数の名前を言う。
+
+### 種類と出どころ
+
+| 種類 | 名前 | clam.json のどこ | 出どころ | `clam login` がすること |
+| --- | --- | --- | --- | --- |
+| `mcp` | サーバーの名前 | `mcpServers.<name>`（http） | `oauth` | ブラウザで承認し、トークンをキーチェーンに置く |
+| | | | `token.fromEnv` | 変数があれば使えると言う。なければ聞いてキーチェーンに置く |
+| | | | `token`（`fromEnv` なし） | 聞いてキーチェーンに置く |
+| `repo` | `owner/name` | `repo` | なし、`{"from": "keychain"}` | kind の環境変数があれば使えると言う。なければ聞いてキーチェーンに置く |
+| | | | `{"fromEnv": "VAR"}` | `VAR` があれば使えると言う。なければ `VAR` を設定するよう言う |
+| | | | `{"from": "git-credential"}` | `git credential fill` を 1 度動かす。clam は何も置かない |
+| `provider` | `claude` | `claude.provider` | `anthropic` | 鍵を選ぶ順で探す。どれもなければ、API キーか `claude setup-token` のトークンかを聞いて置く |
+| | | | `vertex` | `gcloud auth print-access-token` を 1 度動かす。clam は何も置かない |
+| | | | `gateway` | `token` の出どころで、上の `repo` と同じ |
+| `provider` | `antigravity` | なし | Gemini の API キー | 環境変数があれば使えると言う。なければ聞いて置く |
+
+`clam.json` の `credentials`（`fromEnv` だけ）と stdio の MCP サーバーの `credentials` は、`clam login` の種類にしない。`clam login status` が変数の名前を言うだけ。
+
+### `clam login mcp <server>`
+
+1. clam.json を読む。値の解決はしない（「clam.json の読み方」）。
+2. `mcpServers` に `<server>` の http サーバーがなければ、ある名前を並べて失敗。stdio のサーバーなら、`credentials` の変数の名前を言って失敗。
+3. サーバーの URL を 1 行出す。
+4. `oauth` のとき:
+   1. `oauth.clientSecret` があり、その変数がなければ、キーチェーンにあるかを見る。なければ聞いてキーチェーンに置く（今の `clam key set mcp-client` と同じ）。
+   2. `oauth.Keeper.Login` でブラウザを開き、承認を待つ。トークンはキーチェーンに置く。名前に URL とクライアントが入るので（`oauth.Keeper.key`）、同じ名前の別のサーバーには使われない。
+   3. すでに使えるトークンがあっても、承認し直す。別のアカウントに替えるのに使える。
+5. `token` のとき:
+   1. `token.fromEnv` の変数があれば、「`$VAR` から使う。何も置かない」と言って終わる。
+   2. なければ値を聞き、キーチェーンに置く。`fromEnv` があれば、その変数が先に使われることも言う。
+6. どちらもなければ（トークンを取らないサーバー）、要らないと言って終わる。
+
+MCP サーバーの固定のトークンとクライアントの secret のキーチェーンの名前に、URL のホストを入れる（`mcp-<server>-<host>`、`mcp-client-<server>-<host>`）。別のリポジトリの clam.json が同じ名前で別の URL を書いても、そのトークンは渡らない。今の名前（`mcp-<server>`）で置いたものは読まない。`clam login mcp` でもう一度置く。
+
+### `clam login repo <owner/name>`
+
+1. clam.json の `repo` から kind、ホスト、`token` の出どころを決める。`repo` がなければ github と `github.com`。
+2. 名前の形を kind で確かめる（`gitrepo.Repo.ValidName`）。
+3. ホストと名前を 1 行出す。
+4. `token` で分ける。
+   - キーチェーン: kind の環境変数（`GITHUB_TOKEN`、`GITLAB_TOKEN`）があれば使えると言う。なければ聞いて、`gitrepo.Repo.Key` の名前で置く。
+   - `fromEnv`: 変数があれば使えると言う。なければ「`export VAR=…` を設定する」と言って失敗。何も置かない。
+   - `git-credential`: `git credential fill` を、サンドボックスを始める前と同じ形で 1 度動かす（`/` で動かし、stderr を見せる。helper がブラウザを開いてよい）。値が返れば使えると言い、期限があれば出す。値は捨てる。
+
+### `clam login provider claude`
+
+clam.json の `claude.provider` で分ける。なければ `anthropic`。
+
+- `anthropic`
+  1. 今の鍵を選ぶ順（`-key-helper` を除く: `ANTHROPIC_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーンの `anthropic` と `claude-subscription`、managed settings と `~/.claude/settings.json` の apiKeyHelper）で探す。
+  2. 見つかれば、どれを使うかを言って終わる。apiKeyHelper なら `claude.Helper.First` で 1 度動かし、stderr を見せる。
+  3. どれもなければ、API キーか、`claude setup-token` のトークンかを聞く。選んだ方をキーチェーンに置く。
+- `vertex`
+  1. `gcloud` が `PATH` にあるかを見る。なければ、入れるよう言って失敗。
+  2. `gcloud auth print-access-token` を `docs/claude-harness.md` の「vertex のトークン」と同じ形で 1 度動かす。失敗すれば `gcloud auth login` を勧めて失敗。
+  3. 動けば、gcloud のアカウント（`gcloud config get account`）と clam.json の `project`、`region` を出す。clam は何も置かない。
+- `gateway`
+  1. `baseUrl` を 1 行出す。
+  2. `token` の出どころで `repo` と同じように分ける。キーチェーンなら名前は `claude-gateway <host>`。`command` なら 1 度動かして stderr を見せ、値は捨てる。
+
+### `clam login provider antigravity`
+
+`GEMINI_API_KEY` があれば使えると言う。なければ聞いて、キーチェーンの `gemini` に置く。clam.json は読まない。
+
+## `clam login status`
+
+clam.json が要るすべての資格情報について、使えるかを並べる。何も変えない。ブラウザも開かず、ホストのコマンドも動かさない。
+
+- 最初の行は、使う clam.json のパスと承認の状態（承認済み、承認後に変わった、まだ承認していない、clam.json なし）。承認が要れば `clam approve …` の形で出す。
+- 並べるもの:
+  - `provider`: 最後の引数のハーネスのもの（既定は `claude`、`run` なら出さない）。
+  - `repo`: `-repo` があるときだけ。
+  - `mcp`: http の MCP サーバーのうち、`oauth` か `token` のあるもの。
+  - `credential`: `credentials` と stdio の MCP サーバーの `credentials`。
+- 状態:
+
+| 状態 | 意味 |
+| --- | --- |
+| `ok` | 値がある。どこから来るかも出す（`$VAR`、キーチェーン）。OAuth なら期限と refresh token の有無 |
+| `ない` | 値がない。足りなければの欄に、打つコマンドそのものを出す |
+| `動かしていない` | コマンドで得る出どころ（git-credential、gcloud、apiKeyHelper、gateway の `command`）。コマンドが `PATH` にあるかだけを見る。確かめるには `clam login …` |
+
+- `ない` があれば失敗の終了コードで終わる。`動かしていない` は失敗にしない。
+- 値は出さない。長さも、先頭の数文字も出さない。
+
+## `clam logout`
+
+`clam logout <kind> <name>` は、`clam login` がキーチェーンに置いたものを消す。
+
+| 種類 | 消すもの |
+| --- | --- |
+| `mcp` | OAuth のトークンとクライアント登録（URL とクライアントで決まる名前のもの）、固定のトークン、クライアントの secret |
+| `repo` | `gitrepo.Repo.Key` の名前のトークン |
+| `provider claude` | `anthropic` ならキーチェーンの `anthropic` と `claude-subscription`、`gateway` なら `claude-gateway <host>` |
+| `provider antigravity` | キーチェーンの `gemini` |
+
+- 何も消さなかったら、そう言って失敗。値が環境変数から来ているなら、その名前を言う。git の helper、gcloud、apiKeyHelper のものは clam が持っていないので、そう言う。
+- サーバー側でトークンを取り消すことはしない。
+
+## 今のコマンドの扱い
+
+`clam key` と `clam mcp login` はなくす。別名として残さない。
+
+| 今 | これから |
+| --- | --- |
+| `clam mcp login [-config f] server` | `clam login mcp server [-config f]` |
+| `clam key set mcp server`、`clam key set mcp-client server` | `clam login mcp server` |
+| `clam key set github owner/name [host]`、`gitlab …` | `clam login repo owner/name` |
+| `clam key set anthropic`、`claude-subscription` | `clam login provider claude` |
+| `clam key set gemini` | `clam login provider antigravity` |
+| `clam key delete …` | `clam logout …` |
+
+理由:
+
+- 同じことに 2 つの道があると、テストと文書が倍になり、`status` が勧めるコマンドと人が覚えるコマンドが食い違う。
+- `clam key set mcp` は名前だけで置くが、これからは URL と結び付けて置く。名前が同じでも意味が違うので、残せば誤解を生む。
+- `clam key set github owner/name host` は、clam.json の `repo` と別にホストを指せる。`clam login repo` は clam.json から決めるので、食い違いが起きない。
+
+`clam key` か `clam mcp` を打つと、知らないコマンドとして使い方を出す前に、上の表の新しい形を 1 行出す。
+
+## clam.json の場所
+
+`clam run`、`clam claude`、`clam antigravity`、`clam resume`、`clam login`、`clam logout`、`clam approve` のどれも、同じ順で clam.json を選ぶ。
+
+1. `-config file` があればそれ。ないと失敗。`-config ''` なら読まない。
+2. `-dir folder` があれば `folder/clam.json`。
+3. それ以外（`-repo` のときを含む）は `./clam.json`。
+4. 2 と 3 のファイルがなければ、clam.json なしで動く。`clam run` は `image` が要るので失敗する（今と同じ）。
+
+`clam claude` と `clam antigravity` も、`-config` なしでリポジトリの clam.json を読む。チームのメンバーが毎回 `-config` を付けずに済み、付け忘れてチームの rule なしで動くこともない。読んだ clam.json はどれも承認を通るので、リポジトリが持ち込む rule が黙って効くことはない。この既定は、承認と同時か後に入れる。先には入れない。
+
+`-repo` のとき、`./clam.json` が `-repo` のリポジトリのものかは確かめない（「未決」の 1）。
+
+## 承認
+
+### 何から守るか
+
+- エージェントは同じリポジトリで働き、clam.json を書き換えて push できる。それが merge され、メンバーが pull すると、エージェントが自分の rule を広げたことになる。
+- clone したリポジトリは、自分の clam.json を持ち込む。
+- 承認は、clam.json が許すことが変わったとき、それを使う人が見てからでないと効かないようにする。
+
+clam の外に置くもの: clam.json の変更をチームで見る仕組み。CODEOWNERS で clam.json の持ち主を決め、ブランチの保護でその人のレビューを必須にする。clam はこれを設定も確認もしない。承認は各自の手元の最後の関門で、チームのレビューの代わりではない。
+
+### 何が変更か
+
+承認の対象は「効く中身」。次をまとめた正規の JSON で、その SHA-256 で比べる。
+
+| 含むもの | 形 |
+| --- | --- |
+| clam.json | 読んだ値。`$schema` は除く。キーの順や空白は変更にしない |
+| preset | 各 preset が展開した rule。`{repo}` は置き換えずに残す。新しい clam で preset の中身が変わればこれが変わる |
+| clam.json が指すファイル | 中身そのもの。今は `claude.managedSettings` のファイル。指すフィールドが増えたら、ここに足す |
+| 形の版 | 効く中身の形を変えたら上げる。上がれば全員に承認し直しを求める |
+
+含まないもの:
+
+- 資格情報の値（clam.json にないので入らない）。
+- ハーネス（`clam claude` など）が足す rule。clam 自身のもので、リポジトリから来ない。
+- `-repo`、`-ref`、`-push` などコマンドラインで選ぶこと。打つのはその人自身。
+
+### 置き場所
+
+`os.UserConfigDir()`（`~/Library/Application Support`）の `clam/approved/<clam.json のパスの SHA-256>.json`。フォルダは 0700、ファイルは 0600 で、一時ファイルに書いて rename で置き換える。
+
+```json
+{
+  "version": 1,
+  "path": "/Users/me/src/app/clam.json",
+  "approved": "2026-12-21T03:00:00Z",
+  "hash": "sha256:…",
+  "content": { "…": "承認した効く中身" }
+}
+```
+
+- パスはシンボリックリンクを解いた絶対パス。
+- `content` を持つのは、次に変わったとき差分を出すため。値は入っていない。
+- エージェント VM からは届かない。ホストのファイルで、VM にマウントしない。
+
+承認済みとみなすのは次のどちらか。
+
+- そのパスの記録の `hash` が、今の効く中身と同じ。
+- そのパスの記録はないが、ほかのパスの記録に同じ `hash` がある。同じ中身は同じことしか許さないので、新しい worktree や clone で聞き直さない。このときはそのパスの記録を作り、そう 1 行出す。
+
+### 差分の見せ方
+
+JSON の行の差分ではなく、許すことの足し引きで見せる。前の `content` がなければ、すべてを足したものとして見せる。
+
+```
+clam.json: /Users/me/src/app/clam.json が、承認した後に変わった
+
+rule（エージェント）
+  + POST https://tracker.example.com/api   資格情報 tracker
+  - GET  https://registry.npmjs.org/
+preset
+  + github-read（資格情報 github-api）
+      GET https://api.github.com/repos/{repo}/issues
+      …
+MCP サーバー
+  + docs  https://mcp.docs.example.com/mcp  ツール search_docs
+  ~ linear  ツール + create_issue
+資格情報
+  + tracker  tracker.example.com  bearer  $TRACKER_TOKEN
+私的アドレスのホスト
+  + git.corp.example
+claude.managedSettings（claude-managed-settings.json）
+  ~ permissions.allow  + "Bash(npm publish:*)"
+image
+  ~ alpine:3.22 → alpine:3.23
+```
+
+- まとまりは、rule（エージェント、stdio の MCP サーバーごと）、preset（展開した rule も出す）、MCP サーバー（URL、ツール、`oauth`／`token` の別）、資格情報（名前、ホスト、付け方、変数名）、`allow.urls`、`allow.hosts`、私的アドレスのホスト、`repo`、`claude.provider`、managed settings（キーのパスごと）、`image`・`env`・上限。
+- 1 つの rule は 1 行: メソッド、scheme とホストとパス、種類（`gitPush` など）、資格情報、`tools`。
+- 変わった項目は `~` で、変わったフィールドだけ出す。
+
+### `clam approve`
+
+```
+clam approve [-config file | -dir folder | -repo name]
+```
+
+1. clam.json を選び、効く中身を作る。読めなければ失敗（承認できるのは、読める clam.json だけ）。
+2. 承認済みなら、そう言って終わる。
+3. 差分を出し、「承認する？ [y/N]」と聞く。既定は No。
+4. y なら記録を書く。
+
+端末がなければ失敗する。承認を飛ばす `-y` は作らない。
+
+### 動かすときの確かめ
+
+`clam run`、`clam claude`、`clam antigravity`、`clam resume` は、サンドボックスを作る前に、選んだ clam.json が承認済みかを見る。clam.json なしなら見ない。
+
+| 動かし方 | 承認済みでないとき |
+| --- | --- |
+| 端末で対話（`-p` なし、stdin が端末） | 差分を出して聞く。y なら記録してそのまま始める。N なら何もせず失敗 |
+| `-p`、または stdin が端末でない | 聞かずに失敗。`clam approve …`（同じ `-config`／`-dir`／`-repo` を付けた形）を出す |
+
+`clam resume` は、作ったときに記録した clam.json のパスを読み直すので、同じ確かめをする。
+
+`clam login`、`clam logout`、`clam login status` は承認を求めない。サンドボックスを作らず、エージェントに何も許さないため。代わりに、使う clam.json のパスと、相手の URL やホストを出す。
+
+## 秘密をリポジトリから離す
+
+- clam.json には値の入るフィールドがない。値は `fromEnv` の変数名か、`from` の種類で指すだけ。
+- `clam login` が置くのは macOS のキーチェーン（サービス `clam`）だけ。リポジトリにも、clam.json の隣にも、何も書かない。
+- 承認の記録は効く中身だけを持ち、値は持たない。置き場所はリポジトリの外。
+- `clam login status` と承認の差分は値を出さない。変数名とキーチェーンの名前だけ。
+- キーチェーンの名前は、値を送ってよい先（URL、ホスト、リポジトリ）と結び付ける。別のリポジトリの clam.json が同じ名前を書いても、別の先に値は渡らない。
+- 値はホストとゲートウェイ VM にだけ渡る（`docs/credential-sources.md`）。
+
+## clam.json の読み方
+
+`clam login`、`clam logout`、`clam login status`、承認は、資格情報の値を解決せずに clam.json を読む。今の `openConfig` は `fromEnv` の変数がないと失敗するので、読むことと値を解決することを分ける。
+
+- 読む: 形の確かめ、preset の展開、指すファイルの読み込みまで。結果は効く中身と、要る資格情報の一覧（種類、名前、出どころ、変数名、キーチェーンの名前、送る先）。
+- 解決する: 一覧の各出どころから値を得る。サンドボックスを始めるときだけ。
+
+効く中身と資格情報の一覧は、同じ読み込みの結果から作る。`status` と承認と実際に動かすときで、clam.json の読み方が食い違わない。
+
+## 部品と置き場所
+
+| 置き場所 | 1 つの仕事 |
+| --- | --- |
+| `cmd/clam/login.go`（新） | `clam login`、`clam login status`、`clam logout` の引数と、種類ごとの手順 |
+| `cmd/clam/approve.go`（新） | `clam approve`、動かすときの確かめ、端末で聞くこと |
+| `cmd/clam/config.go` | 読むことと解決することを分ける。効く中身と、要る資格情報の一覧を作る。clam.json の場所を選ぶ |
+| `host/approval`（新） | 効く中身の正規化と hash、記録の読み書き、2 つの効く中身の差分 |
+| `host/mcp` | キーチェーンの名前に URL のホストを入れる |
+| `cmd/clam/keys.go`、`mcplogin.go` | なくす。`keyPrompt` は `login.go` に移す |
+
+`host/approval` は clam.json の型を知らない。差分は、`cmd/clam` が効く中身を「まとまり → 項目の名前 → 1 行の表し方」に直したものを比べる。
+
+## テスト
+
+| 部品 | テスト |
+| --- | --- |
+| `host/approval` | 正規化: キーの順と空白で hash が変わらない。`$schema` で変わらない。どのフィールドを変えても変わる。指すファイルの中身で変わる。preset の展開で変わる。版で変わる |
+| | 記録: パスごとに書き、読み戻せる。パーミッション 0700／0600。途中で落ちても前の記録が残る（rename）。シンボリックリンクを解いたパスで引く。同じ hash がほかのパスにあれば承認済み |
+| | 差分: rule・preset・MCP サーバー・資格情報・私的アドレス・managed settings・`image` の足し引きと変化を、固定した出力（golden）で比べる。前の記録がないときはすべて足したもの。値が出ないこと（変数名に値を入れた偽の環境で、出力に値がない） |
+| `cmd/clam`（承認） | 承認済みなら聞かずに始める。変わっていれば、端末ありで y は始めて記録し、N は始めない。`-p` と端末なしは失敗し、出すコマンドが同じ `-config`／`-dir`／`-repo` を持つ。`clam resume` も確かめる。clam.json なしなら確かめない |
+| `cmd/clam`（場所） | `-config`、`-config ''`、`-dir`、`./clam.json`、ファイルがないときの表。`clam run` は clam.json なしで失敗。`clam claude` は読む |
+| `cmd/clam`（読み方） | `fromEnv` の変数がなくても読めて、一覧に変数名が入る。解決は今と同じく失敗する |
+| `cmd/clam`（login） | 種類ごと、出どころごとの表のテスト。偽のキーチェーンと偽の環境で: 環境変数があれば何も置かない、なければ聞いて置く、`fromEnv` だけのものは置かずに失敗。偽の `git`、`gcloud`、apiKeyHelper を `PATH` に置き、1 度だけ動くこと、値を置かないこと。OAuth は偽のサーバーで `Login` が呼ばれ、URL とクライアントで決まる名前に置くこと |
+| `cmd/clam`（status） | 状態の表（`ok`、`ない`、`動かしていない`）と終了コード。コマンドを動かさない、ブラウザを開かない、キーチェーンに書かない（偽のキーチェーンで書き込みがないこと）。値を出さない。勧めるコマンドを打つとその行が `ok` になること |
+| `cmd/clam`（logout） | 種類ごとに消す名前。何もなければ失敗。環境変数から来るものは名前を言う |
+| `cmd/clam`（引数） | 素の `clam login` は使い方を出して失敗し、何も読まない。`status` が種類として読まれない。`clam key`、`clam mcp` は新しい形を出す |
+| `host/mcp` | キーチェーンの名前が URL のホストで変わる。同じ名前で別の URL の clam.json に、置いたトークンが渡らない |
+
+手で確かめること: 新しいメンバーとして、`clam login status` が勧めるコマンドを上から打っていき、`clam claude -repo …` が動くこと。エージェントに clam.json の rule を足させて push させ、pull した後の `clam claude` が差分を出して止まること。
+
+## 作る順番と待つもの
+
+| 順 | 何を | 待つもの |
+| --- | --- | --- |
+| 1 | 読むことと解決することを分け、要る資格情報の一覧を作る | `claude/rule-presets-6f9155`（`config.go`、preset）と `claude/token-sources-bd6ec9`（`repo` の出どころ、私的アドレスのホスト）が main に入ること |
+| 2 | `host/approval`、`clam approve`、動かすときの確かめ（`-config` を付けたときと `clam run` の `./clam.json`） | 1 |
+| 3 | `clam login mcp`、`clam login repo`、`clam logout` の同じ種類、MCP のキーチェーンの名前 | 1 |
+| 4 | `clam login provider`（`anthropic` と `antigravity`） | 1 |
+| 5 | `clam login status` | 3、4 |
+| 6 | `clam key`、`clam mcp login` をなくし、README と `docs/config.md` を直す | 3、4 |
+| 7 | clam.json の場所（`-dir` と、`clam claude`／`clam antigravity` の既定） | 2 |
+| 8 | `provider` の `vertex`、`gateway`。managed settings のファイルを効く中身に入れる | `docs/claude-harness.md` の順 3〜5 |
+
+2 と 3 と 4 は互いに関わらない。7 は 2 より先に入れない。
+
+## 未決（ユーザーに聞くこと）
+
+1. `-repo` のときに読む clam.json。今の設計は `./clam.json`。ほかに、今いるチェックアウトが `-repo` のリポジトリであること（origin が合うこと）を確かめる、または `-ref` の clam.json をリモートから取る、がある。後者はホストに git の資格情報が要る。
+2. `credentials` の資格情報（今は `fromEnv` だけ）を、キーチェーンからも読めるようにし、`clam login credential <name>` を足すか。
+3. `clam logout mcp` で、OAuth のトークンをサーバー側でも取り消すか（revocation endpoint があるとき）。
+4. スクリプトや CI のために、端末なしで承認する手段（`clam approve -y` など）を作るか。今は作らない。
+5. 承認をパスごとでなく、リポジトリ（origin と、リポジトリの中のパス）ごとにするか。今は、同じ中身ならほかのパスでも承認済みにするだけで、中身が違えば worktree ごとに承認する。
+6. `clam login status` に、コマンドで得る出どころ（gcloud など）も動かして確かめる選び方（`-check` など）を足すか。
