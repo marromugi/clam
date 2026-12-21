@@ -32,6 +32,9 @@ type Account struct {
 // at least 5 minutes left.
 const Every = 2 * time.Minute
 
+// every is how often Apply's keep renews: Every, but in tests.
+var every = Every
+
 // Gcloud is the account command, a gcloud, is logged in to, and its project.
 func Gcloud(ctx context.Context, command string) (Account, error) {
 	run := func(ctx context.Context, args ...string) (string, error) {
@@ -116,10 +119,8 @@ func (a Account) Apply(spec *sandbox.Spec, apis []string, first string) error {
 			PathPrefix: "/", Credential: cred.Name})
 	}
 	spec.GoogleCloud = &policy.GoogleCloud{Email: a.Email, Project: a.Project}
-	spec.Keep = append(slices.Clip(spec.Keep), func(ctx context.Context, s *sandbox.Sandbox) {
-		a.renew(ctx, Every, apis, func(ctx context.Context, sec protocol.Secret) error {
-			return sandbox.GiveSecret(ctx, s.Gateway, sec)
-		})
+	spec.Keep = append(slices.Clip(spec.Keep), func(ctx context.Context, give func(context.Context, protocol.Secret) error) {
+		a.renew(ctx, every, apis, give)
 	})
 	return nil
 }

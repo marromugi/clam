@@ -101,10 +101,10 @@ type Spec struct {
 	// Renew are the Secrets the host keeps current while the sandbox runs,
 	// as the caller of Start has credential.Renew do.
 	Renew []credential.Renewed
-	// Keep keep other Secrets current on the host, each on its own: each
-	// runs once the sandbox has started, until its ctx ends, as the caller
-	// of Start runs it. None asks the gateway for refusals.
-	Keep []func(ctx context.Context, s *Sandbox)
+	// Keep keep other Secrets current on the host, each on its own with
+	// give, which hands the gateway a secret: each runs once the sandbox has
+	// started, until its ctx ends, as the caller of Start runs it.
+	Keep []func(ctx context.Context, give func(context.Context, protocol.Secret) error)
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).

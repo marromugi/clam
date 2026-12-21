@@ -78,6 +78,7 @@ import (
 	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
 	"clam/host/terminal"
+	"clam/protocol"
 )
 
 // Exit codes of clam's own; any other is the command's.
@@ -455,13 +456,7 @@ func start(o options) (code int, err error) {
 			code, err = failed, errors.Join(err, stopErr)
 		}
 	}()
-	if len(spec.Keep) > 0 {
-		keeping, end := context.WithCancel(ctx)
-		defer end()
-		for _, keep := range spec.Keep {
-			go keep(keeping, s)
-		}
-	}
+	defer startKeeps(ctx, func(ctx context.Context, sec protocol.Secret) error { return sandbox.GiveSecret(ctx, s.Gateway, sec) }, spec.Keep)()
 	renewed := spec.Renew
 	if helper != nil {
 		renewed = append(renewed, helper.Renewed(o.claude.Key.Value))
@@ -527,4 +522,13 @@ func terminalEnv(getenv func(string) string) []string {
 		}
 	}
 	return env
+}
+
+// startKeeps starts each of keeps with give, and returns what ends them.
+func startKeeps(ctx context.Context, give func(context.Context, protocol.Secret) error, keeps []func(context.Context, func(context.Context, protocol.Secret) error)) (end func()) {
+	ctx, end = context.WithCancel(ctx)
+	for _, keep := range keeps {
+		go keep(ctx, give)
+	}
+	return end
 }

@@ -51,7 +51,7 @@ func TestApply(t *testing.T) {
 		t.Errorf("google cloud %+v", spec.GoogleCloud)
 	}
 	if len(spec.Keep) != 1 {
-		t.Errorf("keep %d", len(spec.Keep))
+		t.Fatalf("keep %d", len(spec.Keep))
 	}
 	if err := a.Apply(&sandbox.Spec{}, []string{"storage"}, "a b"); err == nil {
 		t.Error("a token no header can carry accepted")
@@ -254,4 +254,40 @@ func TestRenewWaits(t *testing.T) {
 	if Every <= 0 || Every >= 5*time.Minute {
 		t.Errorf("Every %v", Every)
 	}
+}
+
+// Apply's keep renews every API's credential with give until its ctx ends,
+// and leaves any keep already there.
+func TestApplyKeep(t *testing.T) {
+	before := func(context.Context, func(context.Context, protocol.Secret) error) {}
+	spec := sandbox.Spec{Keep: []func(context.Context, func(context.Context, protocol.Secret) error){before}}
+	a := Account{Email: "me@example.com", Project: "p", Token: func(context.Context) (string, error) { return "t", nil }}
+	if err := a.Apply(&spec, []string{"storage"}, "ya29.a"); err != nil || len(spec.Keep) != 2 {
+		t.Fatalf("%v, keep %d", err, len(spec.Keep))
+	}
+	every = 5 * time.Millisecond
+	t.Cleanup(func() { every = Every })
+	ctx, cancel := context.WithCancel(t.Context())
+	given := make(chan protocol.Secret, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		spec.Keep[1](ctx, func(_ context.Context, s protocol.Secret) error {
+			select {
+			case given <- s:
+			default:
+			}
+			return nil
+		})
+	}()
+	select {
+	case s := <-given:
+		if s != (protocol.Secret{Credential: "clam-gcloud-storage", Value: "t"}) {
+			t.Errorf("given %+v", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing given")
+	}
+	cancel()
+	<-done
 }
