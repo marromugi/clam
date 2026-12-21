@@ -149,7 +149,7 @@ clam.json の `repo`:
 
 キーチェーンの名前は、ホストが kind の公開ホスト（`github.com`、`gitlab.com`）でなければ、名前の前にホストと空白が付く（`gitlab git.corp.example group/name`）。名前には空白がないので、`gitlab.com` の `git.corp.example/group/name` という入れ子のグループとは別の名前になる。リポジトリごとに 1 つ。
 
-clone と push のスクリプトと rule は `host/provider/gitrepo` が両方の kind に共通で持つ。資格情報の名前は `clam-<kind>`。
+clone と push のスクリプトと rule は `host/provider/gitrepo` が両方の kind に共通で持つ。資格情報の名前は `clam-<kind>-git`（gitlab.com の REST API の `clam-gitlab` とは別）。
 
 `token` の出どころ:
 

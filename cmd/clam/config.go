@@ -27,6 +27,8 @@ import (
 	"clam/host/provider/gitrepo"
 	"clam/host/provider/google"
 	"clam/host/sandbox"
+	"clam/host/tool"
+	"clam/host/tool/glab"
 	"clam/policy"
 	"clam/protocol"
 )
@@ -59,6 +61,42 @@ type config struct {
 	Schema string `json:"$schema"`
 	// MCPServers are the MCP servers the agent's harness is told of, by name.
 	MCPServers mcpServers `json:"mcpServers"`
+	// Tools name programs of the image, of knownTools, the agent may run.
+	Tools []string `json:"tools"`
+}
+
+// knownTools are what a config's tools may name.
+var knownTools = []tool.Tool{glab.Tool}
+
+// toolNames are the names of knownTools.
+func toolNames() []string {
+	names := make([]string, len(knownTools))
+	for i, t := range knownTools {
+		names[i] = t.Name
+	}
+	return names
+}
+
+// unkeyed is what a config names whose keys configSpec looks up.
+type unkeyed struct {
+	remotes []remote
+	tools   []tool.Tool
+}
+
+// tools are the knownTools c names.
+func (c config) tools() ([]tool.Tool, error) {
+	var out []tool.Tool
+	for i, name := range c.Tools {
+		j := slices.IndexFunc(knownTools, func(t tool.Tool) bool { return t.Name == name })
+		switch {
+		case j < 0:
+			return nil, fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
+		case slices.Contains(c.Tools[:i], name):
+			return nil, fmt.Errorf("tool %q: named twice", name)
+		}
+		out = append(out, knownTools[j])
+	}
+	return out, nil
 }
 
 // mcpServer is an MCP server of clam.json: its "type" picks which kind it
@@ -279,24 +317,28 @@ type envCredential struct {
 }
 
 // readConfig reads r into a spec that lacks what the command line gives, and
-// the remote MCP servers r names, which it lacks too. getenv looks up
+// the remote MCP servers and tools r names, which it lacks too. getenv looks up
 // credentials' values. repo, when set, gets its kind, host and where its token
 // comes from; clam.json's repo is checked without it too. image is the one
 // used when r names none.
-func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
+func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
 	c := config{Image: image, PidsMax: 1024, MemoryMiB: 4096}
 	if err := readJSON(r, &c); err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	if c.Image == "" {
-		return sandbox.Spec{}, nil, errors.New("no image")
+		return sandbox.Spec{}, unkeyed{}, errors.New("no image")
 	}
 	remotes, err := c.remotes()
 	if err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
+	}
+	tools, err := c.tools()
+	if err != nil {
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	spec := sandbox.Spec{
 		Image:        c.Image,
@@ -310,30 +352,30 @@ func readConfig(r io.Reader, image string, repo *gitrepo.Repo, getenv func(strin
 		checked = &gitrepo.Repo{}
 	}
 	if err := c.Repo.apply(checked); err != nil {
-		return sandbox.Spec{}, nil, fmt.Errorf("repo: %w", err)
+		return sandbox.Spec{}, unkeyed{}, fmt.Errorf("repo: %w", err)
 	}
 	if err := checkRules(c.Rules, "the agent"); err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	rules := c.Rules
 	for _, u := range c.Presets {
 		more, err := u.rules(repo)
 		if err != nil {
-			return sandbox.Spec{}, nil, err
+			return sandbox.Spec{}, unkeyed{}, err
 		}
 		rules = append(rules, more...)
 	}
 	spec.Allow(rules...)
 	if err := addCredentials(&spec, c.Credentials, getenv); err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	if spec.Env, err = envOf(c.Env, sandbox.Home); err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	if err := c.addStdio(&spec, getenv); err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
-	return spec, remotes, nil
+	return spec, unkeyed{remotes, tools}, nil
 }
 
 // readJSON reads r, one JSON value, into v. A field v lacks is refused, as a
@@ -495,37 +537,54 @@ func agentSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys, apply
 }
 
 // configSpec is the config at path, which may be empty, with image as the
-// default, and its remote MCP servers' tokens from ks.
+// default, and its remote MCP servers' and tools' keys from ks.
 func configSpec(path, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, error) {
 	var spec sandbox.Spec
-	var rs []remote
+	var u unkeyed
 	var err error
 	if path == "" {
-		spec, rs, err = readConfig(strings.NewReader("{}"), image, repo, ks.Getenv)
+		spec, u, err = readConfig(strings.NewReader("{}"), image, repo, ks.Getenv)
 	} else {
-		spec, rs, err = openConfig(path, image, repo, ks.Getenv)
+		spec, u, err = openConfig(path, image, repo, ks.Getenv)
 	}
 	if err != nil {
 		return spec, nil, err
 	}
-	remotes, err := useMCP(&spec, rs, ks)
+	remotes, err := useMCP(&spec, u.remotes, ks)
+	if err == nil {
+		err = useTools(&spec, u.tools, ks)
+	}
 	if err != nil && path != "" {
 		err = fmt.Errorf("%s: %w", path, err)
 	}
 	return spec, remotes, err
 }
 
-func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, []remote, error) {
+func openConfig(path, image string, repo *gitrepo.Repo, getenv func(string) string) (sandbox.Spec, unkeyed, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return sandbox.Spec{}, nil, err
+		return sandbox.Spec{}, unkeyed{}, err
 	}
 	defer f.Close()
-	spec, rs, err := readConfig(f, image, repo, getenv)
+	spec, u, err := readConfig(f, image, repo, getenv)
 	if err != nil {
-		return sandbox.Spec{}, nil, fmt.Errorf("%s: %w", path, err)
+		return sandbox.Spec{}, unkeyed{}, fmt.Errorf("%s: %w", path, err)
 	}
-	return spec, rs, nil
+	return spec, u, nil
+}
+
+// useTools lets spec's agent run ts, each with its key from ks.
+func useTools(spec *sandbox.Spec, ts []tool.Tool, ks credential.Keys) error {
+	for _, t := range ts {
+		key, err := ks.Get(t.Key, true)
+		if err != nil {
+			return fmt.Errorf("tool %s: %w", t.Name, err)
+		}
+		if err := t.Apply(spec, key); err != nil {
+			return fmt.Errorf("tool %s: %w", t.Name, err)
+		}
+	}
+	return nil
 }
 
 // repoConfig is clam.json's repo: where -repo is, and where its token comes

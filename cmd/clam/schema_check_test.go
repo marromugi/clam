@@ -102,6 +102,8 @@ func TestSchemaExamples(t *testing.T) {
 		"repo token from both, empty":  `{"repo": {"token": {"from": "keychain", "fromEnv": ""}}}`,
 		"credential's holdSeconds 0":   `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "holdSeconds": 0}]}`,
 		"credential's holdSeconds":     `{"credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "T", "holdSeconds": 10}]}`,
+		"no such tool":                 `{"tools": ["gh"]}`,
+		"a tool twice":                 `{"tools": ["glab", "glab"]}`,
 	} {
 		if !json.Valid([]byte(c)) {
 			t.Fatalf("%s: not JSON", name)

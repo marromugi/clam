@@ -83,6 +83,10 @@ func (b readyBackend) Volumes(context.Context) ([]backend.Volume, error) {
 
 func (b readyBackend) DeleteVolume(context.Context, string) error { return nil }
 
+func (b readyBackend) ImageLabels(context.Context, string) (map[string]string, error) {
+	return nil, nil
+}
+
 // What is put in the agent VM's /workspace is Spec.Workspace without what git
 // ignores.
 func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {

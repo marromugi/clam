@@ -227,6 +227,7 @@ func TestParseKey(t *testing.T) {
 		"set mcp":                       "",
 		"set mcp -x":                    "",
 		"set mcp a b":                   "",
+		"set gitlab":                    "gitlab",
 	} {
 		_, k, err := parseKey(strings.Split(args, " "))
 		if (err == nil) != (want != "") || err == nil && k.Name != want {
@@ -876,5 +877,21 @@ func TestKinds(t *testing.T) {
 		if c.k.User != c.user || c.k.Env != c.env {
 			t.Errorf("%s: user %q, env %q", c.k.Name, c.k.User, c.k.Env)
 		}
+	}
+}
+
+// A GitLab repository's token and gitlab.com's API token are two credentials
+// of one sandbox.
+func TestGitLabRepoAndAPI(t *testing.T) {
+	spec := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1}
+	repo := gitrepo.Repo{Kind: gitlab.Kind, Name: "g/x"}
+	if err := repo.UseToken(&spec, "glpat-repo", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := (gitlab.Key{Value: "glpat-api"}).Apply(&spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Credentials) != 2 || spec.Credentials[0].Name == spec.Credentials[1].Name {
+		t.Errorf("credentials %+v", spec.Credentials)
 	}
 }

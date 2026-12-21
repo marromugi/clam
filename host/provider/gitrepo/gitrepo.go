@@ -238,7 +238,7 @@ func (r Repo) Apply(spec *sandbox.Spec) error {
 // UseToken has r cloned, and pushed to, with token, which the gateway adds to
 // the requests; holdSeconds is the credential's, set when the host renews it.
 func (r *Repo) UseToken(spec *sandbox.Spec, token string, holdSeconds int) error {
-	name := "clam-" + r.Kind.Name
+	name := "clam-" + r.Kind.Name + "-git"
 	cred := policy.Credential{Name: name, Host: r.host(), Kind: policy.Basic, User: r.Kind.User, HoldSeconds: holdSeconds}
 	if err := spec.AddCredential(cred, token); err != nil {
 		return fmt.Errorf("%s: %w", r.Kind.Token, err)

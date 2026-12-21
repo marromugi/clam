@@ -455,6 +455,16 @@
         "$ref": "#/definitions/Rule"
       },
       "type": "array"
+    },
+    "tools": {
+      "items": {
+        "enum": [
+          "glab"
+        ],
+        "type": "string"
+      },
+      "type": "array",
+      "uniqueItems": true
     }
   },
   "title": "clam.json",

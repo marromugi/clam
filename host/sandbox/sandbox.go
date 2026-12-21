@@ -78,6 +78,9 @@ type Spec struct {
 	// Servers are MCP servers that run in the agent VM, each a sender of its
 	// own, with rules of its own from AllowServer.
 	Servers []Server
+	// CheckImage, when set, is given the image's labels before anything
+	// starts; what it returns ends Start.
+	CheckImage func(labels map[string]string) error
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -226,6 +229,15 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 	if spec.AuditPath == "" {
 		return nil, audit.ErrNoRecorder
+	}
+	if spec.CheckImage != nil {
+		labels, err := b.ImageLabels(ctx, spec.Image)
+		if err != nil {
+			return nil, fmt.Errorf("image %s: its labels could not be read: %w", spec.Image, err)
+		}
+		if err := spec.CheckImage(labels); err != nil {
+			return nil, fmt.Errorf("image %s: %w", spec.Image, err)
+		}
 	}
 	s := &Sandbox{}
 	defer func() {

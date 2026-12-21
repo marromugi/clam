@@ -185,11 +185,11 @@ func TestGitLab(t *testing.T) {
 	if err := spec.Validate(); err != nil {
 		t.Error(err)
 	}
-	if c := spec.Credentials[0]; c.Name != "clam-gitlab" || c.Host != "git.corp.test" || c.User != "oauth2" || c.HoldSeconds != HoldSeconds {
+	if c := spec.Credentials[0]; c.Name != "clam-gitlab-git" || c.Host != "git.corp.test" || c.User != "oauth2" || c.HoldSeconds != HoldSeconds {
 		t.Errorf("credential %+v", c)
 	}
 	for _, rule := range spec.Rules {
-		if rule.Host != "git.corp.test" || !strings.HasPrefix(rule.PathPrefix, "/group/sub/x.git/") || rule.Credential != "clam-gitlab" {
+		if rule.Host != "git.corp.test" || !strings.HasPrefix(rule.PathPrefix, "/group/sub/x.git/") || rule.Credential != "clam-gitlab-git" {
 			t.Errorf("rule %+v", rule)
 		}
 	}

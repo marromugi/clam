@@ -1,5 +1,6 @@
 # clam-antigravity:latest, for `clam antigravity`: the Antigravity CLI (agy)
 # and git, for arm64. PACKAGES names other Alpine packages to have too.
+# Made from the repository's root: `-f images/antigravity/Dockerfile .`
 FROM alpine:3.22
 ARG PACKAGES=""
 # The manifest's on 2026-12-15
@@ -13,3 +14,8 @@ RUN curl -fsSL -o /tmp/agy.tar.gz \
 	&& install -m 755 /tmp/antigravity /usr/local/bin/agy \
 	&& rm /tmp/agy.tar.gz /tmp/antigravity \
 	&& agy --version
+# TOOLS names folders of host/tool, whose install.sh each runs.
+ARG TOOLS=""
+RUN --mount=type=bind,source=host/tool,target=/clam-tools \
+	for t in $TOOLS; do sh "/clam-tools/$t/install.sh" || exit 1; done
+LABEL clam.tools="$TOOLS"

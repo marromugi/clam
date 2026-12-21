@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -184,6 +185,48 @@ func (b *Backend) Volumes(ctx context.Context) ([]backend.Volume, error) {
 func (b *Backend) DeleteVolume(ctx context.Context, name string) error {
 	_, err := run(ctx, "volume", "delete", name)
 	return err
+}
+
+func (b *Backend) ImageLabels(ctx context.Context, image string) (map[string]string, error) {
+	out, err := run(ctx, "image", "inspect", image)
+	if err != nil {
+		// `container run` fetches an image this machine does not have; so
+		// does this, before it reads one.
+		if _, pullErr := run(ctx, "image", "pull", "--progress", "none", image); pullErr != nil {
+			return nil, fmt.Errorf("%w; fetching it: %w", err, pullErr)
+		}
+		if out, err = run(ctx, "image", "inspect", image); err != nil {
+			return nil, err
+		}
+	}
+	return parseLabels(out, runtime.GOARCH)
+}
+
+// parseLabels reads the labels of the linux/arch variant from what
+// `container image inspect` says of one image.
+func parseLabels(out []byte, arch string) (map[string]string, error) {
+	var images []struct {
+		Variants []struct {
+			Platform struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+			} `json:"platform"`
+			Config struct {
+				Config struct {
+					Labels map[string]string `json:"Labels"`
+				} `json:"config"`
+			} `json:"config"`
+		} `json:"variants"`
+	}
+	if err := json.Unmarshal(out, &images); err != nil || len(images) != 1 {
+		return nil, fmt.Errorf("container image inspect: cannot read %.200q", out)
+	}
+	for _, v := range images[0].Variants {
+		if v.Platform.OS == "linux" && v.Platform.Architecture == arch {
+			return v.Config.Config.Labels, nil
+		}
+	}
+	return nil, fmt.Errorf("the image has no linux/%s variant", arch)
 }
 
 func run(ctx context.Context, args ...string) ([]byte, error) {
