@@ -438,7 +438,9 @@ func TestHeldValueGivenBack(t *testing.T) {
 	server := &mcpServer{}
 	p := startRenewedPlain(t, server, 20)
 	answered := make(chan mcpAnswer, 1)
-	go func() { answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`) }()
+	go func() {
+		answered <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "ping"}`)
+	}()
 	if name := p.refused(t); name != "git-docs" {
 		t.Fatalf("refused %q", name)
 	}
