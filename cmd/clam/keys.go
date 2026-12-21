@@ -15,6 +15,7 @@ import (
 	"clam/host/provider/gitrepo"
 	"clam/host/provider/google"
 	"clam/host/terminal"
+	"clam/policy"
 	"clam/protocol"
 )
 
@@ -105,6 +106,11 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 		return args[0], anthropic.PlanToken, nil
 	case args[1] == "gemini" && len(args) == 2:
 		return args[0], google.APIKey, nil
+	case args[1] == "claude-gateway" && len(args) == 3:
+		if !policy.HostName(args[2]) {
+			return "", credential.Key{}, fmt.Errorf("claude-gateway %q: want the gateway's host, in lower case", args[2])
+		}
+		return args[0], anthropic.GatewayKey(args[2]), nil
 	case args[1] == "gitlab" && len(args) == 2:
 		return args[0], gitlab.Token, nil
 	case repoKinds[args[1]].Name != "" && (len(args) == 3 || len(args) == 4):
@@ -118,7 +124,7 @@ func parseKey(args []string) (verb string, k credential.Key, err error) {
 	case args[1] == "mcp-client" && len(args) == 3:
 		return args[0], mcp.ClientSecretKey(args[2], ""), mcp.ValidName(args[2])
 	}
-	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `claude-subscription`, `gemini`, `gitlab`, `github owner/name [host]`, `gitlab group/name [host]`, `mcp server` or `mcp-client server`")
+	return "", credential.Key{}, errors.New("want `clam key set` or `clam key delete`, then `anthropic`, `claude-subscription`, `claude-gateway host`, `gemini`, `gitlab`, `github owner/name [host]`, `gitlab group/name [host]`, `mcp server` or `mcp-client server`")
 }
 
 func runKey(args []string) error {

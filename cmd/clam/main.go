@@ -14,6 +14,7 @@
 //	clam delete name...
 //	clam key set|delete anthropic
 //	clam key set|delete claude-subscription
+//	clam key set|delete claude-gateway host
 //	clam key set|delete gemini
 //	clam key set|delete gitlab
 //	clam key set|delete github owner/name [host]
@@ -107,6 +108,7 @@ var commands = []command{
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete claude-subscription
+  clam key set|delete claude-gateway host
   clam key set|delete gemini
   clam key set|delete gitlab
   clam key set|delete github owner/name [host]
