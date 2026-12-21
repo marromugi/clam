@@ -284,7 +284,10 @@ func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c polic
 	defer cancel()
 	for {
 		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
-		j.refused.add(c.Name)
+		// A refusal of a value already replaced is not the new one's.
+		if j.secrets.is(c.Name, used) {
+			j.refused.add(c.Name)
+		}
 		if err := j.secrets.await(wait, c.Name, used); err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("its sender left while it was held; not sent again")

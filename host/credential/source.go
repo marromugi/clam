@@ -58,7 +58,7 @@ type Renewer struct {
 	// as it expires.
 	Ahead time.Duration
 	// Apart is the least time between two renewals asked for by a refusal,
-	// and between a renewal and the next one ahead of expiry.
+	// and between a renewal that got the value it had and the next one.
 	Apart time.Duration
 	// Retry is how long a failed renewal waits to be tried again; 0 is
 	// Apart. One a refusal asked for waits for Apart, and stays one for the
@@ -89,7 +89,8 @@ func (r *Renewer) refusedChan() chan struct{} {
 }
 
 // Keep gives each value it renews to give until ctx ends: one renewed ahead
-// of v's expiry, no sooner than Apart after the last renewal, and one renewed
+// of v's expiry, no sooner than Apart after a renewal that got the same value
+// again, and one renewed
 // when Refused says v was refused, no sooner than Apart after the last such
 // renewal. A refusal told while a renewal runs is of the value it replaces.
 func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, string) error) {
@@ -100,6 +101,7 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 	}
 	var last time.Time    // of the last renewal a refusal asked for
 	var tried time.Time   // of the last renewal
+	same := false         // it got the value it had
 	var retryAt time.Time // of a failed renewal; zero after one that worked
 	pending := false      // a refusal waits for Apart to pass
 	failed := false
@@ -112,7 +114,7 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 			at = retryAt
 		default:
 			at = v.RenewAt(r.Ahead)
-			if !at.IsZero() && at.Before(tried.Add(r.Apart)) {
+			if same && !at.IsZero() && at.Before(tried.Add(r.Apart)) {
 				at = tried.Add(r.Apart)
 			}
 		}
@@ -150,6 +152,7 @@ func (r *Renewer) Keep(ctx context.Context, v Value, give func(context.Context, 
 			failed, retryAt = true, wall().Add(retry)
 			continue
 		}
+		same = next.Secret == v.Secret
 		failed, pending, v = false, false, next
 		select {
 		case <-refused:

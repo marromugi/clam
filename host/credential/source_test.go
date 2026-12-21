@@ -495,3 +495,26 @@ func TestRefusedNeverWaits(t *testing.T) {
 		t.Fatal("Refused waited")
 	}
 }
+
+// A value that lives less than Apart is renewed when it is due: Apart parts
+// renewals only when one got the value it had.
+func TestShortLifeNotHeldByApart(t *testing.T) {
+	s := &source{life: 100 * time.Millisecond}
+	r := &credential.Renewer{Source: s, Apart: time.Second, Retry: time.Second, Failed: func(error, bool) {}}
+	given := make(chan string, 10)
+	ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+	defer cancel()
+	go r.Keep(ctx, first(t, s), func(_ context.Context, v string) error { given <- v; return nil })
+	n := 0
+	for {
+		select {
+		case <-given:
+			n++
+		case <-ctx.Done():
+			if n < 3 {
+				t.Errorf("renewed %d times in 700ms of a 100ms life", n)
+			}
+			return
+		}
+	}
+}

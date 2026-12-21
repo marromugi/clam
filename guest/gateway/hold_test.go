@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -325,5 +326,50 @@ func TestPlainHoldRunsOut(t *testing.T) {
 	}
 	if got := len(server.list()); got != 1 {
 		t.Errorf("server got %d requests, want 1", got)
+	}
+}
+
+// lateServer answers the request whose body has "late" only once released.
+type lateServer struct {
+	*mcpServer
+	in, release chan struct{}
+}
+
+func (s lateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	if bytes.Contains(body, []byte("late")) && r.Header.Get("Authorization") == "Bearer expired" {
+		s.in <- struct{}{}
+		<-s.release
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	s.mcpServer.ServeHTTP(w, r)
+}
+
+// A 401 of a value the host has already replaced is no refusal of the new
+// one: the host is not told, and the request is sent again with it.
+func TestRefusalOfReplacedValue(t *testing.T) {
+	server := lateServer{&mcpServer{}, make(chan struct{}), make(chan struct{})}
+	p := startBefore(t, server, []policy.Rule{{
+		Sender: "agent", Scheme: "https", Host: "docs.test", Methods: []string{"POST"}, PathPrefix: "/mcp", Credential: "git-docs",
+	}}, policy.Credential{Name: "git-docs", Host: "docs.test", Kind: policy.Bearer, HoldSeconds: 30})
+	p.give(t, "git-docs", "expired")
+	late := make(chan mcpAnswer, 1)
+	go func() { late <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 1, "method": "late"}`) }()
+	<-server.in
+	first := make(chan mcpAnswer, 1)
+	go func() { first <- mcpPost(t, p.client("agent"), "https://docs.test/mcp", `{"id": 2, "method": "ping"}`) }()
+	if name := p.refused(t); name != "git-docs" {
+		t.Fatalf("refused %q", name)
+	}
+	p.give(t, "git-docs", "s3cret")
+	if a := <-first; a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	close(server.release)
+	if a := <-late; a.code != 200 {
+		t.Errorf("late: %d %q", a.code, a.body)
+	}
+	if name, err := sandbox.Refused(t.Context(), vm{p: p}); err != nil || name != "" {
+		t.Errorf("told the host %q was refused: %v", name, err)
 	}
 }

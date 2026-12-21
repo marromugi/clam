@@ -21,6 +21,13 @@ type secrets struct {
 	changed map[string]chan struct{}
 }
 
+// is reports whether the value of the credential called name is v.
+func (s *secrets) is(name, v string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.values[name] == v
+}
+
 // await returns once the value of the credential called name is other than
 // old, or ctx ends.
 func (s *secrets) await(ctx context.Context, name, old string) error {
