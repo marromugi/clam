@@ -16,7 +16,7 @@
 //	clam shell -dir folder [-config clam.json]
 //	clam shell name
 //	clam list
-//	clam delete name...
+//	clam delete [name...]
 //	clam key set|delete anthropic
 //	clam key set|delete claude-subscription
 //	clam key set|delete gemini
@@ -114,7 +114,7 @@ var commands = []command{
   clam shell -dir folder [-config clam.json]
   clam shell name`},
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
-	{"delete", "Delete kept sandboxes and what is in them.", `  clam delete name...`},
+	{"delete", "Delete kept sandboxes and what is in them; with no name, choose them from a list in this terminal and say yes.", `  clam delete [name...]`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
 	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
   clam key set|delete claude-subscription

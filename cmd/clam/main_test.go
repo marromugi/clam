@@ -178,7 +178,7 @@ func TestParseEmpty(t *testing.T) {
 		}
 	}
 	var out strings.Builder
-	if err := writeList(&out, []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"claude"}`}}); err != nil || !strings.Contains(out.String(), "(empty)") {
+	if err := writeList(&out, []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"claude"}`}}, false); err != nil || !strings.Contains(out.String(), "(empty)") {
 		t.Errorf("list of an empty one: %q, %v", out.String(), err)
 	}
 }
@@ -504,7 +504,7 @@ func TestHelp(t *testing.T) {
 		"shell -h":         "clam shell name",
 		"help shell":       "pushes nothing",
 		"list -h":          "clam list",
-		"delete -h":        "clam delete name...",
+		"delete -h":        "clam delete [name...]",
 		"claude --help":    "-key-helper",
 		"help claude":      "-key-helper",
 		"antigravity -h":   "Gemini",
@@ -1037,7 +1037,7 @@ func TestGitLabRepoAndAPI(t *testing.T) {
 
 func TestWriteListNone(t *testing.T) {
 	var out strings.Builder
-	if err := writeList(&out, nil); err != nil {
+	if err := writeList(&out, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.HasPrefix(got, "No kept sandboxes.") {
@@ -1048,7 +1048,7 @@ func TestWriteListNone(t *testing.T) {
 func TestWriteListSome(t *testing.T) {
 	var out strings.Builder
 	kept := []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"run","dir":"/tmp/p"}`, Bytes: 2048}}
-	if err := writeList(&out, kept); err != nil {
+	if err := writeList(&out, kept, false); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()

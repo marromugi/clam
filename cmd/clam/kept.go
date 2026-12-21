@@ -7,8 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"clam/host/backend/applecontainer"
@@ -16,6 +16,7 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
+	"clam/host/terminal"
 )
 
 // record is what a kept sandbox keeps of the command line that made it, to
@@ -228,37 +229,7 @@ func runList(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return writeList(stdout, kept)
-}
-
-// writeList prints the kept sandboxes as a table, or says there are none.
-func writeList(stdout io.Writer, kept []sandbox.Kept) error {
-	if len(kept) == 0 {
-		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam antigravity` keep one when they end.")
-		return err
-	}
-	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tCREATED\tSIZE\tCOMMAND\tFROM")
-	for _, k := range kept {
-		var r record
-		json.Unmarshal([]byte(k.Record), &r)
-		from := r.Dir
-		if from == "" {
-			from = "(empty)"
-		}
-		if r.Repo != nil {
-			from = r.Repo.Name
-			if r.Repo.Branch != "" {
-				from += " → " + r.Repo.Branch
-			}
-		}
-		created := ""
-		if !r.Created.IsZero() {
-			created = r.Created.Local().Format("2006-01-02 15:04")
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", k.Name, created, size(k.Bytes), r.Verb, from)
-	}
-	return w.Flush()
+	return writeList(stdout, kept, colorful(stdout, os.Getenv))
 }
 
 // size is n bytes for a person to read.
@@ -276,16 +247,23 @@ func size(n int64) string {
 }
 
 func runDelete(args []string) error {
-	if len(args) == 0 {
-		return errors.New("which sandbox? `clam list` shows them")
-	}
-	if isHelp(args[0]) {
+	if len(args) > 0 && isHelp(args[0]) {
 		return commandHelp("delete", "")
+	}
+	inTerminal := terminal.Is(os.Stdin) && terminal.Is(os.Stderr)
+	if len(args) == 0 && !inTerminal {
+		return errors.New("which sandbox? `clam list` shows them")
 	}
 	if err := containerReady(); err != nil {
 		return err
 	}
 	b := applecontainer.New()
+	if len(args) == 0 {
+		var err error
+		if args, err = chooseToDelete(b); err != nil || len(args) == 0 {
+			return err
+		}
+	}
 	var errs []error
 	for _, name := range args {
 		if err := sandbox.Delete(context.Background(), b, name); err != nil {
@@ -295,4 +273,53 @@ func runDelete(args []string) error {
 		say.Done("Deleted " + name)
 	}
 	return errors.Join(errs...)
+}
+
+// chooseToDelete has the person in this terminal choose kept sandboxes and
+// say yes to deleting them; nil when they choose none or say no.
+func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
+	kept, err := sandbox.List(context.Background(), b)
+	if err != nil {
+		return nil, err
+	}
+	if len(kept) == 0 {
+		say.Note("No kept sandboxes to delete")
+		return nil, nil
+	}
+	color := colorful(os.Stderr, os.Getenv)
+	width, _ := terminal.Width(os.Stderr)
+	if width > 0 {
+		width -= len("› [x] ")
+	}
+	rows := keptRows(kept)
+	header, lines := table(rows, color, width)
+	picked, err := pick(os.Stdin, os.Stderr, header, lines, color)
+	if err != nil {
+		return nil, err
+	}
+	if picked == nil {
+		say.Note("Nothing deleted")
+		return nil, nil
+	}
+	names := make([]string, len(picked))
+	for i, n := range picked {
+		names[i] = rows[n].name
+	}
+	yes, err := askNo(deleteQuestion(names))
+	if err != nil {
+		return nil, err
+	}
+	if !yes {
+		say.Note("Nothing deleted")
+		return nil, nil
+	}
+	return names, nil
+}
+
+// deleteQuestion asks to delete names, saying it cannot be undone.
+func deleteQuestion(names []string) string {
+	if len(names) == 1 {
+		return "Delete " + names[0] + " and all that is in it? This cannot be undone."
+	}
+	return fmt.Sprintf("Delete these %d sandboxes (%s) and all that is in them? This cannot be undone.", len(names), strings.Join(names, ", "))
 }
