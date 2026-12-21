@@ -21,7 +21,7 @@ A coding agent runs code it wrote itself, with your keys in reach. clam keeps th
 ## Features
 
 - Run any command, [Claude Code](docs/agents.md#claude-code) or the [Antigravity CLI](docs/agents.md#antigravity-cli) in a sandbox
-- Work on a clone of a GitHub or GitLab repository, your company's own host included (`-repo`), and push the result to a new branch (`-push`), or on a copy of a local folder (`-dir`)
+- Work on a clone of a GitHub or GitLab repository, your company's own host included (`-repo`), and push the result to a new branch (`-push`), or on a copy of a local folder (`-dir`); an agent can also start on an empty workspace
 - Keep a sandbox's workspace and home, and [resume](docs/usage.md#kept-sandboxes) it later
 - Let the agent reach package registries, APIs and [MCP servers](docs/configuration.md#clamjson), remote or local, with per-host, per-method and per-path rules
 - Give the agent [tools](docs/configuration.md#tools) such as `glab` and `gcloud`, with the credential kept in the gateway

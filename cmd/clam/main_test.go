@@ -147,13 +147,39 @@ func TestParseClaude(t *testing.T) {
 	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || !reflect.DeepEqual(*o.claude, claude.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
-	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"fix it"}} {
+	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"-push"}, {"-ref", "v1"}} {
 		if _, err := parse("claude", args); err == nil {
 			t.Errorf("%q accepted", args)
 		}
 	}
 	if o, err := parse("claude", []string{"-dir", "."}); err != nil || o.claude.Prompt != "" || o.claude.Print {
 		t.Errorf("no prompt: %+v, %v", o.claude, err)
+	}
+}
+
+// An agent with neither -repo nor -dir gets an empty workspace; `clam run` and
+// `clam shell` still want one of them.
+func TestParseEmpty(t *testing.T) {
+	for verb, args := range map[string][]string{
+		"claude":      {"-p", "make a script"},
+		"antigravity": {},
+	} {
+		o, err := parse(verb, args)
+		if err != nil || o.dir != "" || o.repo != nil {
+			t.Errorf("clam %s %q: %+v, %v; want an empty workspace", verb, args, o, err)
+		}
+		if r := o.record(time.Now()); r.Dir != "" || r.Repo != nil {
+			t.Errorf("clam %s %q: kept as %+v", verb, args, r)
+		}
+	}
+	for verb, args := range map[string][]string{"run": {"--", "true"}, "shell": nil} {
+		if _, err := parse(verb, args); err == nil || !strings.Contains(err.Error(), "want -dir or -repo") {
+			t.Errorf("clam %s %q: %v, want -dir or -repo", verb, args, err)
+		}
+	}
+	var out strings.Builder
+	if err := writeList(&out, []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"claude"}`}}); err != nil || !strings.Contains(out.String(), "(empty)") {
+		t.Errorf("list of an empty one: %q, %v", out.String(), err)
 	}
 }
 

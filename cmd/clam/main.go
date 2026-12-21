@@ -6,8 +6,10 @@
 //	clam run -dir folder [-config clam.json] -- command...
 //	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
 //	clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]
+//	clam claude [-model name] [-key-helper command] [-config file] [-p] [prompt]
 //	clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
 //	clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
+//	clam antigravity [-model name] [-config file] [-p] [prompt]
 //	clam resume [-p] name [prompt]
 //	clam resume name [-- command...]
 //	clam shell -repo owner/name [-ref branch] [-push] [-config clam.json]
@@ -100,10 +102,12 @@ type command struct{ name, about, usage string }
 var commands = []command{
 	{"run", "Run a command in a sandbox.", `  clam run -repo owner/name [-ref branch] [-push] [-config clam.json] -- command...
   clam run -dir folder [-config clam.json] -- command...`},
-	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
-  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]`},
-	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
-  clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]`},
+	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone; with neither -repo nor -dir, its workspace starts empty.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
+  clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]
+  clam claude [-model name] [-key-helper command] [-config file] [-p] [prompt]`},
+	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone; with neither -repo nor -dir, its workspace starts empty.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
+  clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
+  clam antigravity [-model name] [-config file] [-p] [prompt]`},
 	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran.", `  clam resume [-p] name [prompt]
   clam resume name [-- command...]`},
 	{"shell", "Open a shell in this terminal, in a new sandbox or a kept one, where its agent or command would run. It pushes nothing: the sandbox is kept, and with -push the next `clam resume` that ends pushes what the shell left.", `  clam shell -repo owner/name [-ref branch] [-push] [-config clam.json]
@@ -280,9 +284,11 @@ func parse(verb string, args []string) (options, error) {
 		return o, fmt.Errorf("%w; see `clam %s -h`", err, verb)
 	}
 	switch {
-	case (o.dir == "") == (repo.Name == ""):
-		return o, errors.New("want -dir or -repo, and not both")
-	case o.dir != "" && (repo.Ref != "" || push):
+	case o.dir != "" && repo.Name != "":
+		return o, errors.New("want -dir or -repo, not both")
+	case o.dir == "" && repo.Name == "" && printing == nil:
+		return o, errors.New("want -dir or -repo")
+	case repo.Name == "" && (repo.Ref != "" || push):
 		return o, errors.New("-ref and -push go only with -repo")
 	}
 	if verb == "shell" {
@@ -306,7 +312,7 @@ func parse(verb string, args []string) (options, error) {
 			repo.Branch = fmt.Sprintf("%s%s-%04x", branchPrefix, now, rand.IntN(1<<16))
 		}
 		o.repo = &repo
-	} else {
+	} else if o.dir != "" {
 		dir, err := filepath.Abs(o.dir)
 		if err != nil {
 			return o, err

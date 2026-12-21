@@ -9,11 +9,14 @@ container build -t clam-claude:latest -f images/claude/Dockerfile .
 bin/clam claude -repo owner/name -push
 bin/clam claude -dir ./project
 bin/clam claude -repo owner/name -push -p "fix the failing test"
+bin/clam claude                                  # an empty workspace
 ```
 
 `clam claude` opens Claude Code in this terminal; it runs in the VM. It asks for no permissions there, as the VM is what holds it. `/exit` ends it as usual, and the work goes where `clam run` sends it. Ctrl-] leaves at once, even when nothing answers; the work is then kept, not pushed. A prompt given is what it starts on.
 
 With `-p` it works on the prompt and ends, asking nobody; clam prints what it says and which tools it uses. The other options are those of `clam run`, and `-model`.
+
+With neither `-repo` nor `-dir`, the workspace starts empty: nothing of this Mac goes in, for work that needs no files of yours, such as trying something out or writing something new. The sandbox is kept as any other, and `clam list` shows it as `(empty)`; `-dir .` gives the agent this folder instead.
 
 - `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` (`GITLAB_TOKEN` on GitLab) a token for a repository on github.com (gitlab.com), needed for `-push` and private ones, unless `clam.json`'s `repo` says where else it comes from. Both stay in the gateway VM.
 - With no API key in the environment, clam uses Claude Code's `apiKeyHelper` setting: a shell command that prints a key or a token. clam runs it on this Mac, gives what it prints to the gateway VM, and runs it again every five minutes, or as `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` says. `-key-helper "command"` names one for this run alone, and comes before the environment. The setting is read from `~/.claude/settings.json` and the organization's `managed-settings.json`, never from the repository or folder, which could otherwise run commands here.
@@ -46,6 +49,7 @@ RUN apk add --no-cache go && go install golang.org/x/tools/gopls@latest
 container build -t clam-antigravity:latest -f images/antigravity/Dockerfile .
 bin/clam antigravity -repo owner/name -push
 bin/clam antigravity -dir ./project -p "fix the failing test"
+bin/clam antigravity                             # an empty workspace
 ```
 
 `clam antigravity` runs Google's Antigravity CLI, `agy`, the same way: in this terminal, or with `-p` on the prompt alone, printing its answer. It uses a Gemini API key of Google AI Studio, from `GEMINI_API_KEY`, the macOS keychain (`clam key set gemini`), or asked for. The options are those of `clam claude`, without `-key-helper`; `-model` takes a name as agy lists it, such as `"Gemini 3.6 Flash (Low)"`. A key of the free tier cannot use every model.

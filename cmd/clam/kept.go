@@ -243,6 +243,9 @@ func writeList(stdout io.Writer, kept []sandbox.Kept) error {
 		var r record
 		json.Unmarshal([]byte(k.Record), &r)
 		from := r.Dir
+		if from == "" {
+			from = "(empty)"
+		}
 		if r.Repo != nil {
 			from = r.Repo.Name
 			if r.Repo.Branch != "" {
