@@ -162,10 +162,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch {
 	case len(args) == 1 && (args[0] == "help" || isHelp(args[0])):
-		fmt.Fprint(stdout, usage())
+		printHelp(stdout, usage())
 		return 0
 	case len(args) == 0 || !slices.ContainsFunc(commands, func(c command) bool { return c.name == args[0] }):
-		fmt.Fprint(stderr, usage())
+		printHelp(stderr, usage())
 		return 2
 	case args[0] == "key":
 		if err = runKey(args[1:]); err != nil {
@@ -199,7 +199,7 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		say.Drop()
 	}
 	if help := helpText(""); errors.As(err, &help) {
-		fmt.Fprint(stdout, help)
+		printHelp(stdout, string(help))
 		return 0
 	}
 	if err != nil {
