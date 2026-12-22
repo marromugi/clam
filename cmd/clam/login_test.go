@@ -37,10 +37,8 @@ func fakeKeyring(env map[string]string, kept memStore, typed map[string]string) 
 		},
 		yes:    func(q string) (bool, error) { return typed[q] == "y", nil },
 		helper: func() (*claude.Helper, error) { return nil, nil },
-		gcloud: func(context.Context) (googlecloud.Account, error) {
-			return googlecloud.Account{}, errors.New("no gcloud")
-		},
-		look: func(name string) (string, error) { return "", exec.ErrNotFound },
+		gcloud: "clam-test-no-gcloud",
+		look:   func(name string) (string, error) { return "", exec.ErrNotFound },
 	}
 }
 
@@ -235,10 +233,6 @@ func TestLoginStatus(t *testing.T) {
 	k.typeKey = func(credential.Key) (string, error) { t.Fatal("asked"); return "", nil }
 	k.set = func(string, string) error { t.Fatal("kept"); return nil }
 	k.helper = func() (*claude.Helper, error) { return nil, nil }
-	k.gcloud = func(context.Context) (googlecloud.Account, error) {
-		t.Fatal("ran gcloud")
-		return googlecloud.Account{}, nil
-	}
 	var out bytes.Buffer
 	err := runLoginStatus([]string{"-config", path}, &out, k)
 	if !errors.Is(err, errMissing) {
@@ -418,6 +412,100 @@ func TestLogout(t *testing.T) {
 		if err := logout(context.Background(), args[0], []string{args[1], "-config", path}, k); err == nil {
 			t.Errorf("%q: no error", args)
 		}
+	}
+}
+
+// gcloudWith is a fake gcloud whose active account is the file active holds,
+// with the project proj-<account>, and that prints a token for each account in
+// tokens.
+func gcloudWith(t *testing.T, tokens ...string) (g googlecloud.Gcloud, use func(account string)) {
+	t.Helper()
+	dir := t.TempDir()
+	active := filepath.Join(dir, "active")
+	cases := ""
+	for _, a := range tokens {
+		cases += a + ") echo ya29." + a + " ;; "
+	}
+	script := "#!/bin/sh\nactive=$(cat '" + active + "')\n" + `case "$*" in
+"config get account") echo "$active" ;;
+"config get project") echo "proj-$active" ;;
+"auth print-access-token --account "*) case "$4" in ` + cases + `*) echo "ERROR: $4: Reauthentication required." >&2; exit 1 ;; esac ;;
+*) exit 2 ;;
+esac
+`
+	path := filepath.Join(dir, "gcloud")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	use = func(account string) {
+		if err := os.WriteFile(active, []byte(account), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return googlecloud.Gcloud(path), use
+}
+
+// `clam login tool gcloud` pins gcloud's active account and project, again
+// when run again; `clam login status` shows the pin, and `clam logout tool
+// gcloud` forgets it.
+func TestLoginGcloud(t *testing.T) {
+	useApprovals(t)
+	path := writeConfig(t, `{"image": "i", "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}}`)
+	kept := memStore{}
+	k := fakeKeyring(nil, kept, nil)
+	g, use := gcloudWith(t, "Me@Example.com", "other@example.com")
+	k.gcloud = g
+	k.look = func(name string) (string, error) { return name, nil }
+	status := func() string {
+		var out bytes.Buffer
+		runLoginStatus([]string{"-config", path, "run"}, &out, k)
+		return strings.Join(strings.Fields(out.String()), " ")
+	}
+	if got := status(); !strings.Contains(got, "tool gcloud missing clam login tool gcloud") {
+		t.Errorf("before: %s", got)
+	}
+	login := func() error { return login(context.Background(), "tool", []string{"gcloud", "-config", path}, k) }
+
+	use("Me@Example.com")
+	if err := login(); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"account":"Me@Example.com","project":"proj-Me@Example.com"}`; kept["gcloud"] != want {
+		t.Errorf("kept %q, want %q", kept["gcloud"], want)
+	}
+	if got := status(); !strings.Contains(got, "tool gcloud ready pinned Me@Example.com, project proj-Me@Example.com") {
+		t.Errorf("pinned: %s", got)
+	}
+
+	use("other@example.com")
+	if got := status(); !strings.Contains(got, "pinned Me@Example.com") {
+		t.Errorf("status follows the active account: %s", got)
+	}
+	if err := login(); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); !strings.Contains(got, "tool gcloud ready pinned other@example.com, project proj-other@example.com") {
+		t.Errorf("pinned again: %s", got)
+	}
+
+	use("gone@example.com")
+	if err := login(); err == nil || !strings.HasSuffix(err.Error(), "--account gone@example.com: exit status 1: ERROR: gone@example.com: Reauthentication required.; `gcloud auth login gone@example.com` signs in") {
+		t.Errorf("an account with no token: %v", err)
+	}
+	if got := status(); !strings.Contains(got, "pinned other@example.com") {
+		t.Errorf("a refused login changed the pin: %s", got)
+	}
+
+	if err := logout(context.Background(), "tool", []string{"gcloud", "-config", path}, k); err != nil || len(kept) != 0 {
+		t.Errorf("logout: kept %q, %v", kept, err)
+	}
+	if got := status(); !strings.Contains(got, "tool gcloud missing clam login tool gcloud") {
+		t.Errorf("after logout: %s", got)
+	}
+
+	kept["gcloud"] = "me"
+	if got := status(); !strings.Contains(got, "tool gcloud missing not a gcloud account and project") {
+		t.Errorf("unreadable: %s", got)
 	}
 }
 
@@ -656,7 +744,7 @@ var standingsForTable = []standing{
 	{"provider", "claude", ready, "keychain anthropic"},
 	{"mcp", "docs", missing, "export DOCS_TOKEN=…, or clam login mcp docs"},
 	{"credential", "a-long-name", missing, "the keychain did not read: locked"},
-	{"tool", "gcloud", notChecked, "gcloud's sign-in; `clam login tool gcloud` runs it"},
+	{"repo", "me/x", notChecked, "git's credential helper; `clam login repo me/x` runs it"},
 }
 
 // Coloured or not, the status table's columns line up, colours add nothing
@@ -687,7 +775,7 @@ func TestStandingTable(t *testing.T) {
 		{paint(bold+";36", "claude"), paint(green, ready), paint(dim, "keychain anthropic")},
 		{paint(red, missing), paint(cyan, "export DOCS_TOKEN=…, or clam login mcp docs")},
 		{paint(red, missing), "  the keychain did not read: locked"},
-		{paint(yellow, notChecked), "  gcloud's sign-in; " + paint(cyan, "`clam login tool gcloud`") + " runs it"},
+		{paint(yellow, notChecked), "  git's credential helper; " + paint(cyan, "`clam login repo me/x`") + " runs it"},
 	} {
 		for _, w := range want {
 			if !strings.Contains(lines[i], w) {

@@ -27,7 +27,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/provider/anthropic` | the Claude API, with a key that stays in the gateway VM: its rules, its credential, and a new key while the sandbox runs |
 | `host/provider/google` | the Gemini API's generateContent, the same way |
 | `host/provider/gitlab` | gitlab.com's REST API, with a token that stays in the gateway VM: its rule and its credential; and what a GitLab repository has of its own: the token's user name, its keychain name, names that nest |
-| `host/provider/googlecloud` | Google Cloud's APIs as the account of the gcloud on this Mac: a rule and a credential for each API, the account the agent's metadata server gives, and the token's renewal |
+| `host/provider/googlecloud` | Google Cloud's APIs as an account of the gcloud on this Mac, by `--account`: a rule and a credential for each API, the account the agent's metadata server gives, and the token's renewal |
 | `host/tool` | what a tool is, and the check of the image's `clam.tools` label |
 | `host/tool/glab` | glab: its `install.sh`, its environment, and the provider it uses |
 | `host/tool/gcloud` | gcloud: its `install.sh` (a pinned release, checked against its SHA-256), its environment, and the provider it uses |

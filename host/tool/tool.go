@@ -24,6 +24,9 @@ type Tool struct {
 	// Key is where the provider's credential is looked for; none is for a
 	// zero Key.
 	Key credential.Key
+	// Unasked is a Key `clam login` keeps and nothing asks for: Use gets ""
+	// when none is kept.
+	Unasked bool
 	// Use lets spec's agent run the tool, with key as the credential's value,
 	// empty with no Key.
 	Use func(spec *sandbox.Spec, key string) error

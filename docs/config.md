@@ -83,7 +83,7 @@ clam schema > clam.schema.json
 | `allow.urls` | 文字列の配列 | なし | エージェントが GET と HEAD をしてよい URL 1 つずつ |
 | `allow.hosts` | 文字列の配列 | なし | エージェントが https で GET と HEAD をしてよいホスト全体（ポートは 443 だけ、サブドメインは含まない） |
 | `mcpServers` | 名前→[MCP サーバー](#mcpservers) | なし | エージェントのハーネスに教える MCP サーバー |
-| `tools` | 文字列の配列 | なし | エージェントがイメージの中で使う [tool](../README.md#tools) の名前（`glab`、`gcloud`）。tool ごとに、その provider の rule と資格情報が足される。`glab` のトークンは環境変数・キーチェーン・入力の順に探し、`gcloud` はこの Mac の gcloud のアカウント・プロジェクト・トークンを使う |
+| `tools` | 文字列の配列 | なし | エージェントがイメージの中で使う [tool](../README.md#tools) の名前（`glab`、`gcloud`）。tool ごとに、その provider の rule と資格情報が足される。`glab` のトークンは環境変数・キーチェーン・入力の順に探し、`gcloud` は `clam login tool gcloud` がこの Mac に固定したアカウントとプロジェクトを使い、トークンはそのアカウントのものを gcloud から得る。gcloud で今有効なアカウントが違っても、固定したほうを使う |
 | `gcloud.apis` | 文字列の配列 | なし | `gcloud` が呼んでよい Google Cloud の API。ホスト `<name>.googleapis.com` の `<name>` で書く。`tools` に `gcloud` がある時は 1 つ以上必須 |
 | `claude` | [claude](#claude) | なし | `clam claude` が Claude Code に渡すもの。`clam run` と `clam agy` は読み飛ばす |
 
@@ -279,7 +279,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
 - `claude.provider` の `type` が `anthropic` と `gateway` 以外、`gateway` の `baseUrl` が上の形でないか `api.anthropic.com`、`header` がヘッダー名でない、`token` が上の 3 つの形のどれでもない（`command` や `ttlMs` を `from: command` 以外に書いた、`ttlMs` が 0 から 1 日の外）
 - `claude.managedSettings` や `claude.managedClaudeMd` が空文字
-- `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
+- `gcloud` で、`clam login tool gcloud` でアカウントを固定していない、この Mac の gcloud が無い、固定したアカウントの `gcloud auth print-access-token --account <account>` が失敗する（`gcloud auth login <account>` でログインし直すか、`clam login tool gcloud` で今有効なアカウントに固定し直す）
 
 `clam login`、`clam logout`、`clam approve` がファイルを読む時は、資格情報の値を探さない。見るのは、知らないフィールド、2 つ目の JSON 値、同じキー、MCP サーバー（`url` を含む）・`tools`・`privateHosts`・`repo` の形、`presets` の名前、資格情報の名前。preset は展開しないので、`-repo` を使う preset があってもよい。
 

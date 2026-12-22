@@ -789,7 +789,7 @@ func useTools(spec *sandbox.Spec, ts []tool.Tool, ks credential.Keys) error {
 		var key string
 		if t.Key != (credential.Key{}) {
 			var err error
-			if key, err = ks.Get(t.Key, true); err != nil {
+			if key, err = ks.Get(t.Key, !t.Unasked); err != nil {
 				return fmt.Errorf("tool %s: %w", t.Name, err)
 			}
 		}

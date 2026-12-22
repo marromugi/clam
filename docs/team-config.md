@@ -81,7 +81,7 @@ $ clam claude -repo acme/app
 | | | | `gateway` | `token` の出どころで、上の `repo` と同じ |
 | `provider` | `agy` | なし | Gemini の API キー | 環境変数があれば使えると言う。なければ聞いて置く |
 | `tool` | `glab` | `tools` | GitLab のトークン（`GITLAB_TOKEN`、キーチェーンの `gitlab`） | 環境変数があれば使えると言う。なければ聞いて置く |
-| | `gcloud` | `tools` | この Mac の gcloud のアカウント | gcloud のアカウントとトークンを 1 度得る。clam は何も置かない |
+| | `gcloud` | `tools` | この Mac の gcloud のアカウントとプロジェクト（キーチェーンの `gcloud`） | gcloud で今有効なアカウントとプロジェクトを出し、そのアカウントのトークンが得られるのを確かめて、キーチェーンに固定する。もう一度打つと、その時有効なものに固定し直す |
 
 `provider claude` の `gateway` は、clam.json に `claude.provider` が入るときに足す（`docs/claude-harness.md`）。それまでは `anthropic` だけ。
 
@@ -155,9 +155,9 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 
 | 状態 | 意味 |
 | --- | --- |
-| `ready` | 値がある。どこから来るかも出す（`$VAR`、キーチェーン）。OAuth なら期限と refresh token の有無 |
+| `ready` | 値がある。どこから来るかも出す（`$VAR`、キーチェーン）。OAuth なら期限と refresh token の有無。`tool gcloud` は固定したアカウントとプロジェクトを出す。トークンが得られるかは見ず、`gcloud` が `PATH` になければ `missing` |
 | `missing` | 値がない。足りなければの欄に、打つコマンドそのものを出す |
-| `not checked` | コマンドで得る出どころ（git-credential、apiKeyHelper、`tool gcloud`、gateway の `command`）。`git` と `gcloud` は `PATH` にあるかだけを見て、なければ `missing`。apiKeyHelper はシェルの 1 行なので見ない。確かめるには `clam login …` |
+| `not checked` | コマンドで得る出どころ（git-credential、apiKeyHelper、gateway の `command`）。`git` は `PATH` にあるかだけを見て、なければ `missing`。apiKeyHelper はシェルの 1 行なので見ない。確かめるには `clam login …` |
 
 - `missing` があれば失敗の終了コードで終わる。`not checked` は失敗にしない。
 - 値は出さない。長さも、先頭の数文字も出さない。
@@ -173,7 +173,8 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | `credential` | `credential <name> <host>` |
 | `provider claude` | `anthropic` ならキーチェーンの `anthropic` と `claude-subscription`、`gateway` なら `claude-gateway <host>` |
 | `provider agy` | キーチェーンの `gemini` |
-| `tool glab` | キーチェーンの `gitlab`。`tool gcloud` は clam が何も持たないので、そう言って失敗 |
+| `tool glab` | キーチェーンの `gitlab` |
+| `tool gcloud` | キーチェーンの `gcloud`（固定したアカウントとプロジェクト）。gcloud のログインは残る。`gcloud auth revoke` で抜けると言う |
 
 - 何も消さなかったら、そう言って失敗。値が環境変数から来ているなら、その名前を言う。git の helper や apiKeyHelper のものは clam が持っていないので、そう言う。
 

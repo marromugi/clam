@@ -49,8 +49,8 @@ type keyring struct {
 	yes func(question string) (bool, error)
 	// helper finds Claude Code's apiKeyHelper, nil when there is none.
 	helper func() (*claude.Helper, error)
-	// gcloud is the gcloud account of this machine.
-	gcloud func(ctx context.Context) (googlecloud.Account, error)
+	// gcloud is this machine's gcloud.
+	gcloud googlecloud.Gcloud
 	// look finds a command on PATH.
 	look func(name string) (string, error)
 }
@@ -68,7 +68,7 @@ func userKeyring() keyring {
 		helper: func() (*claude.Helper, error) {
 			return claude.KeyHelper("", claude.SettingsFiles(os.Getenv), os.Getenv)
 		},
-		gcloud: func(ctx context.Context) (googlecloud.Account, error) { return googlecloud.Gcloud(ctx, "gcloud") },
+		gcloud: "gcloud",
 		look:   exec.LookPath,
 	}
 }
@@ -467,17 +467,27 @@ func loginTool(ctx context.Context, name string, k keyring) error {
 	case glab.Tool.Name:
 		return k.keep(gitlab.Token)
 	case gcloud.Name:
-		a, err := k.gcloud(ctx)
-		if err == nil {
-			_, err = a.Token(ctx)
-		}
-		if err != nil {
-			return fmt.Errorf("%w; `gcloud auth login` signs in", err)
-		}
-		say.Done(fmt.Sprintf("gcloud gave a token of %s, project %s; clam keeps nothing", a.Email, a.Project))
-		return nil
+		return pinGcloud(ctx, k)
 	}
 	return fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
+}
+
+// pinGcloud keeps gcloud's active account and project as the pair every
+// sandbox uses, once a token of the account prints.
+func pinGcloud(ctx context.Context, k keyring) error {
+	p, err := k.gcloud.Active(ctx)
+	if err != nil {
+		return fmt.Errorf("%w; `gcloud auth login` signs in", err)
+	}
+	say.Note(fmt.Sprintf("gcloud's active account is %s, project %s", p.Account, p.Project))
+	if _, err := k.gcloud.Account(p).Token(ctx); err != nil {
+		return fmt.Errorf("%w; `gcloud auth login %s` signs in", err, p.Account)
+	}
+	if err := k.set(gcloud.Pin.Name, p.String()); err != nil {
+		return err
+	}
+	say.Done("Pinned in the macOS keychain as " + gcloud.Pin.Name + ": sandboxes use this account and project whatever gcloud's active one is")
+	return nil
 }
 
 // logout takes the credential kind and args name out of the keychain, as
@@ -587,7 +597,10 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 			}
 			env = gitlab.Token.Env
 		case gcloud.Name:
-			return errors.New("tool gcloud: it uses gcloud's own sign-in, and clam keeps nothing; `gcloud auth revoke` signs out")
+			if removed, err = k.forget(gcloud.Pin.Name); err != nil {
+				return err
+			}
+			say.Note("gcloud stays signed in; `gcloud auth revoke` signs it out")
 		default:
 			return fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
 		}
@@ -951,10 +964,33 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 		case glab.Tool.Name:
 			out = append(out, key("tool", t, gitlab.Token, "clam login tool "+t))
 		case gcloud.Name:
-			out = append(out, command("tool", t, "gcloud", "gcloud's sign-in"))
+			out = append(out, gcloudStanding(k))
 		}
 	}
 	return out, nil
+}
+
+// gcloudStanding is how the pinned gcloud account stands. Whether gcloud still
+// gives it a token is not checked.
+func gcloudStanding(k keyring) standing {
+	s := standing{"tool", gcloud.Name, missing, "clam login tool gcloud"}
+	kept, err := k.get(gcloud.Pin.Name)
+	switch {
+	case err != nil:
+		s.note = "the keychain did not read: " + err.Error()
+	case kept == "":
+	default:
+		p, err := googlecloud.ParsePin(kept)
+		if err != nil {
+			s.note = err.Error() + "; clam login tool gcloud"
+			break
+		}
+		s.state, s.note = ready, "pinned "+p.Account+", project "+p.Project
+		if _, err := k.look(string(k.gcloud)); err != nil {
+			s.state, s.note = missing, string(k.gcloud)+" is not on PATH"
+		}
+	}
+	return s
 }
 
 // parseConfig reads raw as a config, checking what readConfig checks of its

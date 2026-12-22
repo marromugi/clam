@@ -123,7 +123,43 @@ func TestRenew(t *testing.T) {
 	}
 }
 
-func TestGcloud(t *testing.T) {
+// fakeGcloud is a gcloud whose active account is in a file of its folder,
+// set by the function returned, and that gives each account its own token:
+// Me@Example.com ya29.me, other@example.com ya29.other.
+func fakeGcloud(t *testing.T) (Gcloud, func(account string)) {
+	t.Helper()
+	dir := t.TempDir()
+	active := filepath.Join(dir, "active")
+	script := `#!/bin/sh
+token() { case "$1" in Me@Example.com) echo ya29.me ;; other@example.com) echo ya29.other ;; *) echo "ERROR: $1 is not logged in" >&2; exit 1 ;; esac; }
+case "$*" in
+"config get account") cat '` + active + `' ;;
+"config get project") echo made-up-proj ;;
+"auth print-access-token --account "*) token "$4" ;;
+"auth print-access-token") token "$(cat '` + active + `')" ;;
+*) exit 2 ;;
+esac
+`
+	path := filepath.Join(dir, "gcloud")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	set := func(account string) {
+		if err := os.WriteFile(active, []byte(account+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Gcloud(path), set
+}
+
+func TestActive(t *testing.T) {
+	g, use := fakeGcloud(t)
+	use("Me@Example.com")
+	ctx := context.Background()
+	p, err := g.Active(ctx)
+	if err != nil || p != (Pin{Account: "Me@Example.com", Project: "made-up-proj"}) {
+		t.Errorf("%+v %v", p, err)
+	}
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "gcloud")
 	write := func(script string) {
@@ -131,37 +167,103 @@ func TestGcloud(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`case "$*" in
-"config get account") echo Me@Example.com ;;
-"config get project") echo made-up-proj ;;
-"auth print-access-token") echo ya29.made-up ;;
-*) exit 2 ;;
-esac`)
-	ctx := context.Background()
-	a, err := Gcloud(ctx, fake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Email != "me@example.com" || a.Project != "made-up-proj" {
-		t.Errorf("%+v", a)
-	}
-	if tok, err := a.Token(ctx); err != nil || tok != "ya29.made-up" {
-		t.Errorf("token %q %v", tok, err)
-	}
 	write(`case "$*" in "config get project") echo p ;; esac`)
-	if _, err := Gcloud(ctx, fake); err == nil || !strings.Contains(err.Error(), "logged in to no account: run gcloud auth login") {
+	if _, err := Gcloud(fake).Active(ctx); err == nil || !strings.Contains(err.Error(), "logged in to no account: run gcloud auth login") {
 		t.Errorf("no account: %v", err)
 	}
 	write(`case "$*" in "config get account") echo me@example.com ;; esac`)
-	if _, err := Gcloud(ctx, fake); err == nil || !strings.Contains(err.Error(), "no project: run gcloud config set project") {
+	if _, err := Gcloud(fake).Active(ctx); err == nil || !strings.Contains(err.Error(), "no project: run gcloud config set project") {
 		t.Errorf("no project: %v", err)
 	}
 	write(`echo "ERROR: not logged in" >&2; exit 1`)
-	if _, err := Gcloud(ctx, fake); err == nil || !strings.Contains(err.Error(), "config get account: exit status 1: ERROR: not logged in") {
+	if _, err := Gcloud(fake).Active(ctx); err == nil || !strings.Contains(err.Error(), "config get account: exit status 1: ERROR: not logged in") {
 		t.Errorf("failing: %v", err)
 	}
-	if _, err := Gcloud(ctx, filepath.Join(dir, "none")); err == nil {
+	if _, err := Gcloud(filepath.Join(dir, "none")).Active(ctx); err == nil {
 		t.Error("no gcloud, yet an account")
+	}
+}
+
+// A pinned account's email is lower-cased for the agent, and its tokens are
+// its own whichever account is active, as gcloud named it.
+func TestAccount(t *testing.T) {
+	g, use := fakeGcloud(t)
+	use("other@example.com")
+	a := g.Account(Pin{Account: "Me@Example.com", Project: "made-up-proj"})
+	if a.Email != "me@example.com" || a.Project != "made-up-proj" {
+		t.Errorf("%+v", a)
+	}
+	if tok, err := a.Token(context.Background()); err != nil || tok != "ya29.me" {
+		t.Errorf("token %q %v", tok, err)
+	}
+	gone := g.Account(Pin{Account: "gone@example.com", Project: "p"})
+	if _, err := gone.Token(context.Background()); err == nil || !strings.Contains(err.Error(), "--account gone@example.com: exit status 1: ERROR: gone@example.com is not logged in") {
+		t.Errorf("an account not logged in: %v", err)
+	}
+}
+
+// Switching gcloud's active account while a sandbox runs leaves its renewed
+// tokens the pinned account's.
+func TestRenewKeepsPin(t *testing.T) {
+	g, use := fakeGcloud(t)
+	use("Me@Example.com")
+	ctx := t.Context()
+	p, err := g.Active(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := g.Account(p)
+	first, err := a.Token(ctx)
+	if err != nil || first != "ya29.me" {
+		t.Fatalf("first %q %v", first, err)
+	}
+	spec := sandbox.Spec{}
+	if err := a.Apply(&spec, []string{"storage"}, first); err != nil {
+		t.Fatal(err)
+	}
+	use("other@example.com")
+	if now, err := g.Active(ctx); err != nil || now.Account != "other@example.com" {
+		t.Fatalf("active %+v %v", now, err)
+	}
+	every = 5 * time.Millisecond
+	t.Cleanup(func() { every = Every })
+	ctx, cancel := context.WithCancel(ctx)
+	given := make(chan protocol.Secret, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		spec.Keep[0](ctx, func(_ context.Context, s protocol.Secret) error {
+			select {
+			case given <- s:
+			default:
+			}
+			return nil
+		})
+	}()
+	select {
+	case s := <-given:
+		if s.Value != "ya29.me" {
+			t.Errorf("renewed with %q, want the pinned account's ya29.me", s.Value)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("nothing renewed")
+	}
+	cancel()
+	<-done
+	if *spec.GoogleCloud != (policy.GoogleCloud{Email: "me@example.com", Project: "made-up-proj"}) {
+		t.Errorf("google cloud %+v", spec.GoogleCloud)
+	}
+}
+
+func TestParsePin(t *testing.T) {
+	p := Pin{Account: "Me@Example.com", Project: "made-up-proj"}
+	if got, err := ParsePin(p.String()); err != nil || got != p {
+		t.Errorf("%+v %v", got, err)
+	}
+	for _, s := range []string{"", "me@example.com", `{"account": "a"}`, `{"account": "a", "project": "p", "more": 1}`} {
+		if _, err := ParsePin(s); err == nil {
+			t.Errorf("%q read", s)
+		}
 	}
 }
 
