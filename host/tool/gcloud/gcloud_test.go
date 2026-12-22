@@ -45,7 +45,7 @@ func TestUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1, Env: []string{"A=b"}}
-	if g.Key != Pin || !g.Unasked {
+	if g.Key != PinKey || !g.Unasked {
 		t.Errorf("key %+v, unasked %v", g.Key, g.Unasked)
 	}
 	if err := g.Apply(&spec, pinned); err != nil {
@@ -84,7 +84,7 @@ func TestUseFails(t *testing.T) {
 	for kept, want := range map[string]string{
 		"":         "no gcloud account is pinned on this Mac: `clam login tool gcloud` pins gcloud's active account and project",
 		"me":       "the keychain's gcloud: not a gcloud account and project: invalid character 'm' looking for beginning of value; `clam login tool gcloud` pins it again",
-		pinned[:1]: "the keychain's gcloud: not a gcloud account and project: unexpected EOF; `clam login tool gcloud` pins it again",
+		pinned[:1]: "the keychain's gcloud: not a gcloud account and project: unexpected end of JSON input; `clam login tool gcloud` pins it again",
 	} {
 		spec := sandbox.Spec{}
 		if err := g.Apply(&spec, kept); err == nil || err.Error() != want {

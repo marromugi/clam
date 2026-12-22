@@ -480,13 +480,13 @@ func pinGcloud(ctx context.Context, k keyring) error {
 		return fmt.Errorf("%w; `gcloud auth login` signs in", err)
 	}
 	say.Note(fmt.Sprintf("gcloud's active account is %s, project %s", p.Account, p.Project))
-	if _, err := k.gcloud.Account(p).Token(ctx); err != nil {
+	if _, err := k.gcloud.Account(p).First(ctx); err != nil {
 		return fmt.Errorf("%w; `gcloud auth login %s` signs in", err, p.Account)
 	}
-	if err := k.set(gcloud.Pin.Name, p.String()); err != nil {
+	if err := k.set(gcloud.PinKey.Name, p.String()); err != nil {
 		return err
 	}
-	say.Done("Pinned in the macOS keychain as " + gcloud.Pin.Name + ": sandboxes use this account and project whatever gcloud's active one is")
+	say.Done("Pinned in the macOS keychain as " + gcloud.PinKey.Name + ": sandboxes use this account and project whatever gcloud's active one is")
 	return nil
 }
 
@@ -597,10 +597,12 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 			}
 			env = gitlab.Token.Env
 		case gcloud.Name:
-			if removed, err = k.forget(gcloud.Pin.Name); err != nil {
+			if removed, err = k.forget(gcloud.PinKey.Name); err != nil {
 				return err
 			}
-			say.Note("gcloud stays signed in; `gcloud auth revoke` signs it out")
+			if removed {
+				say.Note("gcloud stays signed in; `gcloud auth revoke` signs it out")
+			}
 		default:
 			return fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
 		}
@@ -974,7 +976,11 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 // gives it a token is not checked.
 func gcloudStanding(k keyring) standing {
 	s := standing{"tool", gcloud.Name, missing, "clam login tool gcloud"}
-	kept, err := k.get(gcloud.Pin.Name)
+	if _, err := k.look(string(k.gcloud)); err != nil {
+		s.note = string(k.gcloud) + " is not on PATH"
+		return s
+	}
+	kept, err := k.get(gcloud.PinKey.Name)
 	switch {
 	case err != nil:
 		s.note = "the keychain did not read: " + err.Error()
@@ -986,9 +992,6 @@ func gcloudStanding(k keyring) standing {
 			break
 		}
 		s.state, s.note = ready, "pinned "+p.Account+", project "+p.Project
-		if _, err := k.look(string(k.gcloud)); err != nil {
-			s.state, s.note = missing, string(k.gcloud)+" is not on PATH"
-		}
 	}
 	return s
 }

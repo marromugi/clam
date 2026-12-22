@@ -30,7 +30,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/provider/googlecloud` | Google Cloud's APIs as an account of the gcloud on this Mac, by `--account`: a rule and a credential for each API, the account the agent's metadata server gives, and the token's renewal |
 | `host/tool` | what a tool is, and the check of the image's `clam.tools` label |
 | `host/tool/glab` | glab: its `install.sh`, its environment, and the provider it uses |
-| `host/tool/gcloud` | gcloud: its `install.sh` (a pinned release, checked against its SHA-256), its environment, and the provider it uses |
+| `host/tool/gcloud` | gcloud: its `install.sh` (a pinned release, checked against its SHA-256), its environment, the provider it uses, and the account and project `clam login tool gcloud` pins, kept in the keychain as `gcloud` |
 | `host/harness/claude` | Claude Code as the agent: its command, environment and first state, the team's managed settings, what is copied of `~/.claude`, and the key Claude Code's `apiKeyHelper` prints |
 | `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
 | `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -416,8 +417,8 @@ func TestLogout(t *testing.T) {
 }
 
 // gcloudWith is a fake gcloud whose active account is the file active holds,
-// with the project proj-<account>, and that prints a token for each account in
-// tokens.
+// with the project proj-<account's name, lower-cased>, and that prints a token
+// for each account in tokens.
 func gcloudWith(t *testing.T, tokens ...string) (g googlecloud.Gcloud, use func(account string)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -428,7 +429,7 @@ func gcloudWith(t *testing.T, tokens ...string) (g googlecloud.Gcloud, use func(
 	}
 	script := "#!/bin/sh\nactive=$(cat '" + active + "')\n" + `case "$*" in
 "config get account") echo "$active" ;;
-"config get project") echo "proj-$active" ;;
+"config get project") echo "proj-$(echo "${active%%@*}" | tr A-Z a-z)" ;;
 "auth print-access-token --account "*) case "$4" in ` + cases + `*) echo "ERROR: $4: Reauthentication required." >&2; exit 1 ;; esac ;;
 *) exit 2 ;;
 esac
@@ -464,16 +465,16 @@ func TestLoginGcloud(t *testing.T) {
 	if got := status(); !strings.Contains(got, "tool gcloud missing clam login tool gcloud") {
 		t.Errorf("before: %s", got)
 	}
-	login := func() error { return login(context.Background(), "tool", []string{"gcloud", "-config", path}, k) }
+	pin := func() error { return login(context.Background(), "tool", []string{"gcloud", "-config", path}, k) }
 
 	use("Me@Example.com")
-	if err := login(); err != nil {
+	if err := pin(); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"account":"Me@Example.com","project":"proj-Me@Example.com"}`; kept["gcloud"] != want {
+	if want := `{"account":"Me@Example.com","project":"proj-me"}`; kept["gcloud"] != want {
 		t.Errorf("kept %q, want %q", kept["gcloud"], want)
 	}
-	if got := status(); !strings.Contains(got, "tool gcloud ready pinned Me@Example.com, project proj-Me@Example.com") {
+	if got := status(); !strings.Contains(got, "tool gcloud ready pinned Me@Example.com, project proj-me") {
 		t.Errorf("pinned: %s", got)
 	}
 
@@ -481,15 +482,15 @@ func TestLoginGcloud(t *testing.T) {
 	if got := status(); !strings.Contains(got, "pinned Me@Example.com") {
 		t.Errorf("status follows the active account: %s", got)
 	}
-	if err := login(); err != nil {
+	if err := pin(); err != nil {
 		t.Fatal(err)
 	}
-	if got := status(); !strings.Contains(got, "tool gcloud ready pinned other@example.com, project proj-other@example.com") {
+	if got := status(); !strings.Contains(got, "tool gcloud ready pinned other@example.com, project proj-other") {
 		t.Errorf("pinned again: %s", got)
 	}
 
 	use("gone@example.com")
-	if err := login(); err == nil || !strings.HasSuffix(err.Error(), "--account gone@example.com: exit status 1: ERROR: gone@example.com: Reauthentication required.; `gcloud auth login gone@example.com` signs in") {
+	if err := pin(); err == nil || !strings.HasSuffix(err.Error(), "--account gone@example.com: exit status 1: ERROR: gone@example.com: Reauthentication required.; `gcloud auth login gone@example.com` signs in") {
 		t.Errorf("an account with no token: %v", err)
 	}
 	if got := status(); !strings.Contains(got, "pinned other@example.com") {
@@ -503,9 +504,64 @@ func TestLoginGcloud(t *testing.T) {
 		t.Errorf("after logout: %s", got)
 	}
 
-	kept["gcloud"] = "me"
-	if got := status(); !strings.Contains(got, "tool gcloud missing not a gcloud account and project") {
-		t.Errorf("unreadable: %s", got)
+	for _, v := range []string{"me", `{"account":"a@example.com","project":"p"} more`} {
+		kept["gcloud"] = v
+		if got := status(); !strings.Contains(got, "tool gcloud missing not a gcloud account and project") {
+			t.Errorf("unreadable %q: %s", v, got)
+		}
+	}
+
+	broken := k
+	broken.get = func(string) (string, error) { return "", errors.New("locked") }
+	broken.set = func(string, string) error { return errors.New("locked") }
+	broken.del = func(string) (bool, error) { return false, errors.New("locked") }
+	var out bytes.Buffer
+	runLoginStatus([]string{"-config", path, "run"}, &out, broken)
+	if got := strings.Join(strings.Fields(out.String()), " "); !strings.Contains(got, "tool gcloud missing the keychain did not read: locked") {
+		t.Errorf("keychain unread: %s", got)
+	}
+	use("Me@Example.com")
+	if err := login(context.Background(), "tool", []string{"gcloud", "-config", path}, broken); err == nil || err.Error() != "locked" {
+		t.Errorf("login, keychain refusing: %v", err)
+	}
+	if err := logout(context.Background(), "tool", []string{"gcloud", "-config", path}, broken); err == nil || err.Error() != "locked" {
+		t.Errorf("logout, keychain refusing: %v", err)
+	}
+	if got := userKeyring().gcloud; got != "gcloud" {
+		t.Errorf("user's gcloud %q", got)
+	}
+
+	delete(kept, "gcloud")
+	k.look = func(name string) (string, error) { return "", exec.ErrNotFound }
+	if got := status(); !strings.Contains(got, "tool gcloud missing "+string(g)+" is not on PATH") {
+		t.Errorf("no gcloud: %s", got)
+	}
+}
+
+// `clam login tool gcloud` pins nothing a sandbox would then refuse: an
+// account or project the agent's metadata server cannot answer as, or a token
+// no header can carry.
+func TestLoginGcloudRefuses(t *testing.T) {
+	path := writeConfig(t, `{"image": "i", "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}}`)
+	for _, c := range []struct{ account, project, token, want string }{
+		{"o'brien@example.com", "proj", "ya29.t", `account "o'brien@example.com", project "proj": want an email address`},
+		{"me@example.com", "Proj", "ya29.t", `project "Proj": want an email address and a project's id`},
+		{"me@example.com", "proj", "", "the token gcloud printed: empty secret"},
+		{"me@example.com", "proj", "WARNING: x", "the token gcloud printed: secret with a space"},
+		{"", "proj", "ya29.t", "is logged in to no account: run gcloud auth login"},
+	} {
+		dir := t.TempDir()
+		script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n\"config get account\") echo %q ;;\n\"config get project\") echo %q ;;\n\"auth print-access-token --account\"*) printf %%s %q ;;\nesac\n", c.account, c.project, c.token)
+		if err := os.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		kept := memStore{}
+		k := fakeKeyring(nil, kept, nil)
+		k.gcloud = googlecloud.Gcloud(filepath.Join(dir, "gcloud"))
+		err := login(context.Background(), "tool", []string{"gcloud", "-config", path}, k)
+		if err == nil || !strings.Contains(err.Error(), c.want) || len(kept) != 0 {
+			t.Errorf("%+v: %v, kept %q", c, err, kept)
+		}
 	}
 }
 

@@ -175,6 +175,10 @@ func TestActive(t *testing.T) {
 	if _, err := Gcloud(fake).Active(ctx); err == nil || !strings.Contains(err.Error(), "no project: run gcloud config set project") {
 		t.Errorf("no project: %v", err)
 	}
+	write(`case "$*" in "config get account") echo me@example.com ;; *) echo "ERROR: no config" >&2; exit 1 ;; esac`)
+	if _, err := Gcloud(fake).Active(ctx); err == nil || !strings.Contains(err.Error(), "config get project: exit status 1: ERROR: no config") {
+		t.Errorf("project failing: %v", err)
+	}
 	write(`echo "ERROR: not logged in" >&2; exit 1`)
 	if _, err := Gcloud(fake).Active(ctx); err == nil || !strings.Contains(err.Error(), "config get account: exit status 1: ERROR: not logged in") {
 		t.Errorf("failing: %v", err)
@@ -260,7 +264,10 @@ func TestParsePin(t *testing.T) {
 	if got, err := ParsePin(p.String()); err != nil || got != p {
 		t.Errorf("%+v %v", got, err)
 	}
-	for _, s := range []string{"", "me@example.com", `{"account": "a"}`, `{"account": "a", "project": "p", "more": 1}`} {
+	for _, s := range []string{"", "me@example.com", `{"account": "a"}`, `{"account": "a", "project": "p", "more": 1}`,
+		`{"account":"a@example.com","project":"p"} more`, `{"account":"a@example.com","project":"p"}{"account":"b@example.com","project":"p"}`,
+		`{"ACCOUNT":"a@example.com","project":"p"}`, `{"account":"a@example.com","project":"p","account":"b@example.com"}`,
+		`{"account":"   ","project":"p"}`, `{"account":"","project":"p"}`, `{"account":"-a@example.com","project":"p"}`, `{"account":"a@example.com","project":"P"}`} {
 		if _, err := ParsePin(s); err == nil {
 			t.Errorf("%q read", s)
 		}
