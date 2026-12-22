@@ -14,6 +14,8 @@
 
 `clam resume` は、作ったときに選んだファイルを読み直す。
 
+選んだ `clam.json` の上に、各自の `~/.clam/config.json` を重ねて読む。重ね方は [user-config.md](user-config.md)。
+
 サンドボックスを始める前に、選んだ `clam.json` の中身が承認済みかを確かめる。承認していない中身なら、端末では差分を見せて聞き、`-p` や端末のないときは `clam approve -config <パス>` を言って失敗する。サンドボックスは、確かめたときに読んだバイトから作る。何が変更にあたるか、承認の置き場所は [team-config.md](team-config.md#承認)。
 
 ## 読み方の決まり

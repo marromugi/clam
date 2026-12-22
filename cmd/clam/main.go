@@ -320,7 +320,7 @@ type options struct {
 }
 
 // configUsage is what -config says of itself.
-const configUsage = "clam.json, what the sandbox is and may reach; '' reads none (default: clam.json in -dir's folder, or at the top of this checkout of -repo)"
+const configUsage = "clam.json, what the sandbox is and may reach, with ~/.clam/config.json laid over it; '' reads only that (default: clam.json in -dir's folder, or at the top of this checkout of -repo)"
 
 // parse reads the arguments of `clam run`, `clam claude` or `clam agy`.
 func parse(verb string, args []string) (options, error) {
@@ -468,10 +468,17 @@ func run(verb string, args []string) (code int, err error) {
 // wantsConfig returns why o cannot start with no clam.json, or nil: `clam
 // run` takes its image from one.
 func (o options) wantsConfig() error {
-	if o.claude == nil && o.agy == nil && o.defaultImage() == "" && o.config == "" {
-		return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config")
+	if o.claude != nil || o.agy != nil || o.defaultImage() != "" || o.config != "" {
+		return nil
 	}
-	return nil
+	path, err := userConfigPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config, with " + path + " laid over it")
 }
 
 // spec is the sandbox o makes from cf, the config as it was approved, with
@@ -515,6 +522,9 @@ func start(o options) (code int, err error) {
 	}
 	cf, err := approver.check(o.config)
 	if err != nil {
+		return failed, err
+	}
+	if cf, err = withUserConfig(cf); err != nil {
 		return failed, err
 	}
 	if err := containerReady(); err != nil {

@@ -213,13 +213,13 @@ func anthropicKey(spec *sandbox.Spec, helper keyHelper, ks credential.Keys) (cla
 }
 
 // files sets c's managed settings, CLAUDE.md and the host's ~/.claude on cl:
-// the team's by their paths from dir, when there is a clam.json.
-func (c claudeConfig) files(cl *claude.Claude, dir string, getenv func(string) string) error {
+// the team's by their paths from the folder dirOf gives for their field.
+func (c claudeConfig) files(cl *claude.Claude, dirOf func(field string) string, getenv func(string) string) error {
 	var err error
-	if cl.Managed, err = readTeamFile(dir, c.ManagedSettings); err != nil {
+	if cl.Managed, err = readTeamFile(dirOf("claude.managedSettings"), c.ManagedSettings); err != nil {
 		return fmt.Errorf("claude.managedSettings: %w", err)
 	}
-	if cl.ManagedClaudeMd, err = readTeamFile(dir, c.ManagedClaudeMd); err != nil {
+	if cl.ManagedClaudeMd, err = readTeamFile(dirOf("claude.managedClaudeMd"), c.ManagedClaudeMd); err != nil {
 		return fmt.Errorf("claude.managedClaudeMd: %w", err)
 	}
 	if c.CopyUserConfig != nil && !*c.CopyUserConfig {

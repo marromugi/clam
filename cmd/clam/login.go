@@ -156,19 +156,28 @@ func parseNamed(verb string, args []string) (locate, string, error) {
 	return l, name, nil
 }
 
-// loginConfig is the config l says, read without looking for any credential's
-// value; path is "" and c zero when there is none.
+// loginConfig is the config l says, with ~/.clam/config.json laid over it,
+// read without looking for any credential's value; path is its clam.json, ""
+// for none, and c is zero when there is no config at all.
 func loginConfig(l locate) (path string, c config, err error) {
-	if path, err = l.path(); err != nil || path == "" {
+	if path, err = l.path(); err != nil {
 		return path, config{}, err
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	cf := configFile{path: path}
+	if path != "" {
+		if cf.raw, err = os.ReadFile(path); err != nil {
+			return path, config{}, err
+		}
+		if _, err := parseConfig(cf.raw); err != nil {
+			return path, config{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if cf, err = withUserConfig(cf); err != nil || cf.name() == "" {
 		return path, config{}, err
 	}
-	c, err = parseConfig(raw)
+	c, err = parseConfig(cf.raw)
 	if err != nil {
-		return path, config{}, fmt.Errorf("%s: %w", path, err)
+		return path, config{}, fmt.Errorf("%s: %w", cf.name(), err)
 	}
 	return path, c, nil
 }
