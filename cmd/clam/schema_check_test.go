@@ -44,7 +44,7 @@ var jsonBlock = regexp.MustCompile("(?s)```json\n(.*?)```")
 func TestSchemaExamples(t *testing.T) {
 	config := compileSchema(t, "schema/clam.schema.json")
 	n := 0
-	for _, doc := range []string{"../../README.md", "../../docs/config.md"} {
+	for _, doc := range []string{"../../README.md", "../../docs/configuration.md", "../../docs/agents.md"} {
 		b, err := os.ReadFile(doc)
 		if err != nil {
 			t.Fatal(err)
@@ -123,6 +123,12 @@ func TestSchemaExamples(t *testing.T) {
 		"gateway ttl from keychain":    `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"from": "keychain", "ttlMs": 1000}}}}`,
 		"gateway ttl below 0":          `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test", "token": {"from": "command", "ttlMs": -1}}}}`,
 		"managed settings empty":       `{"claude": {"managedSettings": ""}}`,
+		"key from unknown":             `{"claude": {"provider": {"type": "anthropic", "key": {"from": "vault"}}}}`,
+		"key from nowhere":             `{"claude": {"provider": {"type": "anthropic", "key": {}}}}`,
+		"key command with no command":  `{"claude": {"provider": {"type": "anthropic", "key": {"from": "command"}}}}`,
+		"key command from keychain":    `{"claude": {"provider": {"type": "anthropic", "key": {"from": "keychain", "command": "x"}}}}`,
+		"key ttl from env":             `{"claude": {"provider": {"type": "anthropic", "key": {"from": "env", "ttlMs": 1000}}}}`,
+		"key ttl over a day":           `{"claude": {"provider": {"type": "anthropic", "key": {"from": "apiKeyHelper", "ttlMs": 86400001}}}}`,
 	} {
 		if !json.Valid([]byte(c)) {
 			t.Fatalf("%s: not JSON", name)

@@ -23,7 +23,7 @@ A coding agent runs code it wrote itself, with your keys in reach. clam keeps th
 - Run any command, [Claude Code](docs/agents.md#claude-code) or the [Antigravity CLI](docs/agents.md#antigravity-cli) in a sandbox
 - Work on a clone of a GitHub or GitLab repository, your company's own host included (`-repo`), and push the result to a new branch (`-push`), or on a copy of a local folder (`-dir`); an agent can also start on an empty workspace
 - Keep a sandbox's workspace and home, and [resume](docs/usage.md#kept-sandboxes) it later
-- Let the agent reach package registries, APIs and [MCP servers](docs/configuration.md#clamjson), remote or local, with per-host, per-method and per-path rules
+- Let the agent reach package registries, APIs and [MCP servers](docs/configuration.md#mcpservers), remote or local, with per-host, per-method and per-path rules
 - Give the agent [tools](docs/configuration.md#tools) such as `glab` and `gcloud`, with the credential kept in the gateway
 - Keys from the environment, the macOS keychain, or Claude Code's `apiKeyHelper`
 
@@ -104,16 +104,11 @@ bin/clam delete                   # choose from the list, then say yes
 
 | | |
 | --- | --- |
-| [Running sandboxes](docs/usage.md) | `clam run`, `-repo` and `-dir`, `-push`, kept sandboxes and the audit record |
-| [Agents](docs/agents.md) | Claude Code and the Antigravity CLI: keys, plans, images |
-| [Configuration](docs/configuration.md) | `clam.json`: images, rules, presets, MCP servers, tools |
-| [clam.json fields](docs/config.md) | every field, and what is refused (Japanese) |
-| [clam.json in a team](docs/team-config.md) | `clam login`, `clam approve`, and keeping clam.json in the repository (Japanese) |
-| [What the gateway lets out](docs/security.md) | rules, grants, credentials, and the checks on model APIs |
+| [Running sandboxes](docs/usage.md) | `clam run`, `-repo` and `-dir`, `-push`, `clam shell`, kept sandboxes and the audit record |
+| [Agents](docs/agents.md) | Claude Code and the Antigravity CLI: keys, plans, images, and what clam gives Claude Code |
+| [Configuration](docs/configuration.md) | `clam.json`: which file is read, approval, `clam login`, rules, presets, MCP servers, tools |
+| [What the gateway lets out](docs/security.md) | rules, grants, credentials, private addresses and the audit record |
 | [Architecture](docs/architecture.md) | where each part lives |
-| [Audit log design](docs/audit-log.md) | how the audit record is kept (Japanese) |
-| [Credential sources](docs/credential-sources.md) | where a credential's value comes from on this Mac, and how it is kept current (Japanese) |
-| [Hosts at private addresses](docs/private-hosts.md) | reaching a host on a VPN or a company network with `privateHosts` (Japanese) |
 | [Testing](docs/testing.md) | unit, fuzz and contract tests |
 
 ## Before you use `-push`
@@ -129,6 +124,6 @@ go test ./...                      # unit tests and known fuzz inputs
 go test -tags contract ./...       # contract tests, which start real VMs
 ```
 
-`model/` holds a TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla`. See [Testing](docs/testing.md) for the fuzz targets and what each contract test checks.
+`model/` holds a TLA+ model of the design, checked with `tools/tlc-cases model/Sandbox.tla`. See [Testing](docs/testing.md) for the fuzz and contract tests.
 
 Issues and pull requests are welcome at [github.com/marromugi/clam](https://github.com/marromugi/clam).

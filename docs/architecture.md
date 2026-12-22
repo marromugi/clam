@@ -33,10 +33,14 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/tool/gcloud` | gcloud: its `install.sh` (a pinned release, checked against its SHA-256), its environment, the provider it uses, and the account and project `clam login tool gcloud` pins, kept in the keychain as `gcloud` |
 | `host/harness/claude` | Claude Code as the agent: its command, environment and first state, the team's managed settings, what is copied of `~/.claude`, and the key Claude Code's `apiKeyHelper` prints |
 | `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
+| `host/approval` | what each clam.json was last approved as, kept on the host, and what changed since in terms of what it allows |
 | `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |
 | `host/mcp` | the agent's MCP servers reached over the network: their rules and tokens, and the renewal of OAuth tokens while the sandbox runs |
 | `host/mcp/oauth` | OAuth with a remote MCP server's authorization server, on the host: discovery, registration, the browser and PKCE, refresh, and the tokens kept in the keychain, one process refreshing at a time |
 | `host/credential` | where a secret is looked for: the environment, the keychain, then the user; a source of a value that expires (`git credential fill` among them), and the renewal that keeps it current in the gateway |
+| `host/workspace` | the copy of a `-dir` folder that goes into the agent VM, without what git ignores there or any git folder; it runs no git |
 | `host/keychain` | keeps clam's keys in the macOS keychain |
 | `host/terminal` | shows an agent's terminal in the one clam runs in, leaving out what would act outside the window |
 | `cmd/clam` | the `clam` command: reads `clam.json` and the command line, and runs one sandbox |
+| `internal/trim` | gives a kept volume's free blocks back to the host's sparse file, as fstrim(8) does |
+| `internal/linuxbuild` | builds a Go package as a static Linux binary, for tests to copy into a VM |
