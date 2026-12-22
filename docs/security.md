@@ -17,4 +17,22 @@ The first rule that matches a request decides how it is sent. A rule can name a 
 - The sender does not get the response's `Set-Cookie`.
 - The host must not be one that sends request headers back in its responses: the gateway does not look for the value in them.
 - Under an `mcp` rule, the sender never gets a 401 or a `WWW-Authenticate`: an MCP client would take either as a reason to sign in on its own, looking for `/.well-known/oauth-*` on the host and registering itself. The gateway answers instead with an error that says the server refused the credential and that it is set on the host: a tool's error for `tools/call`, a JSON-RPC error for another request, and a 502 for anything else.
-- A credential with `holdSeconds` is one the host renews; clam sets it, and `clam.json` cannot. Under any rule that adds it, a 401 holds the request that long for a new value, and the egress gives the credential's name and its count of the different values the host gave for it, up to the one refused, and nothing else, to the host when it asks (`sandbox.Refused`); a refusal of a value since replaced is not told. It is sent again once the value comes, dropped if the sender leaves first, and answered, once the time runs out, with an error saying it is being renewed: under an `mcp` rule the error above, under another a 503 (`docs/credential-sources.md`).
+- A credential with `holdSeconds` is one the host renews; clam sets it, and `clam.json` cannot. Under any rule that adds it, a 401 holds the request that long for a new value, and the egress gives the credential's name and its count of the different values the host gave for it, up to the one refused, and nothing else, to the host when it asks (`sandbox.Refused`); a refusal of a value since replaced is not told. It is sent again once the value comes, dropped if the sender leaves first, and answered, once the time runs out, with an error saying it is being renewed: under an `mcp` rule the error above, under another a 503.
+
+## Where credentials come from
+
+A credential's value lives only on the host and in the gateway VM. The host gets it from one of three kinds of source (`host/credential`):
+
+- **Fixed**: clam's environment, else the macOS keychain. Never renewed.
+- **OAuth** for MCP servers (`host/mcp/oauth`): tokens in the keychain, refreshed with the refresh token, else authorized again in the browser. One clam process refreshes at a time.
+- **A command on this Mac**: Claude Code's `apiKeyHelper` or a gateway's token command, run again every TTL, and `git credential fill`, renewed ahead of the expiry the helper gives.
+
+While a sandbox runs, one renewer per sandbox keeps each renewed credential current and sends each new value to the gateway, which records it before using it. Credentials renewed on a 401 carry `holdSeconds`: 240 for OAuth and `git-credential`, since either may wait on the browser. The Claude API key from `apiKeyHelper` is not held; a 401 reaches Claude Code, and the key is replaced within its TTL.
+
+## Private addresses
+
+The gateway's connector opens TCP to public addresses only. A host in clam.json's `privateHosts` may also be reached at a private address its name resolves to, whatever rule or grant a request is under; loopback, link-local and multicast stay refused, and so does an address named directly. A request to an unlisted host at a private address is refused with an error naming the host to add. The list is in the audit record.
+
+## The audit record
+
+Every request the gateway decides, every grant, and every credential it is given is kept in the sandbox's audit record on the host before it goes out or takes effect. If the record cannot be written, the request is refused. The agent cannot read or change it. The record keeps where a request went and how much was sent, not what: bodies, headers and queries are kept only as lengths. A gateway whose egress is taken over can add false entries, but cannot remove ones already kept. `model/` checks this as `AuditedBeforeSent`.

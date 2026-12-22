@@ -27,7 +27,7 @@ func (v Value) RenewAt(ahead time.Duration) time.Time {
 }
 
 // Source is where a credential's value comes from on the host
-// (docs/credential-sources.md).
+// (docs/security.md).
 type Source interface {
 	// Get returns a value not yet due for renewal, never refused when it is
 	// not "": an upstream refused that one. A source that cannot get one
