@@ -21,7 +21,7 @@ With neither `-repo` nor `-dir`, the workspace starts empty: nothing of this Mac
 - `ANTHROPIC_API_KEY`, in clam's own environment, is an API key of the Claude Console, and `GITHUB_TOKEN` (`GITLAB_TOKEN` on GitLab) a token for a repository on github.com (gitlab.com), needed for `-push` and private ones, unless `clam.json`'s `repo` says where else it comes from. Both stay in the gateway VM.
 - With no API key in the environment, clam uses Claude Code's `apiKeyHelper` setting: a shell command that prints a key or a token. clam runs it on this Mac, gives what it prints to the gateway VM, and runs it again every five minutes, or as `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` says. `-key-helper "command"` names one for this run alone, and comes before the environment. The setting is read from `~/.claude/settings.json` and the organization's `managed-settings.json`, never from the repository or folder, which could otherwise run commands here.
 - A Claude plan (Pro, Max and the like) is used in place of an API key with a token `claude setup-token` prints, in `CLAUDE_CODE_OAUTH_TOKEN` or kept by `clam login provider claude`. It stays in the gateway VM too, and comes after an API key from the same place, and after an `apiKeyHelper`, as in Claude Code. What Claude Code asks the model, with `-p` too, counts toward the plan's usage limits, so `-p` prints no price.
-- `clam.json`'s `claude.provider.key` can name the one place the key comes from instead, and clam then looks nowhere else: see [The route to the model](#the-route-to-the-model).
+- `clam.json`'s `claude.provider.key` can name the one place the key comes from instead, and clam then looks nowhere else but `-key-helper`: see [The route to the model](#the-route-to-the-model).
 - With no `key`, a key that is in none of these is taken from the macOS keychain. One that is not there either is asked for, and kept if you say so. `clam login repo owner/name` puts one there or replaces it; `clam login provider claude` puts one there when it finds none, so `clam logout provider claude` first to replace one; `clam login status` lists every credential clam.json needs, with the command for each one missing. A repository's token is kept for that repository and used for no other. Any program you run on this Mac can read what is kept, as it can read the environment.
 - No `clam.json` is needed. One adds to what the sandbox may reach: a package registry, for example. Without it that is the model, the key's organization settings for Claude Code, and the repository. It is chosen as for `clam run` ([Configuration](configuration.md#which-clamjson-is-read)).
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none. With a plan's token, what that code asks counts toward the plan's limits too, under the plan's terms: the gateway cannot tell which program in the VM sent a request.
@@ -74,17 +74,19 @@ RUN apk add --no-cache go && go install golang.org/x/tools/gopls@latest
 {"claude": {"provider": {"type": "anthropic", "key": {"from": "apiKeyHelper", "ttlMs": 900000}}}}
 ```
 
-- `{"from": "apiKeyHelper", "ttlMs": N}`: Claude Code's `apiKeyHelper` setting, even with `ANTHROPIC_API_KEY` set. `ttlMs` is how often it runs again; without it, the setting's `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, then clam's own variable of that name, then five minutes.
+- `{"from": "apiKeyHelper", "ttlMs": N}`: Claude Code's `apiKeyHelper` setting, even with `ANTHROPIC_API_KEY` set. `ttlMs` is how often it runs again; without it, `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS` in the same settings file, then clam's own variable of that name, then five minutes.
 - `{"from": "command", "command": "...", "ttlMs": N}`: a command of clam's own, run on this Mac every `ttlMs`, five minutes unless set. `clam login provider claude` does not run it, as clam.json may not be approved yet.
 - `{"from": "keychain"}`: the keychain's API key, then its plan token, else one asked for; the environment is not looked at.
 - `{"from": "env"}`: `ANTHROPIC_API_KEY`, then `CLAUDE_CODE_OAUTH_TOKEN`; neither set fails.
 
-`ttlMs` goes with `apiKeyHelper` and `command` only, up to a day; under a second is a second. Unlike a gateway's `token`, Claude Code's `apiKeyHelper` is `{"from": "apiKeyHelper"}`, not `{"from": "command"}` with no command. `-key-helper` still comes first, for its one run. `clam login status` and `clam logout provider claude` go by `key` too.
+`ttlMs` goes with `apiKeyHelper` and `command` only, up to a day; under a second is a second. Unlike a gateway's `token`, Claude Code's `apiKeyHelper` is `{"from": "apiKeyHelper"}`, not `{"from": "command"}` with no command. `-key-helper` still comes first, for its one run, with its own TTL; `ttlMs` does not apply to it.
+
+With `key`, `clam login provider claude` runs an `apiKeyHelper` once and keeps nothing, says which variable `env` uses, and keeps a key in the keychain for `keychain`; each fails when its source has nothing. `clam login status` shows the state of that source. `clam logout provider claude` takes the API key and plan token out of the keychain whatever the source, saying first when the keychain is not where `key` takes it from.
 
 `{"type": "gateway"}` is a company's API gateway that speaks the Messages API:
 
 - `baseUrl` is `https://host/path`, not `api.anthropic.com`. A gateway at a private address also goes in `privateHosts`.
-- `token` is `{"fromEnv": "VAR"}`, `{"from": "keychain"}` (`clam login provider claude`), or `{"from": "command", "command": "...", "ttlMs": 300000}`, a command run on this Mac every `ttlMs`; with no `command`, Claude Code's `apiKeyHelper`.
+- `token` is `{"fromEnv": "VAR"}`, `{"from": "keychain"}` (`clam login provider claude`), or `{"from": "command", "command": "...", "ttlMs": 300000}`, a command run on this Mac every `ttlMs`; with no `command`, Claude Code's `apiKeyHelper`, run as its settings' TTL says, not `ttlMs`.
 - `header` is where the token goes: `Authorization: Bearer` unless set, else that header with the value as it is.
 
 The gateway gets rules for POST under `baseUrl + "/v1/messages"` (a `messagesApi` rule, `count_tokens` included) and HEAD of `baseUrl + "/api/hello"`. `-key-helper` is for the Claude API and is refused with a gateway.
