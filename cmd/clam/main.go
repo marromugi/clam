@@ -431,9 +431,10 @@ func (o *options) takeArgs(args []string, printing *bool, prompt *string) error 
 	return nil
 }
 
-// defaultImage is the image of o's sandbox when no clam.json names one.
+// defaultImage is the image of o's sandbox when no clam.json names one: a
+// shell's, for a sandbox `clam shell` made or opens with no agent.
 func (o options) defaultImage() string {
-	if o.shell && o.claude == nil && o.agy == nil {
+	if (o.shell || o.verb == "shell") && o.claude == nil && o.agy == nil {
 		return shellImage
 	}
 	return ""
@@ -467,7 +468,7 @@ func run(verb string, args []string) (code int, err error) {
 // wantsConfig returns why o cannot start with no clam.json, or nil: `clam
 // run` takes its image from one.
 func (o options) wantsConfig() error {
-	if o.claude == nil && o.agy == nil && !o.shell && o.config == "" {
+	if o.claude == nil && o.agy == nil && o.defaultImage() == "" && o.config == "" {
 		return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config")
 	}
 	return nil

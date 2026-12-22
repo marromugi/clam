@@ -316,6 +316,17 @@ func TestShellSpec(t *testing.T) {
 	if _, err := o.record(time.Now()).options("clam-0123abcd", true, []string{"fix it"}); err == nil || !strings.Contains(err.Error(), "made for a shell") {
 		t.Errorf("clam resume -p of a shell's sandbox: %v", err)
 	}
+	// A command in a shell's sandbox runs on the shell's image, with no clam.json.
+	cmd, err := o.record(time.Now()).options("clam-0123abcd", false, []string{"echo", "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.shell || cmd.defaultImage() != shellImage || cmd.wantsConfig() != nil || !reflect.DeepEqual(cmd.command, []string{"echo", "hi"}) {
+		t.Errorf("clam resume clam-0123abcd -- echo hi: shell %v, image %q, %v, command %q; want echo hi on %s, no clam.json wanted", cmd.shell, cmd.defaultImage(), cmd.wantsConfig(), cmd.command, shellImage)
+	}
+	if run.wantsConfig() == nil {
+		t.Error("clam run with no clam.json: want one asked for")
+	}
 }
 
 func TestSaysYes(t *testing.T) {
