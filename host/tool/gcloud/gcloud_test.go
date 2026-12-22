@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"clam/host/provider/googlecloud"
 	"clam/host/sandbox"
 	"clam/host/tool"
 	"clam/policy"
@@ -20,17 +21,22 @@ func fake(t *testing.T, script string) {
 		t.Fatal(err)
 	}
 	old := command
-	command = path
+	command = googlecloud.Gcloud(path)
 	t.Cleanup(func() { command = old })
 }
 
+// loggedIn has other@example.com active, and Me@Example.com logged in too.
 const loggedIn = `case "$*" in
-"config get account") echo me@example.com ;;
-"config get project") echo made-up-proj ;;
-"auth print-access-token") echo ya29.made-up ;;
+"config get account") echo other@example.com ;;
+"config get project") echo other-proj ;;
+"auth print-access-token --account Me@Example.com") echo ya29.made-up ;;
+"auth print-access-token --account other@example.com") echo ya29.other ;;
 *) exit 2 ;;
 esac
 `
+
+// pinned is Me@Example.com's pin as the keychain keeps it.
+var pinned = googlecloud.Pin{Account: "Me@Example.com", Project: "made-up-proj"}.String()
 
 func TestUse(t *testing.T) {
 	fake(t, loggedIn)
@@ -39,7 +45,10 @@ func TestUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := sandbox.Spec{Command: []string{"true"}, PidsMax: 1, MemoryMiB: 1, Env: []string{"A=b"}}
-	if err := g.Apply(&spec, ""); err != nil {
+	if g.Key != PinKey || !g.Unasked {
+		t.Errorf("key %+v, unasked %v", g.Key, g.Unasked)
+	}
+	if err := g.Apply(&spec, pinned); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"A=b", "GCE_METADATA_HOST=127.0.0.1:8174", "GCE_METADATA_IP=127.0.0.1:8174", "GCE_METADATA_ROOT=127.0.0.1:8174", "GOOGLE_CLOUD_PROJECT=made-up-proj"}
@@ -71,14 +80,26 @@ func TestUseFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fake(t, loggedIn)
+	for kept, want := range map[string]string{
+		"":         "no gcloud account is pinned on this Mac: `clam login tool gcloud` pins gcloud's active account and project",
+		"me":       "the keychain's gcloud: not a gcloud account and project: invalid character 'm' looking for beginning of value; `clam login tool gcloud` pins it again",
+		pinned[:1]: "the keychain's gcloud: not a gcloud account and project: unexpected end of JSON input; `clam login tool gcloud` pins it again",
+	} {
+		spec := sandbox.Spec{}
+		if err := g.Apply(&spec, kept); err == nil || err.Error() != want {
+			t.Errorf("kept %q: %v", kept, err)
+		}
+	}
 	fake(t, `case "$*" in
-"config get account") echo me@example.com ;;
-"config get project") echo made-up-proj ;;
+"config get account") echo other@example.com ;;
+"auth print-access-token --account other@example.com") echo ya29.other ;;
 *) echo "Reauthentication required." >&2; exit 1 ;;
 esac
 `)
 	spec := sandbox.Spec{}
-	if err := g.Apply(&spec, ""); err == nil || !strings.HasSuffix(err.Error(), "auth print-access-token: exit status 1: Reauthentication required.") {
+	err = g.Apply(&spec, pinned)
+	if err == nil || !strings.HasSuffix(err.Error(), "auth print-access-token --account Me@Example.com: exit status 1: Reauthentication required.; `gcloud auth login Me@Example.com` signs the pinned account in again, or `clam login tool gcloud` pins gcloud's active one instead") {
 		t.Errorf("token refused: %v", err)
 	}
 	if spec.Env != nil || spec.Secrets != nil {

@@ -32,6 +32,7 @@ clam login repo acme/app             # the repository's token
 clam login mcp linear                # authorize an MCP server in the browser
 clam login credential tracker        # a credential of clam.json with no fromEnv
 clam login tool glab
+clam login tool gcloud               # pin gcloud's active account and project on this Mac
 clam logout mcp linear               # take it out of the keychain; OAuth tokens are revoked first where the server offers that
 ```
 
@@ -133,6 +134,8 @@ A tool is a program the agent runs in its VM, with the service it reaches and th
 | Tool | What the agent may do | Credential |
 | --- | --- | --- |
 | `glab` | call gitlab.com's REST API (`/api/v4/`) | a GitLab token from `GITLAB_TOKEN`, the keychain (`clam login tool glab`), or asked for. glab sees a stand-in |
-| `gcloud` | call the Google Cloud APIs `gcloud.apis` names, each `<name>.googleapis.com`. `iam`, `iamcredentials`, `oauth2`, `secretmanager` and `sts`, whose answers are credentials or secrets, are refused | an access token of the account the gcloud on this Mac is logged in to, renewed every 2 minutes |
+| `gcloud` | call the Google Cloud APIs `gcloud.apis` names, each `<name>.googleapis.com`. `iam`, `iamcredentials`, `oauth2`, `secretmanager` and `sts`, whose answers are credentials or secrets, are refused | an access token of the account `clam login tool gcloud` pinned on this Mac (`gcloud auth print-access-token --account <account>`), renewed every 2 minutes |
 
-gcloud and Google's libraries find a Compute Engine metadata server at `127.0.0.1:8174` in the agent's network namespace, which the relay answers with the account and project of the gcloud on this Mac and a stand-in for every token. The gateway swaps the stand-in for the real token.
+gcloud and Google's libraries find a Compute Engine metadata server at `127.0.0.1:8174` in the agent's network namespace, which the relay answers with the pinned account and project and a stand-in for every token. The gateway swaps the stand-in for the real token.
+
+The account and project are pinned per Mac, never in clam.json. `clam login tool gcloud` shows gcloud's active account and project, checks that a token of that account prints, and keeps the pair in the keychain as `gcloud`; run it again to pin the account active then. A sandbox uses the pinned pair whichever account gcloud has active, and names it in one line as it starts. It does not start with nothing pinned, or when the pinned account's token does not print (`gcloud auth login <account>` signs it in again). `clam login status` shows the pinned pair without checking that its token still prints. `clam logout tool gcloud` forgets the pin and leaves gcloud signed in.

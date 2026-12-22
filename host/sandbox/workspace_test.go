@@ -132,8 +132,18 @@ func TestStartCopiesWorkspaceWithoutIgnored(t *testing.T) {
 		}
 		e = append(e, entry)
 	}
-	if len(e) != 2 || e[0].Start == nil || e[1].End == nil || e[1].End.Error != "" {
+	if n := len(e); n < 2 || e[0].Start == nil || e[n-1].End == nil || e[n-1].End.Error != "" {
 		t.Errorf("audit record %+v, want the run's start and end", e)
+	}
+	var steps []string
+	for _, entry := range e[1 : len(e)-1] {
+		if entry.Step == nil {
+			t.Fatalf("between start and end: %+v, want steps", entry)
+		}
+		steps = append(steps, entry.Step.Name)
+	}
+	if want := []string{"copy the workspace", "start the gateway VM", "wait for the gateway", "open the audit stream", "give the gateway grants and credentials", "start the agent VM"}; !slices.Equal(steps, want) {
+		t.Errorf("steps %q, want %q", steps, want)
 	}
 	for v := range b.vols {
 		if strings.HasSuffix(v, "-home") {
