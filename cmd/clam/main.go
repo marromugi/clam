@@ -520,11 +520,8 @@ func start(o options) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
-	cf, err := approver.check(o.config)
+	cf, err := approver.config(o.config)
 	if err != nil {
-		return failed, err
-	}
-	if cf, err = withUserConfig(cf); err != nil {
 		return failed, err
 	}
 	if err := containerReady(); err != nil {

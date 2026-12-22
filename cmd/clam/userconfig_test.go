@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,7 +117,7 @@ func TestLayerByKey(t *testing.T) {
 func TestLayerByName(t *testing.T) {
 	cf, c := layeredConfig(t,
 		`{"credentials": [{"name": "a", "host": "a.example.com", "kind": "bearer"}, {"name": "b", "host": "b.example.com", "kind": "bearer"}]}`,
-		`{"credentials": [{"name": "c", "host": "c.example.com", "kind": "bearer"}, {"name": "a", "host": "mine.example.com", "kind": "bearer", "fromEnv": "MINE"}]}`)
+		`{"credentials": [{"name": "c", "host": "c.example.com", "kind": "bearer"}, {"Name": "a", "host": "mine.example.com", "kind": "bearer", "fromEnv": "MINE"}]}`)
 	var got []string
 	for _, cr := range c.Credentials {
 		got = append(got, cr.Name+"@"+cr.Host)
@@ -134,7 +135,7 @@ func TestLayerByName(t *testing.T) {
 func TestLayerAppended(t *testing.T) {
 	cf, c := layeredConfig(t,
 		`{"rules": [{"host": "a.example.com", "methods": ["GET"], "pathPrefix": "/"}], "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}, "allow": {"hosts": ["a.example.com"]}, "presets": [{"name": "github-read"}], "privateHosts": ["git.corp.example"]}`,
-		`{"rules": [{"host": "b.example.com", "methods": ["GET"], "pathPrefix": "/"}], "tools": ["glab"], "gcloud": {"apis": ["bigquery"]}, "allow": {"urls": ["https://c.example.com/x"], "hosts": ["b.example.com"]}, "privateHosts": ["wiki.corp.example"]}`)
+		`{"rules": [{"host": "b.example.com", "methods": ["GET"], "pathPrefix": "/"}], "tools": ["glab"], "presets": [{"name": "github-write"}], "gcloud": {"apis": ["bigquery"]}, "allow": {"urls": ["https://c.example.com/x"], "hosts": ["b.example.com"]}, "privateHosts": ["wiki.corp.example"]}`)
 	var hosts []string
 	for _, r := range c.Rules {
 		hosts = append(hosts, r.Host)
@@ -151,10 +152,10 @@ func TestLayerAppended(t *testing.T) {
 			t.Errorf("%s %q; want %q", name, got[0], got[1])
 		}
 	}
-	if len(c.Presets) != 1 {
-		t.Errorf("presets %v; want the team's", c.Presets)
+	if len(c.Presets) != 2 || c.Presets[0].Name != "github-read" || c.Presets[1].Name != "github-write" {
+		t.Errorf("presets %v; want the team's, then the user's", c.Presets)
 	}
-	for field, want := range map[string]origin{"rules.0": fromRepo, "rules.1": fromUser, "tools.0": fromRepo, "tools.1": fromUser, "tools.2": fromDefault, "presets": fromRepo, "allow.urls.0": fromUser} {
+	for field, want := range map[string]origin{"rules.0": fromRepo, "rules.1": fromUser, "tools.0": fromRepo, "tools.1": fromUser, "tools.2": fromDefault, "presets": fromUser, "presets.0": fromRepo, "allow.urls.0": fromUser} {
 		if got := cf.origin(field); got != want {
 			t.Errorf("origin(%q) = %d; want %d", field, got, want)
 		}
@@ -212,6 +213,119 @@ func TestUserConfigAlone(t *testing.T) {
 	if cf.origin("image") != fromUser || cf.name() != path {
 		t.Errorf("origin %d, name %q; want the user's", cf.origin("image"), cf.name())
 	}
+	spec, _, err = configSpec(cf, "", nil, keysFrom(nil, nil, noAsk))
+	if err != nil || spec.Image != "mine" {
+		t.Errorf("configSpec: image %q, %v; want the user's", spec.Image, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"memoryMiB": 1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cf, err = withUserConfig(configFile{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := configSpec(cf, "", nil, keysFrom(nil, nil, noAsk)); err == nil || err.Error() != path+": no image" {
+		t.Errorf("%v; want %s: no image", err, path)
+	}
+}
+
+// clam run wants a config with an image: clam.json, or the user's file.
+func TestWantsConfig(t *testing.T) {
+	run := options{command: []string{"true"}}
+	if err := run.wantsConfig(); err == nil || !strings.Contains(err.Error(), "no clam.json") {
+		t.Errorf("neither: %v", err)
+	}
+	if err := (options{command: []string{"true"}, config: "/team/clam.json"}).wantsConfig(); err != nil {
+		t.Errorf("clam.json alone: %v", err)
+	}
+	path := useUserConfig(t, `{}`)
+	if err := run.wantsConfig(); err != nil {
+		t.Errorf("user's alone: %v", err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Dir(path), 0o700) })
+	if err := run.wantsConfig(); err == nil || strings.Contains(err.Error(), "no clam.json") {
+		t.Errorf("user's not readable: %v; want why", err)
+	}
+	userConfigPath = func() (string, error) { return "", errors.New("no home") }
+	if err := run.wantsConfig(); err == nil || err.Error() != "no home" {
+		t.Errorf("no home: %v", err)
+	}
+}
+
+// A user's file that is there but does not read stops clam.
+func TestUserConfigUnreadable(t *testing.T) {
+	path := useUserConfig(t, `{}`)
+	os.Remove(path)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withUserConfig(configFile{}); err == nil {
+		t.Error("a folder at ~/.clam/config.json read as no file")
+	}
+}
+
+// Where each value came from, with no user's file, and for keys with dots
+// and maps and lists written empty.
+func TestOrigins(t *testing.T) {
+	cf, err := withUserConfig(configFile{path: "/team/clam.json", raw: []byte(`{"image": "i", "env": {"A": "x"}, "rules": [{"host": "a.example.com"}], "repo": {"kind": "github"}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, want := range map[string]origin{"image": fromRepo, "env": fromRepo, "env.A": fromRepo, "rules": fromRepo, "rules.0": fromRepo, "repo": fromRepo, "repo.kind": fromRepo, "rule": fromDefault, "memoryMiB": fromDefault} {
+		if got := cf.origin(field); got != want {
+			t.Errorf("no user's file: origin(%q) = %d; want %d", field, got, want)
+		}
+	}
+	cf, _ = layeredConfig(t, `{"env": {"B": "x"}}`, `{"env": {"A.B": "x"}, "rules": [], "mcpServers": {}}`)
+	for field, want := range map[string]origin{"env.A": fromDefault, "env.A.B": fromUser, "env.B": fromRepo, "env": fromUser, "rules": fromUser, "mcpServers": fromUser} {
+		if got := cf.origin(field); got != want {
+			t.Errorf("origin(%q) = %d; want %d", field, got, want)
+		}
+	}
+	// An object of fields is the user's when any field is, whatever order the
+	// fields are in.
+	for range 20 {
+		cf, _ = layeredConfig(t, `{"claude": {"copyUserConfig": false, "managedSettings": "s", "managedClaudeMd": "m"}}`, `{"claude": {"provider": {"type": "anthropic"}}}`)
+		if cf.origin("claude") != fromUser {
+			t.Fatalf("origin(claude) = %d; want %d", cf.origin("claude"), fromUser)
+		}
+	}
+}
+
+// clam.json is read alone first, so an error of its own names it alone;
+// one only the two have together names both.
+func TestLoginConfigErrors(t *testing.T) {
+	quiet(t)
+	team := writeConfig(t, `{"memoryMB": 1}`)
+	useUserConfig(t, `{}`)
+	if _, _, err := loginConfig(locate{config: team, configSet: true}); err == nil || !strings.HasPrefix(err.Error(), team+": json: unknown field") {
+		t.Errorf("%v; want it to name %s alone", err, team)
+	}
+	team = writeConfig(t, `{"tools": ["gcloud"], "gcloud": {"apis": ["storage"]}}`)
+	useUserConfig(t, `{"tools": ["gcloud"]}`)
+	if _, _, err := loginConfig(locate{config: team, configSet: true}); err == nil || !strings.HasPrefix(err.Error(), team+" + ") {
+		t.Errorf("%v; want it to name %s and the user's file", err, team)
+	}
+}
+
+// A sandbox starts from the approved clam.json with the user's file laid
+// over it.
+func TestApproverConfig(t *testing.T) {
+	var shown []string
+	path := writeConfig(t, `{"image": "team", "memoryMiB": 2048}`)
+	path, _ = filepath.EvalSymlinks(path)
+	a := testApprover(t, "y", &shown)
+	useUserConfig(t, `{"memoryMiB": 8192}`)
+	cf, err := a.config(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c config
+	if err := readJSON(bytes.NewReader(cf.raw), &c); err != nil || c.Image != "team" || c.MemoryMiB != 8192 {
+		t.Errorf("%s, %v; want the team's image and the user's memory", cf.raw, err)
+	}
 }
 
 // With neither file there is no config.
@@ -259,13 +373,30 @@ func TestUserConfigDirOf(t *testing.T) {
 	if got := cf.dirOf("claude.managedSettings"); got != "/team" {
 		t.Errorf("managedSettings from %s; want /team", got)
 	}
-	var cl claude.Claude
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "CLAUDE.md"), []byte("mine"), 0o600); err != nil {
+}
+
+// claude's files are read from the folder of the file that names them.
+func TestUserConfigClaudeFiles(t *testing.T) {
+	quiet(t)
+	team := writeConfig(t, `{"claude": {"managedClaudeMd": "team.md", "copyUserConfig": false}}`)
+	os.WriteFile(filepath.Join(filepath.Dir(team), "team.md"), []byte("team rules"), 0o644)
+	user := useUserConfig(t, `{"claude": {"managedSettings": "settings.json"}}`)
+	os.WriteFile(filepath.Join(filepath.Dir(user), "settings.json"), []byte(`{"model": "mine"}`), 0o644)
+	raw, _ := os.ReadFile(team)
+	cf, err := withUserConfig(configFile{path: team, raw: raw})
+	if err != nil {
 		t.Fatal(err)
 	}
-	cc := claudeConfig{ManagedClaudeMd: new("CLAUDE.md"), CopyUserConfig: new(false)}
-	if err := cc.files(&cl, cf.dirOf, func(string) string { return "" }); err != nil || string(cl.ManagedClaudeMd) != "mine" {
-		t.Errorf("%q, %v; want the user's CLAUDE.md", cl.ManagedClaudeMd, err)
+	spec, err := claudeSpec(cf, nil, claude.Claude{Prompt: "p"}, keysFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-a"}, nil, noAsk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.ReadOnly) != 1 {
+		t.Fatalf("read-only %+v", spec.ReadOnly)
+	}
+	files := spec.ReadOnly[0].Files
+	if !strings.Contains(string(files["managed-settings.json"].Data), "mine") || string(files["CLAUDE.md"].Data) != "team rules" {
+		t.Errorf("settings %q, CLAUDE.md %q; want the user's settings and the team's CLAUDE.md", files["managed-settings.json"].Data, files["CLAUDE.md"].Data)
 	}
 }
 

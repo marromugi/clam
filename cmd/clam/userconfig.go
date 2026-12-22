@@ -213,6 +213,7 @@ func layerField(base, user json.RawMessage, l layering, path string, o origins) 
 		if err != nil {
 			return nil, err
 		}
+		o[path] = fromUser
 		o.markKeys(path, b, fromRepo)
 		o.markKeys(path, u, fromUser)
 		maps.Copy(b, u)
@@ -226,6 +227,7 @@ func layerField(base, user json.RawMessage, l layering, path string, o origins) 
 		if err != nil {
 			return nil, err
 		}
+		o[path] = fromUser
 		if err := o.markNames(path, b, fromRepo); err != nil {
 			return nil, err
 		}
@@ -259,6 +261,7 @@ func layerField(base, user json.RawMessage, l layering, path string, o origins) 
 		if err != nil {
 			return nil, err
 		}
+		o[path] = fromUser
 		o.markIndexes(path, b, 0, fromRepo)
 		o.markIndexes(path, u, len(b), fromUser)
 		return json.Marshal(append(b, u...))
@@ -305,6 +308,9 @@ func (o origins) mark(prefix string, raw []byte, ls map[string]layering, from or
 // markField puts in o the origin of v, the field at path, and of what is in
 // it.
 func (o origins) markField(path string, v json.RawMessage, l layering, from origin) error {
+	if l.how != fieldByField {
+		o[path] = from
+	}
 	switch l.how {
 	case fieldByField:
 		return o.mark(path+".", v, l.fields, from)
@@ -326,8 +332,6 @@ func (o origins) markField(path string, v json.RawMessage, l layering, from orig
 			return err
 		}
 		o.markIndexes(path, es, 0, from)
-	default:
-		o[path] = from
 	}
 	return nil
 }
@@ -361,11 +365,14 @@ func (o origins) markIndexes(path string, es []json.RawMessage, first int, from 
 // clam.json, with the names of the fields it is in before it and a dot
 // between, and for an element of a map, of credentials or of a list, its key,
 // name or index after the field's: "memoryMiB", "claude.provider",
-// "env.LANG", "credentials.github", "rules.3". A field that holds others is
-// fromUser when any of them is.
+// "env.LANG", "credentials.github", "rules.3". A map or list is fromUser when
+// the user's file wrote it; an object of fields when any of its fields is.
 func (cf configFile) origin(field string) origin {
 	if from, ok := cf.origins[field]; ok {
 		return from
+	}
+	if !holdsFields(field) {
+		return fromDefault
 	}
 	found := fromDefault
 	for path, from := range cf.origins {
@@ -374,6 +381,20 @@ func (cf configFile) origin(field string) origin {
 		}
 	}
 	return found
+}
+
+// holdsFields reports whether field is one layered field by field, such as
+// "claude": the paths under it are its fields', not a key's with a dot in it.
+func holdsFields(field string) bool {
+	ls := layerings
+	for name := range strings.SplitSeq(field, ".") {
+		l, ok := ls[name]
+		if !ok || l.how != fieldByField {
+			return false
+		}
+		ls = l.fields
+	}
+	return true
 }
 
 // name is how errors name cf: its clam.json, ~/.clam/config.json, or both.

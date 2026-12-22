@@ -184,7 +184,7 @@ func loginConfig(l locate) (cf configFile, c config, err error) {
 // runLogin runs `clam login`.
 func runLogin(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("want what to log in to:\n%s\n`clam login status` lists what clam.json needs, with the command for each", commandUsage("login"))
+		return fmt.Errorf("want what to log in to:\n%s\n`clam login status` lists what clam.json and ~/.clam/config.json need, with the command for each", commandUsage("login"))
 	}
 	if isHelp(args[0]) || slices.ContainsFunc(args[1:], isHelp) {
 		return commandHelp("login", locateHelp)
@@ -198,7 +198,7 @@ func runLogin(args []string, stdout io.Writer) error {
 // runLogout runs `clam logout`.
 func runLogout(args []string) error {
 	if len(args) == 0 {
-		return errors.New("want what to log out of; `clam login status` lists what clam.json needs")
+		return errors.New("want what to log out of; `clam login status` lists what clam.json and ~/.clam/config.json need")
 	}
 	if isHelp(args[0]) || slices.ContainsFunc(args[1:], isHelp) {
 		return commandHelp("logout", locateHelp)

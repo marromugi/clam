@@ -111,7 +111,7 @@ func TestRecordsMoveFails(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(clam, 0o700) })
 	_, err := userdir.Records("approved")
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(old, "approved")) || !strings.Contains(err.Error(), filepath.Join(clam, "approved")) {
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(old, "approved")) || !strings.Contains(err.Error(), filepath.Join(clam, "approved")) || !strings.HasSuffix(err.Error(), "move it there by hand") {
 		t.Errorf("%v; want an error naming both folders", err)
 	}
 	if read(t, filepath.Join(old, "approved", "a.json")) != "a" {
@@ -129,5 +129,27 @@ func TestConfig(t *testing.T) {
 	h, _ := home(t)
 	if path, err := userdir.Config(); err != nil || path != filepath.Join(h, ".clam", "config.json") {
 		t.Errorf("%s, %v", path, err)
+	}
+}
+
+// With ~/.clam not a folder, nothing is kept and the old records stay.
+func TestRecordsNotAFolder(t *testing.T) {
+	h, old := home(t)
+	write(t, filepath.Join(h, ".clam"), "a file")
+	write(t, filepath.Join(old, "audit", "s.jsonl"), "s")
+	if _, err := userdir.Records("audit"); err == nil {
+		t.Error("~/.clam a file: no error")
+	}
+	if read(t, filepath.Join(old, "audit", "s.jsonl")) != "s" {
+		t.Error("old record not left")
+	}
+}
+
+// With ~/.clam not a folder and nothing to move, Records still says so.
+func TestRecordsNotAFolderNothingToMove(t *testing.T) {
+	h, _ := home(t)
+	write(t, filepath.Join(h, ".clam"), "a file")
+	if _, err := userdir.Records("audit"); err == nil {
+		t.Error("~/.clam a file: no error")
 	}
 }
