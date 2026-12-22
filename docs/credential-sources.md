@@ -116,13 +116,13 @@ apiKeyHelper の鍵（`clam-anthropic`）には `holdSeconds` を付けない。
 | --- | --- |
 | `Source` | `claude.Helper`。`Get` はコマンドを自分のセッション（Setsid）で動かし、1 分で切る。サンドボックスの端末に触れない |
 | 最初の値 | `Helper.First`。サンドボックスを作る前に、stderr をユーザーに見せて動かす（サインインの案内が届くように） |
-| `Value` | 鍵。期限は得た時刻 + TTL（`CLAUDE_CODE_API_KEY_HELPER_TTL_MS`、既定 5 分） |
+| `Value` | 鍵。期限は得た時刻 + TTL（clam.json の `claude.provider.key.ttlMs`、なければ `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`、既定 5 分。1 秒未満は 1 秒） |
 | `Renewer` | `Ahead` 0、`Retry` は TTL と 30 秒の短い方。失敗は続けての最初の 1 回だけログに書く |
 | `Renewed` | `anthropic.Renewed`。名前は `clam-anthropic`。最初の値の期限は、サンドボックスが動き出した時刻 + TTL |
 | 付け方 | header-and-bearer |
 | `holdSeconds` | なし |
 
-コマンドを選ぶ順（`-key-helper`、`ANTHROPIC_API_KEY` があればなし、managed-settings.json、`~/.claude/settings.json`。プロジェクトの設定は読まない）は `claude.KeyHelper` のまま。
+コマンドを選ぶ順（`-key-helper`、`ANTHROPIC_API_KEY` があればなし、managed-settings.json、`~/.claude/settings.json`。プロジェクトの設定は読まない）は `claude.KeyHelper` のまま。clam.json の `claude.provider.key` があれば、`-key-helper` の次にそれだけを使う。`{"from": "apiKeyHelper"}` は `ANTHROPIC_API_KEY` があっても `claude.SettingsHelper` で設定の apiKeyHelper を、`{"from": "command"}` は `claude.Command` でそのコマンドを動かす。
 
 ## `repo` と `git-credential` の出どころ
 

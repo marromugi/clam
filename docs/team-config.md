@@ -162,7 +162,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | --- | --- |
 | `ready` | 値がある。どこから来るかも出す（`$VAR`、キーチェーン）。OAuth なら期限と refresh token の有無 |
 | `missing` | 値がない。足りなければの欄に、打つコマンドそのものを出す |
-| `not checked` | コマンドで得る出どころ（git-credential、apiKeyHelper、`tool gcloud`、gateway の `command`）。`git` と `gcloud` は `PATH` にあるかだけを見て、なければ `missing`。apiKeyHelper はシェルの 1 行なので見ない。確かめるには `clam login …` |
+| `not checked` | コマンドで得る出どころ（git-credential、apiKeyHelper、`tool gcloud`、gateway の `command`、`claude.provider.key` の `command`）。`git` と `gcloud` は `PATH` にあるかだけを見て、なければ `missing`。apiKeyHelper はシェルの 1 行なので見ない。`key` が `apiKeyHelper` で設定に apiKeyHelper がなければ `missing`。確かめるには `clam login …` |
 
 - `missing` があれば失敗の終了コードで終わる。`not checked` は失敗にしない。
 - 値は出さない。長さも、先頭の数文字も出さない。
@@ -176,7 +176,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | `mcp` | OAuth のトークンとクライアント登録（URL とクライアントで決まる名前のもの）、固定のトークン、クライアントの secret |
 | `repo` | `gitrepo.Repo.Key` の名前のトークン |
 | `credential` | `credential <name> <host>` |
-| `provider claude` | `anthropic` ならキーチェーンの `anthropic` と `claude-subscription`、`gateway` なら `claude-gateway <host>` |
+| `provider claude` | `anthropic` ならキーチェーンの `anthropic` と `claude-subscription`（`key` が `keychain` 以外なら、使われないことを言ってから消す。`key` があれば環境変数のことは言わない）、`gateway` なら `claude-gateway <host>` |
 | `provider agy` | キーチェーンの `gemini` |
 | `tool glab` | キーチェーンの `gitlab`。`tool gcloud` は clam が何も持たないので、そう言って失敗 |
 

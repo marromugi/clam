@@ -228,12 +228,12 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 | `anthropic` | Claude API（`api.anthropic.com`）。鍵は `key` の出どころから。`key` がなければ [Agents](agents.md#claude-code) の順で探す | `key` |
 | `gateway` | 会社の API ゲートウェイ。Messages API を話すもの | `baseUrl`、`header`、`token` |
 
-`anthropic` の `key` は鍵の出どころ。書くと、ほかの出どころは見ない。`-key-helper` だけはその 1 回のために先に来る。
+`anthropic` の `key` は鍵の出どころ。書くと、ほかの出どころは見ない。`-key-helper` だけはその 1 回のために先に来る。`ttlMs` の 1 秒未満は 1 秒になる。gateway の `token` と違い、apiKeyHelper は `{"from": "command"}` ではなく `{"from": "apiKeyHelper"}` で書く。
 
 | `key` の形 | 出どころ |
 | --- | --- |
 | `{"from": "apiKeyHelper", "ttlMs": 300000}` | managed settings と `~/.claude/settings.json` の Claude Code の `apiKeyHelper`。この Mac で動かす。プロジェクトの設定は読まない。`ttlMs` ごとに動かし直す。`ttlMs` がなければ設定の `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS`、その次に clam の環境の同じ変数、どれもなければ 5 分。1 日まで |
-| `{"from": "command", "command": "...", "ttlMs": 300000}` | この Mac で動かすコマンドが出力するもの。`ttlMs`（既定 5 分、1 日まで）ごとに動かし直す |
+| `{"from": "command", "command": "...", "ttlMs": 300000}` | この Mac で動かすコマンドが出力するもの。`ttlMs`（既定 5 分、1 日まで）ごとに動かし直す。`command` は必須 |
 | `{"from": "keychain"}` | キーチェーンの API キー、なければプランのトークン（`clam login provider claude` で置く）。どちらもなければ API キーを聞く。環境変数は見ない |
 | `{"from": "env"}` | clam 自身の環境変数 `ANTHROPIC_API_KEY`、なければ `CLAUDE_CODE_OAUTH_TOKEN`。どちらもなければ始める前に失敗する |
 
