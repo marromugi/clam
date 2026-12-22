@@ -38,14 +38,14 @@ flowchart LR
       relay["relay"]
     end
     subgraph gatewayvm["Gateway VM"]
-      judge["judge<br/>rules + credentials"]
+      egress["egress<br/>rules + credentials"]
     end
   end
-  agent --> relay -->|"channel"| clam -->|"channel"| judge -->|"allowed requests"| internet(("Internet"))
-  clam -.->|"keys"| judge
+  agent --> relay -->|"channel"| clam -->|"channel"| egress -->|"allowed requests"| internet(("Internet"))
+  clam -.->|"keys"| egress
 ```
 
-The agent runs confined inside its own VM: its own uid, cgroup, PID and network namespace, no capabilities and a syscall filter. Its requests go through the relay to the gateway VM, whose judge decides each one by the sender's rules, adds the credential, and has the host record the decision. See [What the gateway lets out](docs/security.md) and [Architecture](docs/architecture.md).
+The agent runs confined inside its own VM: its own uid, cgroup, PID and network namespace, no capabilities and a syscall filter. Its requests go through the relay to the gateway VM, whose egress decides each one by the sender's rules, adds the credential, and has the host record the decision. See [What the gateway lets out](docs/security.md) and [Architecture](docs/architecture.md).
 
 ## Requirements
 

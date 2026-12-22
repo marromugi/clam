@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// NewCA makes a CA for one sandbox, valid for a day: the gateway's front
+// NewCA makes a CA for one sandbox, valid for a day: the gateway's proxy
 // signs with it, and only that sandbox's agent VM trusts it, by policy.Agent's CA.
 func NewCA() (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

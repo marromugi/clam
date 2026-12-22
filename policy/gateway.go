@@ -15,14 +15,14 @@ import (
 
 // Gateway is what gateway-init sets up in a sandbox's gateway VM.
 type Gateway struct {
-	// Channel, Judge and Connector, and each sender's front, are who the
+	// Channel, Egress and Connector, and each sender's proxy, are who the
 	// gateway's processes run as; no two share a uid.
 	Channel   Identity `json:"channel"`
-	Judge     Identity `json:"judge"`
+	Egress    Identity `json:"egress"`
 	Connector Identity `json:"connector"`
-	// Fronts has one front per sender, keyed by the sender's name: the judge
-	// knows a request's sender by the front it came through.
-	Fronts map[string]Identity `json:"fronts"`
+	// Proxies has one proxy per sender, keyed by the sender's name: the egress
+	// knows a request's sender by the proxy it came through.
+	Proxies map[string]Identity `json:"proxies"`
 	// Rules are tried in order: the first that matches a request decides how
 	// it is sent.
 	Rules       []Rule       `json:"rules"`
@@ -146,7 +146,7 @@ type Rule struct {
 	// Credential names the Credential added to the request; its host must be
 	// the rule's, and the scheme https.
 	Credential string `json:"credential,omitempty"`
-	// GitPush makes the rule one for git pushes over HTTP: a push the judge
+	// GitPush makes the rule one for git pushes over HTTP: a push the egress
 	// cannot read, push options and signed pushes included, is refused; which
 	// refs it changes is not looked at. The rule's only method is POST and its
 	// path a repository's git-receive-pack.
@@ -161,7 +161,7 @@ type Rule struct {
 	GeminiAPI bool `json:"geminiApi,omitempty"`
 	// MCP makes the rule one for an MCP server's Streamable HTTP endpoint,
 	// its path only: a tools/call naming a tool not in Tools is refused, and
-	// so is a body the judge cannot read. The sender never gets the server's
+	// so is a body the egress cannot read. The sender never gets the server's
 	// 401, which would start an MCP client's own sign-in. The rule's methods
 	// are POST, and GET and DELETE if wanted.
 	MCP bool `json:"mcp,omitempty"`
@@ -171,15 +171,15 @@ type Rule struct {
 
 // Validate reports the first field that would leave the gateway unsafe.
 func (g Gateway) Validate() error {
-	if len(g.Fronts) == 0 {
-		return errors.New("no fronts")
+	if len(g.Proxies) == 0 {
+		return errors.New("no proxies")
 	}
-	ids := map[string]Identity{"channel": g.Channel, "judge": g.Judge, "connector": g.Connector}
-	for sender, id := range g.Fronts {
+	ids := map[string]Identity{"channel": g.Channel, "egress": g.Egress, "connector": g.Connector}
+	for sender, id := range g.Proxies {
 		if err := protocol.CheckSender(sender); err != nil {
-			return fmt.Errorf("front: %w", err)
+			return fmt.Errorf("proxy: %w", err)
 		}
-		ids["front "+sender] = id
+		ids["proxy "+sender] = id
 	}
 	uids := map[int]string{}
 	for name, id := range ids {
@@ -216,8 +216,8 @@ func (g Gateway) Validate() error {
 		switch {
 		case r.Sender == "":
 			return fmt.Errorf("rule %d: no sender", i)
-		case g.Fronts[r.Sender] == Identity{}:
-			return fmt.Errorf("rule %d: sender %q has no front", i, r.Sender)
+		case g.Proxies[r.Sender] == Identity{}:
+			return fmt.Errorf("rule %d: sender %q has no proxy", i, r.Sender)
 		case r.Scheme != "https" && r.Scheme != "http":
 			return fmt.Errorf("rule %d: scheme %q", i, r.Scheme)
 		case r.Host == "" || r.Host != strings.ToLower(r.Host):

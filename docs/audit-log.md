@@ -52,22 +52,22 @@ type Recorder interface {
 
 | 頼む側 | 残すもの | 実装 |
 | --- | --- | --- |
-| judge（ゲートウェイ VM） | 判定、結果、grant、資格情報の受け取り、起動時の rule | 監査ストリームに書いて受領を待つクライアント |
+| egress（ゲートウェイ VM） | 判定、結果、grant、資格情報の受け取り、起動時の rule | 監査ストリームに書いて受領を待つクライアント |
 | サンドボックス管理（ホスト） | 実行の開始と終了 | recorder を直接呼ぶ |
 
 recorder の実装は `host/audit.Recorder`（ファイル）と `audit.Memory`（テスト）。
 
-judge は記録が VM の外のどこへ行くかを知らない。テストでは、メモリに書く Recorder を渡す。
+egress は記録が VM の外のどこへ行くかを知らない。テストでは、メモリに書く Recorder を渡す。
 
 ## 監査ストリーム
 
 チャネルはホストが VM へつなぎに行く向きしかないので、記録もこの向きで通す。
 
-1. ゲートウェイ VM が起動したら、ホストは `protocol.Header{Audit: true}` のストリームを 1 本開く。Channel はこれを judge の監査用 listener に渡す。
-2. judge の Recorder は記録を JSON 1 行で書き、recorder が残して返す通し番号を待つ。
-3. judge は `decision` の受領が返ってから、通信を上流に送る。
+1. ゲートウェイ VM が起動したら、ホストは `protocol.Header{Audit: true}` のストリームを 1 本開く。Channel はこれを egress の監査用 listener に渡す。
+2. egress の Recorder は記録を JSON 1 行で書き、recorder が残して返す通し番号を待つ。
+3. egress は `decision` の受領が返ってから、通信を上流に送る。
 
-- 監査ストリームがない間、または切れている間は、judge の `Record` はエラーを返し、すべての通信を 503 で拒否する。ホストはつなぎ直す。
+- 監査ストリームがない間、または切れている間は、egress の `Record` はエラーを返し、すべての通信を 503 で拒否する。ホストはつなぎ直す。
 - recorder が書けない（ディスクが一杯、上限を超えた）ときもエラーを返す。その通信は送られない。
 - エージェントの起動は、監査ストリームがつながってからにする。
 - 止めるときは、エージェント VM → 監査ストリーム → ゲートウェイ VM の順に止め、最後に `end` を書く。
@@ -80,11 +80,11 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 | --- | --- | --- |
 | `start` | サンドボックス管理 | 実行の開始。ゲートウェイ VM を起こす前に書く |
 | `end` | サンドボックス管理 | 実行の終了と、VM を止めたときのエラー |
-| `rules` | judge | 起動時に有効な rule と資格情報の名前、`privateHosts` |
-| `grant` | judge | 与えた URL か host、与えたもの（ホスト / 検索結果 / リダイレクト）、拒否した理由 |
-| `secret` | judge | 受け取った・差し替えた資格情報の名前。値は書かない |
-| `decision` | judge | 送り主、許可 / 拒否と理由、当たった rule か grant、メソッド、ホスト、パス、クエリと本文の長さ、付ける資格情報の名前、サービス固有の中身。`holdSeconds` のある資格情報が 401 で拒まれ、更新を待って送り直すときは、送るたびに新しい `decision` を書き、`again` に最初の `decision` の番号を入れる |
-| `result` | judge | 対応する `decision` の通し番号、ステータス、受信したバイト数、かかった時間、エラー |
+| `rules` | egress | 起動時に有効な rule と資格情報の名前、`privateHosts` |
+| `grant` | egress | 与えた URL か host、与えたもの（ホスト / 検索結果 / リダイレクト）、拒否した理由 |
+| `secret` | egress | 受け取った・差し替えた資格情報の名前。値は書かない |
+| `decision` | egress | 送り主、許可 / 拒否と理由、当たった rule か grant、メソッド、ホスト、パス、クエリと本文の長さ、付ける資格情報の名前、サービス固有の中身。`holdSeconds` のある資格情報が 401 で拒まれ、更新を待って送り直すときは、送るたびに新しい `decision` を書き、`again` に最初の `decision` の番号を入れる |
+| `result` | egress | 対応する `decision` の通し番号、ステータス、受信したバイト数、かかった時間、エラー |
 
 サービス固有の中身:
 
@@ -103,29 +103,29 @@ judge は記録が VM の外のどこへ行くかを知らない。テストで�
 
 | 場所 | 役割 |
 | --- | --- |
-| `audit`（新規） | `Entry` の型、`Recorder` の形、1 行の読み書き。judge とホストの両方が使う |
+| `audit`（新規） | `Entry` の型、`Recorder` の形、1 行の読み書き。egress とホストの両方が使う |
 | `host/audit`（新規） | recorder: ファイルへの追記と fsync、通し番号、上限、読み出し |
 | `protocol` | `Header.Audit` と受領の形 |
-| `guest/gateway` | 監査ストリームの Recorder。judge は外から渡された Recorder に頼む |
-| `guest/gateway/init` | 監査用 listener を judge の Recorder に渡す |
+| `guest/gateway` | 監査ストリームの Recorder。egress は外から渡された Recorder に頼む |
+| `guest/gateway/init` | 監査用 listener を egress の Recorder に渡す |
 | `host/sandbox` | 監査ストリームを開いて recorder につなぐ（`KeepAudit`）。`start` と `end` を頼む。`Delete` で記録も消す |
 | `cmd/clam` | `clam log <name>` で記録を表示する |
 
 ## 確かめ方
 
-- judge の単体テスト: `Decide` のどの道を通っても `decision` が頼まれ、`Record` がエラーなら上流に届かない。
+- egress の単体テスト: `Decide` のどの道を通っても `decision` が頼まれ、`Record` がエラーなら上流に届かない。
 - recorder の単体テスト: 受領を返した記録は、プロセスを止めてもファイルに残っている。通し番号は欠けない。
-- `FuzzJudge`: 上流に届いたリクエストすべてに、先に受領された `decision` がある。
+- `FuzzEgress`: 上流に届いたリクエストすべてに、先に受領された `decision` がある。
 - pipeline テスト（`guest/gateway/audit_test.go`）: recorder が書けないと、何も上流に届かず 503 が返る。grant・資格情報・MCP のツール・検索結果の grant が記録され、資格情報の値は記録に入らない。
 - VM テスト（`TestGatewayVM`）: 実際のサンドボックスで、開始・grant・資格情報・送った通信・結果が記録され、トークンの値が入らない。
-- TLA+ モデル（`model/`）: 設計の選択 `AuditFirst` と不変条件 `AuditedBeforeSent`。recorder が止まっていても、先に記録されていないものは外に出ず、grant も効かない。`AuditFirst` を外すと破れ（`audit-after-send`）、judge を乗っ取られると破れる（`gateway-judge-unkept`）。
+- TLA+ モデル（`model/`）: 設計の選択 `AuditFirst` と不変条件 `AuditedBeforeSent`。recorder が止まっていても、先に記録されていないものは外に出ず、grant も効かない。`AuditFirst` を外すと破れ（`audit-after-send`）、egress を乗っ取られると破れる（`gateway-egress-unkept`）。
 
 監査ストリームを切ったときに全部拒否されることは、VM テストではなく pipeline テストで確かめる。実際の `AuditStream` と `KeepAudit` を unix ソケットでつなぐ点は VM と同じで、VM で増えるのはソケットの uid だけ。それは `TestGatewayVM` で記録が届くことで確かめている。
 
 ## 守れないもの
 
-- judge が乗っ取られると、偽の記録を頼める。そのときは資格情報も漏れている（model/README.md の `BreakGatewayJudge`）。ただし、すでに残った記録は judge から消せない。
+- egress が乗っ取られると、偽の記録を頼める。そのときは資格情報も漏れている（model/README.md の `BreakGatewayEgress`）。ただし、すでに残った記録は egress から消せない。
 - 記録のファイルは、Mac 上の他のプログラムからも読み書きできる。
 - 本文を残さないので、何が送られたかまでは分からない。分かるのは、どこへどれだけ送ったか。
-- 外へ出る通信 1 件ごとに、ゲートウェイ VM とホストの間の 1 往復と fsync が増える。judge は記録を 1 件ずつ順に頼むので、エージェントが通信を大量に送ると、ホストからの grant や鍵の差し替えも待たされる。
+- 外へ出る通信 1 件ごとに、ゲートウェイ VM とホストの間の 1 往復と fsync が増える。egress は記録を 1 件ずつ順に頼むので、エージェントが通信を大量に送ると、ホストからの grant や鍵の差し替えも待たされる。
 - エージェントは拒否される通信を送り続けて記録を 1 GiB まで埋められる。そうなると、そのサンドボックスは外へ何も出せなくなる。

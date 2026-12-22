@@ -23,5 +23,5 @@
 | `clam.json` の `privateHosts` | ユーザーが書く。読むときに形を確かめる（`policy.CheckPrivateHosts`） |
 | `sandbox.Spec.PrivateHosts` → `policy.Gateway.PrivateHosts` | ホストがゲートウェイ VM に渡す policy に入る。rule やエージェントは広げられない |
 | connector（`gateway-init --connector <hosts>`） | 上の決まりでつなぐ |
-| judge | 起動時の rule の記録（`audit.Rules.PrivateHosts`）に入れる。記録できなければ何も送らないので、許しが記録より先に効くことはない |
-| TLA+ モデル | `PrivateOnlyListed`。書いていない私的ホストには、judge を取られても届かない（`NoPrivateReach`） |
+| egress | 起動時の rule の記録（`audit.Rules.PrivateHosts`）に入れる。記録できなければ何も送らないので、許しが記録より先に効くことはない |
+| TLA+ モデル | `PrivateOnlyListed`。書いていない私的ホストには、egress を取られても届かない（`NoPrivateReach`） |

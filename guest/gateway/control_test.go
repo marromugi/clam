@@ -162,7 +162,7 @@ func TestSearchGrantsResults(t *testing.T) {
 }
 
 // The agent's VM cannot pass a grant off as a stream of its own.
-func TestGrantNotFromFront(t *testing.T) {
+func TestGrantNotFromProxy(t *testing.T) {
 	p := start(t, nil)
 	c, err := p.dial(t.Context(), "agent")
 	if err != nil {

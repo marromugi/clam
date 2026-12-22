@@ -1,9 +1,9 @@
 // Package gateway is the four processes of a sandbox's gateway VM.
 //
-// Channel takes the host's streams and hands each to its sender's Front or,
-// with what the user allowed, to Judge.
-// Front reads what senders send, terminates their TLS, and turns each HTTP
-// request into a Request, refusing any it cannot read one way only. Judge
+// Channel takes the host's streams and hands each to its sender's Proxy or,
+// with what the user allowed, to Egress.
+// Proxy reads what senders send, terminates their TLS, and turns each HTTP
+// request into a Request, refusing any it cannot read one way only. Egress
 // reads only Requests, decides each by the rules and grants, and sends the one it
 // decided, rebuilt from the Request, through Connector. Connector opens TCP
 // to public addresses only and copies bytes; it holds no credential and
@@ -28,10 +28,10 @@ const MaxBody = 16 << 20
 
 var defaultPorts = map[string]int{"https": 443, "http": 80}
 
-// Request is a request as Front read it: the only thing Judge decides on, and
+// Request is a request as Proxy read it: the only thing Egress decides on, and
 // the only thing it sends.
 type Request struct {
-	// Sender is whose front the Request came through, set by Judge: a front
+	// Sender is whose proxy the Request came through, set by Egress: a proxy
 	// has no say in it.
 	Sender string `json:"-"`
 	Method string `json:"method"`
@@ -49,7 +49,7 @@ type Request struct {
 
 // sentHeaders are the request headers a sender's request keeps. The rest,
 // Authorization, Cookie, Host, hop-by-hop and proxy headers among them, are
-// dropped: credentials are Judge's to add.
+// dropped: credentials are Egress's to add.
 var sentHeaders = []string{
 	"Accept", "Accept-Encoding", "Accept-Language", "Anthropic-Beta", "Anthropic-Version", "Cache-Control", "Content-Encoding", "Content-Type",
 	"Git-Protocol",
@@ -119,9 +119,9 @@ func ReadRequest(sender, connect string, r *http.Request) (Request, error) {
 	return req, nil
 }
 
-// check refuses a Request a server could read differently than Judge does, or
-// that carries a header the sender has no say in. Front makes none; Judge
-// checks again, as a sender may have taken Front over.
+// check refuses a Request a server could read differently than Egress does, or
+// that carries a header the sender has no say in. Proxy makes none; Egress
+// checks again, as a sender may have taken Proxy over.
 func (r Request) check() error {
 	if r.Method == "" || r.Method == http.MethodConnect || strings.Trim(r.Method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ-") != "" {
 		return refuse("method %q", r.Method)

@@ -39,7 +39,7 @@ func TestAuditKeepsRefusalsCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := &audit.Memory{}
-	if resp := (&Judge{Audit: kept}).Decide(context.Background(), req); resp.StatusCode != 403 {
+	if resp := (&Egress{Audit: kept}).Decide(context.Background(), req); resp.StatusCode != 403 {
 		t.Fatalf("%d", resp.StatusCode)
 	}
 	for _, e := range kept.Entries() {
@@ -54,14 +54,14 @@ var errFull = errors.New("full")
 
 // A secret the record cannot keep is not taken.
 func TestTakeSecretUnkept(t *testing.T) {
-	j := &Judge{
+	e := &Egress{
 		Credentials: []policy.Credential{{Name: "token", Host: "example.com", Kind: policy.Bearer}},
 		Audit:       &audit.Memory{Fail: errFull},
 	}
-	if _, err := j.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: "v"}); err == nil {
+	if _, err := e.takeSecret(context.Background(), protocol.Secret{Credential: "token", Value: "v"}); err == nil {
 		t.Error("a secret was taken that could not be kept")
 	}
-	if _, ok := j.secrets.values["token"]; ok {
+	if _, ok := e.secrets.values["token"]; ok {
 		t.Error("its value is held")
 	}
 }
@@ -86,24 +86,24 @@ func TestDecideKeepsFirst(t *testing.T) {
 	}
 	req := Request{Sender: "agent", Method: "GET", Scheme: "https", Host: "example.com", Port: 443, Path: "/a"}
 	for name, rec := range map[string]audit.Recorder{"none": nil, "rules unkept": &failRules{}} {
-		j := &Judge{Rules: allow, Dial: dial, Audit: rec}
-		if resp := j.Decide(context.Background(), req); resp.StatusCode != http.StatusServiceUnavailable {
+		e := &Egress{Rules: allow, Dial: dial, Audit: rec}
+		if resp := e.Decide(context.Background(), req); resp.StatusCode != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d, want 503", name, resp.StatusCode)
 		}
 	}
 	kept := &audit.Memory{}
-	j := &Judge{Audit: kept, PrivateHosts: []string{"git.corp.test"}}
-	j.Decide(context.Background(), req)
-	j.Decide(context.Background(), req)
+	e := &Egress{Audit: kept, PrivateHosts: []string{"git.corp.test"}}
+	e.Decide(context.Background(), req)
+	e.Decide(context.Background(), req)
 	var kinds []string
-	for _, e := range kept.Entries() {
+	for _, entry := range kept.Entries() {
 		switch {
-		case e.Rules != nil:
-			if !slices.Equal(e.Rules.PrivateHosts, []string{"git.corp.test"}) {
-				t.Errorf("rules kept without the private host: %+v", e.Rules)
+		case entry.Rules != nil:
+			if !slices.Equal(entry.Rules.PrivateHosts, []string{"git.corp.test"}) {
+				t.Errorf("rules kept without the private host: %+v", entry.Rules)
 			}
 			kinds = append(kinds, "rules")
-		case e.Decision != nil:
+		case entry.Decision != nil:
 			kinds = append(kinds, "decision")
 		}
 	}
@@ -120,25 +120,25 @@ func TestGrantKeptInParts(t *testing.T) {
 		urls = append(urls, fmt.Sprintf("https://docs.test/%d/%s", i, strings.Repeat("x", 4000)))
 	}
 	kept := &audit.Memory{}
-	j := &Judge{Audit: kept}
-	if _, err := j.grant(context.Background(), audit.FromResults, checkGrant("agent", urls, nil)); err != nil {
+	e := &Egress{Audit: kept}
+	if _, err := e.grant(context.Background(), audit.FromResults, checkGrant("agent", urls, nil)); err != nil {
 		t.Fatal(err)
 	}
 	parts := 0
-	for _, e := range kept.Entries() {
-		if e.Grant != nil {
+	for _, entry := range kept.Entries() {
+		if entry.Grant != nil {
 			parts++
 		}
 	}
 	if parts < 2 {
 		t.Errorf("%d grant entries, want it in parts", parts)
 	}
-	j = &Judge{Audit: &audit.Memory{Fail: errFull}}
-	if _, err := j.grant(context.Background(), audit.FromResults, checkGrant("agent", urls[:1], nil)); err == nil {
+	e = &Egress{Audit: &audit.Memory{Fail: errFull}}
+	if _, err := e.grant(context.Background(), audit.FromResults, checkGrant("agent", urls[:1], nil)); err == nil {
 		t.Error("a grant was taken that could not be kept")
 	}
 	req := Request{Sender: "agent", Method: "GET", Scheme: "https", Host: "docs.test", Port: 443, Path: "/0/" + strings.Repeat("x", 4000)}
-	if _, _, ok := j.granted.allow(req); ok {
+	if _, _, ok := e.granted.allow(req); ok {
 		t.Error("it is allowed")
 	}
 }

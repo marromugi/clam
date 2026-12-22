@@ -105,7 +105,7 @@ func TestMCPHeldSenderLeaves(t *testing.T) {
 	select {
 	case <-logged:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the judge did not drop the request")
+		t.Fatal("the egress did not drop the request")
 	}
 	p.give(t, "mcp-docs", "s3cret")
 	// What a resend would take: give it the time.
@@ -240,7 +240,7 @@ func TestMCPHeldSenderLeavesAfterEarlyByte(t *testing.T) {
 	select {
 	case <-logged:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the judge did not drop the request")
+		t.Fatal("the egress did not drop the request")
 	}
 	p.give(t, "mcp-docs", "s3cret")
 	time.Sleep(200 * time.Millisecond)

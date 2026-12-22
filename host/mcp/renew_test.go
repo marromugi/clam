@@ -31,7 +31,7 @@ import (
 	"clam/protocol"
 )
 
-// gatewayVM is a gateway VM with only its judge's control socket.
+// gatewayVM is a gateway VM with only its egress's control socket.
 type gatewayVM struct {
 	backend.VM
 	socket string
@@ -42,11 +42,11 @@ func (v gatewayVM) Dial(ctx context.Context) (net.Conn, error) {
 	return d.DialContext(ctx, "unix", v.socket)
 }
 
-// renewing is a judge in front of srv, with srv's credential held for the
+// renewing is an egress in front of srv, with srv's credential held for the
 // host to renew, and the host renewing it with k, which it started with
 // first.
 type renewing struct {
-	judge *gateway.Judge
+	egress *gateway.Egress
 }
 
 func startRenewing(t *testing.T, srv *oauthtest.Server, k *oauth.Keeper, first oauth.Token) renewing {
@@ -54,7 +54,7 @@ func startRenewing(t *testing.T, srv *oauthtest.Server, k *oauth.Keeper, first o
 	addr := netip.MustParseAddrPort(srv.Listener.Addr().String())
 	pool := x509.NewCertPool()
 	pool.AddCert(srv.Certificate())
-	j := &gateway.Judge{
+	e := &gateway.Egress{
 		Rules: []policy.Rule{{Sender: "agent", Scheme: "https", Host: "127.0.0.1", Methods: []string{"POST"},
 			PathPrefix: "/mcp", MCP: true, Tools: []string{"search"}, Credential: "mcp-docs"}},
 		Credentials: []policy.Credential{{Name: "mcp-docs", Host: "127.0.0.1", Kind: policy.Bearer, HoldSeconds: 30}},
@@ -75,7 +75,7 @@ func startRenewing(t *testing.T, srv *oauthtest.Server, k *oauth.Keeper, first o
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	go j.ServeControl(l)
+	go e.ServeControl(l)
 	vm := gatewayVM{socket: l.Addr().String()}
 	if err := sandbox.GiveSecret(t.Context(), vm, protocol.Secret{Credential: "mcp-docs", Value: first.Value}); err != nil {
 		t.Fatal(err)
@@ -83,14 +83,14 @@ func startRenewing(t *testing.T, srv *oauthtest.Server, k *oauth.Keeper, first o
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	go credential.Renew(ctx, sandbox.Secrets{VM: vm}, mcp.Renewing([]mcp.Remote{{Name: "docs", OAuth: &mcp.Renewed{Keeper: k, First: first}}}))
-	return renewing{j}
+	return renewing{e}
 }
 
-// call has the judge send a tools/call from the agent, and returns what the
+// call has the egress send a tools/call from the agent, and returns what the
 // agent gets.
 func (r renewing) call(t *testing.T) string {
 	t.Helper()
-	resp := r.judge.Decide(t.Context(), gateway.Request{
+	resp := r.egress.Decide(t.Context(), gateway.Request{
 		Sender: "agent", Method: "POST", Scheme: "https", Host: "127.0.0.1", Port: 443, Path: "/mcp",
 		Header: http.Header{"Content-Type": {"application/json"}},
 		Body:   []byte(`{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search"}}`),

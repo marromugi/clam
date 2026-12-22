@@ -146,7 +146,7 @@ func mcpResponse(req Request, resp *http.Response) *http.Response {
 		return resp
 	}
 	resp.Body.Close()
-	log.Printf("judge: %s %s %s: the server refused its credential", req.Sender, req.Method, req.URL())
+	log.Printf("egress: %s %s %s: the server refused its credential", req.Sender, req.Method, req.URL())
 	return credentialRefused(req)
 }
 

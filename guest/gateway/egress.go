@@ -20,10 +20,11 @@ import (
 	"clam/policy"
 )
 
-// Judge decides each Request Front sends it and sends the ones a rule or a
-// grant allows. A request on its listener is one Request as a JSON line; the answer
-// is an HTTP response.
-type Judge struct {
+// Egress decides each Request Proxy sends it and sends the ones a rule or a
+// grant allows. It decides and sends but opens no connection out of the VM:
+// only Connector does, through Dial. A request on its listener is one Request
+// as a JSON line; the answer is an HTTP response.
+type Egress struct {
 	Rules       []policy.Rule
 	Credentials []policy.Credential
 	// PrivateHosts are the connector's, which the record keeps with the rules.
@@ -32,7 +33,7 @@ type Judge struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// TLS is the client TLS config for upstreams; nil is the system's.
 	TLS *tls.Config
-	// Audit keeps what the judge lets out, before it does. Without it nothing
+	// Audit keeps what the egress lets out, before it does. Without it nothing
 	// is let out.
 	Audit audit.Recorder
 
@@ -46,31 +47,31 @@ type Judge struct {
 	rulesKept bool
 }
 
-// maxRequestLine bounds one Request as Front writes it: the body, in base64,
+// maxRequestLine bounds one Request as Proxy writes it: the body, in base64,
 // and the rest.
 const maxRequestLine = MaxBody*4/3 + 1<<20
 
-// Serve answers each connection on l, which only sender's front can reach,
+// Serve answers each connection on l, which only sender's proxy can reach,
 // as sender's, until l is closed.
-func (j *Judge) Serve(sender string, l net.Listener) error {
+func (e *Egress) Serve(sender string, l net.Listener) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
 			return err
 		}
-		go j.handle(sender, conn)
+		go e.handle(sender, conn)
 	}
 }
 
-func (j *Judge) roundTrip(r *http.Request) (*http.Response, error) {
-	j.once.Do(j.newTransport)
-	return j.transport.RoundTrip(r)
+func (e *Egress) roundTrip(r *http.Request) (*http.Response, error) {
+	e.once.Do(e.newTransport)
+	return e.transport.RoundTrip(r)
 }
 
-func (j *Judge) newTransport() {
-	j.transport = &http.Transport{
-		DialContext:        j.Dial,
-		TLSClientConfig:    j.TLS,
+func (e *Egress) newTransport() {
+	e.transport = &http.Transport{
+		DialContext:        e.Dial,
+		TLSClientConfig:    e.TLS,
 		DisableCompression: true,
 		ForceAttemptHTTP2:  false,
 		Proxy:              nil,
@@ -83,7 +84,7 @@ func (j *Judge) newTransport() {
 	}
 }
 
-func (j *Judge) handle(sender string, conn net.Conn) {
+func (e *Egress) handle(sender string, conn net.Conn) {
 	defer conn.Close()
 	line, err := bufio.NewReaderSize(io.LimitReader(conn, maxRequestLine), 64<<10).ReadBytes('\n')
 	var req Request
@@ -94,11 +95,11 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 		err = req.check()
 	}
 	if err != nil {
-		respond(conn, http.StatusBadRequest, fmt.Sprintf("clam: bad request from front: %v", err))
+		respond(conn, http.StatusBadRequest, fmt.Sprintf("clam: bad request from proxy: %v", err))
 		return
 	}
 	req.Sender = sender
-	// The front writes nothing after the request: a read ends only when it
+	// The proxy writes nothing after the request: a read ends only when it
 	// closes the connection, as it does when its sender leaves.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -106,7 +107,7 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 		conn.Read(make([]byte, 1))
 		cancel()
 	}()
-	resp := j.Decide(ctx, req)
+	resp := e.Decide(ctx, req)
 	defer resp.Body.Close()
 	resp.Write(conn)
 }
@@ -117,7 +118,7 @@ func (j *Judge) handle(sender string, conn net.Conn) {
 // Links a rule's ResultLinks names in the response, and where a granted URL
 // redirects on its own site, are granted by the time Decide returns. The
 // request's Result is kept once its response's body is closed.
-func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
+func (e *Egress) Decide(ctx context.Context, req Request) *http.Response {
 	d := audit.Decision{
 		Sender: req.Sender, Method: cut(req.Method, maxKeptMethod), Scheme: req.Scheme, Host: cut(req.Host, maxKeptHost), Port: req.Port,
 		Path:       cut(req.Path, maxKeptPath),
@@ -127,10 +128,10 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	// query or the body; the sender is told shown, or reason. The answer is
 	// the same whether or not d was kept, as nothing went out.
 	refuse := func(code int, reason string, shown ...string) *http.Response {
-		log.Printf("judge: %s %s %s: %s", req.Sender, req.Method, req.URL(), reason)
+		log.Printf("egress: %s %s %s: %s", req.Sender, req.Method, req.URL(), reason)
 		d.Reason = cut(reason, maxKeptReason)
-		if _, err := j.record(ctx, audit.Entry{Decision: &d}); err != nil {
-			log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+		if _, err := e.record(ctx, audit.Entry{Decision: &d}); err != nil {
+			log.Printf("egress: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		}
 		if len(shown) > 0 {
 			reason = shown[0]
@@ -140,11 +141,11 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	var rule policy.Rule
 	byURL := false
 	// Under a grant rule stays empty: no credential, no links to read.
-	if i := match(j.Rules, req); i >= 0 {
-		rule, d.Rule = j.Rules[i], &i
+	if i := match(e.Rules, req); i >= 0 {
+		rule, d.Rule = e.Rules[i], &i
 	} else {
 		var ok bool
-		if req, byURL, ok = j.granted.allow(req); !ok {
+		if req, byURL, ok = e.granted.allow(req); !ok {
 			bare := *req.URL()
 			bare.RawQuery = ""
 			return refuse(http.StatusForbidden, "no rule allows "+req.Method+" "+bare.String(), "no rule allows "+req.Method+" "+req.URL().String())
@@ -169,33 +170,33 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 	if rule.MCP {
 		d.MCP = mcpCalls(req)
 	}
-	out, used, err := j.build(ctx, req, rule)
+	out, used, err := e.build(ctx, req, rule)
 	if err != nil {
 		return refuse(http.StatusBadGateway, err.Error())
 	}
 	d.Credential = rule.Credential
 
 	started := time.Now()
-	resp, seq, err := j.sendKept(out, d)
+	resp, seq, err := e.sendKept(out, d)
 	// A 401 is held for whatever rule adds a credential the host renews
 	// (docs/credential-sources.md).
 	if err == nil && rule.Credential != "" && resp.StatusCode == http.StatusUnauthorized {
-		if c, ok := j.credential(rule.Credential); ok && c.HoldSeconds > 0 {
+		if c, ok := e.credential(rule.Credential); ok && c.HoldSeconds > 0 {
 			resp.Body.Close()
-			j.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
+			e.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
 			d.Again = seq
-			resp, seq, started, err = j.hold(ctx, req, rule, c, used, d)
+			resp, seq, started, err = e.hold(ctx, req, rule, c, used, d)
 		}
 	}
 	var unkept unkeptError
 	if errors.As(err, &unkept) {
-		log.Printf("judge: %s %s %s: not sent: %v", req.Sender, req.Method, req.URL(), err)
+		log.Printf("egress: %s %s %s: not sent: %v", req.Sender, req.Method, req.URL(), err)
 		return gatewayResponse(http.StatusServiceUnavailable, "clam: not sent, as the audit record could not keep it: "+unkept.err.Error())
 	}
 	if err != nil {
-		log.Printf("judge: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
+		log.Printf("egress: %s %s %s: %v", req.Sender, req.Method, req.URL(), err)
 		if seq != 0 {
-			j.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: cut(err.Error(), maxKeptReason)})
+			e.recordResult(audit.Result{Decision: seq, Millis: time.Since(started).Milliseconds(), Error: cut(err.Error(), maxKeptReason)})
 		}
 		return gatewayResponse(http.StatusBadGateway, "clam: "+err.Error())
 	}
@@ -212,14 +213,14 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		resp = mcpResponse(req, resp)
 	}
 	if len(rule.ResultLinks) > 0 && resp.StatusCode == http.StatusOK {
-		j.grantResults(ctx, req.Sender, resp, rule.ResultLinks)
+		e.grantResults(ctx, req.Sender, resp, rule.ResultLinks)
 	}
 	if byURL {
 		if to, ok, err := redirect(req, resp); err != nil {
-			log.Printf("judge: %s: redirect from %s: %v", req.Sender, req.URL(), err)
+			log.Printf("egress: %s: redirect from %s: %v", req.Sender, req.URL(), err)
 		} else if ok {
-			if _, err := j.grant(ctx, audit.FromRedirect, checkGrant(req.Sender, []string{to}, nil)); err != nil {
-				log.Printf("judge: %s: redirect from %s: %v", req.Sender, req.URL(), err)
+			if _, err := e.grant(ctx, audit.FromRedirect, checkGrant(req.Sender, []string{to}, nil)); err != nil {
+				log.Printf("egress: %s: redirect from %s: %v", req.Sender, req.URL(), err)
 			}
 		}
 	}
@@ -228,21 +229,21 @@ func (j *Judge) Decide(ctx context.Context, req Request) *http.Response {
 		if readErr != nil {
 			r.Error = cut(readErr.Error(), maxKeptReason)
 		}
-		j.recordResult(r)
+		e.recordResult(r)
 	}}
 	return resp
 }
 
 // build makes the request to send for req as rule says, and returns the
 // credential's value it added, if any. An error means nothing may be sent.
-func (j *Judge) build(ctx context.Context, req Request, rule policy.Rule) (_ *http.Request, used string, err error) {
+func (e *Egress) build(ctx context.Context, req Request, rule policy.Rule) (_ *http.Request, used string, err error) {
 	out, err := http.NewRequestWithContext(ctx, req.Method, req.URL().String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, "", err
 	}
 	out.Header = req.Header.Clone()
 	if rule.Credential != "" {
-		if used, err = j.authorize(out, req, rule.Credential); err != nil {
+		if used, err = e.authorize(out, req, rule.Credential); err != nil {
 			return nil, "", err
 		}
 	}
@@ -263,13 +264,13 @@ func (e unkeptError) Error() string { return "the audit record could not keep it
 
 // sendKept keeps d as sent, then sends out, and returns d's seq. When d cannot
 // be kept, out is not sent and the error is an unkeptError.
-func (j *Judge) sendKept(out *http.Request, d audit.Decision) (*http.Response, uint64, error) {
+func (e *Egress) sendKept(out *http.Request, d audit.Decision) (*http.Response, uint64, error) {
 	d.Sent = true
-	seq, err := j.record(out.Context(), audit.Entry{Decision: &d})
+	seq, err := e.record(out.Context(), audit.Entry{Decision: &d})
 	if err != nil {
 		return nil, 0, unkeptError{err}
 	}
-	resp, err := j.roundTrip(out)
+	resp, err := e.roundTrip(out)
 	return resp, seq, err
 }
 
@@ -280,24 +281,24 @@ func (j *Judge) sendKept(out *http.Request, d audit.Decision) (*http.Response, u
 // when that was sent; seq is 0 when the response is the gateway's own. A
 // request whose sender leaves first is not sent again; one still refused when
 // its time runs out is answered with an error that says so.
-func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c policy.Credential, used string, d audit.Decision) (*http.Response, uint64, time.Time, error) {
+func (e *Egress) hold(ctx context.Context, req Request, rule policy.Rule, c policy.Credential, used string, d audit.Decision) (*http.Response, uint64, time.Time, error) {
 	wait, cancel := context.WithTimeout(ctx, time.Duration(c.HoldSeconds)*time.Second)
 	defer cancel()
 	for {
-		log.Printf("judge: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
+		log.Printf("egress: %s %s %s: the server refused its credential; held for the host to renew it", req.Sender, req.Method, req.URL())
 		// A refusal of a value already replaced is not the new one's: the
 		// request is sent again with that one at once.
-		given, ok := j.secrets.givenAs(c.Name, used)
+		given, ok := e.secrets.givenAs(c.Name, used)
 		if ok {
-			j.refused.add(c.Name, given)
+			e.refused.add(c.Name, given)
 		} else {
 			given = 0
 		}
-		if err := j.secrets.await(wait, c.Name, given); err != nil {
+		if err := e.secrets.await(wait, c.Name, given); err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("its sender left while it was held; not sent again")
 			}
-			log.Printf("judge: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
+			log.Printf("egress: %s %s %s: no credential taken within %ds", req.Sender, req.Method, req.URL(), c.HoldSeconds)
 			if !rule.MCP {
 				return gatewayResponse(http.StatusServiceUnavailable, fmt.Sprintf("clam: %s refused the credential clam adds for it (HTTP 401), "+
 					"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
@@ -307,17 +308,17 @@ func (j *Judge) hold(ctx context.Context, req Request, rule policy.Rule, c polic
 				"and it was not renewed within %d seconds. It is being renewed on the host, outside this sandbox: "+
 				"the user may have to approve it in the browser there. Try again once they have.", req.Host, c.HoldSeconds)), 0, time.Time{}, nil
 		}
-		out, next, err := j.build(ctx, req, rule)
+		out, next, err := e.build(ctx, req, rule)
 		if err != nil {
 			return nil, 0, time.Time{}, err
 		}
 		started := time.Now()
-		resp, seq, err := j.sendKept(out, d)
+		resp, seq, err := e.sendKept(out, d)
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
 			return resp, seq, started, err
 		}
 		resp.Body.Close()
-		j.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
+		e.recordResult(audit.Result{Decision: seq, Status: http.StatusUnauthorized, Millis: time.Since(started).Milliseconds()})
 		used = next
 	}
 }
@@ -340,52 +341,52 @@ func cut(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "") + "…"
 }
 
-// record keeps e, after the rules the judge holds if they are not kept yet.
-func (j *Judge) record(ctx context.Context, e audit.Entry) (uint64, error) {
-	if j.Audit == nil {
+// record keeps entry, after the rules the egress holds if they are not kept yet.
+func (e *Egress) record(ctx context.Context, entry audit.Entry) (uint64, error) {
+	if e.Audit == nil {
 		return 0, audit.ErrNoRecorder
 	}
-	j.rulesMu.Lock()
-	if !j.rulesKept {
-		rules := audit.Rules{Rules: j.Rules, Credentials: []string{}, PrivateHosts: j.PrivateHosts}
-		for _, c := range j.Credentials {
+	e.rulesMu.Lock()
+	if !e.rulesKept {
+		rules := audit.Rules{Rules: e.Rules, Credentials: []string{}, PrivateHosts: e.PrivateHosts}
+		for _, c := range e.Credentials {
 			rules.Credentials = append(rules.Credentials, c.Name)
 		}
-		if _, err := j.Audit.Record(ctx, audit.Entry{Rules: &rules}); err != nil {
-			j.rulesMu.Unlock()
+		if _, err := e.Audit.Record(ctx, audit.Entry{Rules: &rules}); err != nil {
+			e.rulesMu.Unlock()
 			return 0, err
 		}
-		j.rulesKept = true
+		e.rulesKept = true
 	}
-	j.rulesMu.Unlock()
-	return j.Audit.Record(ctx, e)
+	e.rulesMu.Unlock()
+	return e.Audit.Record(ctx, entry)
 }
 
 // recordResult keeps r. What it records has happened: a failure is logged.
-func (j *Judge) recordResult(r audit.Result) {
+func (e *Egress) recordResult(r audit.Result) {
 	ctx, cancel := context.WithTimeout(context.Background(), auditWait)
 	defer cancel()
-	if _, err := j.record(ctx, audit.Entry{Result: &r}); err != nil {
-		log.Printf("judge: result of %d: %v", r.Decision, err)
+	if _, err := e.record(ctx, audit.Entry{Result: &r}); err != nil {
+		log.Printf("egress: result of %d: %v", r.Decision, err)
 	}
 }
 
 // grant keeps a, then allows it, and returns what of it was refused. It is
 // kept in parts of at most maxGrantPart bytes of URLs and hosts, each allowed
 // once kept; when a part cannot be kept, it and the rest are not allowed.
-func (j *Judge) grant(ctx context.Context, from audit.From, a grant) (refused map[string]string, err error) {
+func (e *Egress) grant(ctx context.Context, from audit.From, a grant) (refused map[string]string, err error) {
 	if a.empty() {
 		return a.refused, nil
 	}
 	for _, part := range a.parts(maxGrantPart) {
-		e := audit.Grant{Sender: part.sender, From: from, URLs: part.urls, Hosts: part.hosts}
+		g := audit.Grant{Sender: part.sender, From: from, URLs: part.urls, Hosts: part.hosts}
 		if len(part.refused) > 0 {
-			e.Refused = part.refused
+			g.Refused = part.refused
 		}
-		if _, err := j.record(ctx, audit.Entry{Grant: &e}); err != nil {
+		if _, err := e.record(ctx, audit.Entry{Grant: &g}); err != nil {
 			return nil, err
 		}
-		j.granted.add(part)
+		e.granted.add(part)
 	}
 	return a.refused, nil
 }
@@ -424,7 +425,7 @@ const maxResults = 8 << 20
 
 // grantResults grants sender the links at paths in resp, a JSON document, and
 // leaves resp's body to be read as it came.
-func (j *Judge) grantResults(ctx context.Context, sender string, resp *http.Response, paths []string) {
+func (e *Egress) grantResults(ctx context.Context, sender string, resp *http.Response, paths []string) {
 	doc, err := io.ReadAll(io.LimitReader(resp.Body, maxResults))
 	resp.Body = struct {
 		io.Reader
@@ -440,14 +441,14 @@ func (j *Judge) grantResults(ctx context.Context, sender string, resp *http.Resp
 		links = append(links, at...)
 	}
 	if err != nil {
-		log.Printf("judge: %s: results: %v", sender, err)
+		log.Printf("egress: %s: results: %v", sender, err)
 	}
-	refused, err := j.grant(ctx, audit.FromResults, checkGrant(sender, links, nil))
+	refused, err := e.grant(ctx, audit.FromResults, checkGrant(sender, links, nil))
 	if err != nil {
-		log.Printf("judge: %s: results: %v", sender, err)
+		log.Printf("egress: %s: results: %v", sender, err)
 	}
 	for l, why := range refused {
-		log.Printf("judge: %s: result %q: %s", sender, l, why)
+		log.Printf("egress: %s: result %q: %s", sender, l, why)
 	}
 }
 

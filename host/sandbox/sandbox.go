@@ -263,8 +263,8 @@ func (s Spec) secretShown() error {
 func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 	gateway = policy.Gateway{
 		Channel:      policy.Identity{UID: 800, GID: 800},
-		Fronts:       map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
-		Judge:        policy.Identity{UID: 802, GID: 802},
+		Proxies:      map[string]policy.Identity{AgentSender: {UID: 801, GID: 801}},
+		Egress:       policy.Identity{UID: 802, GID: 802},
 		Connector:    policy.Identity{UID: 803, GID: 803},
 		Rules:        s.Rules,
 		Credentials:  s.Credentials,
@@ -272,7 +272,7 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 	}
 	var servers []policy.Server
 	for i, m := range s.Servers {
-		gateway.Fronts[policy.MCPSender(m.Name)] = policy.Identity{UID: 810 + i, GID: 810 + i}
+		gateway.Proxies[policy.MCPSender(m.Name)] = policy.Identity{UID: 810 + i, GID: 810 + i}
 		servers = append(servers, policy.Server{
 			Name: m.Name, Command: m.Command, Env: m.Env, UID: 2000 + i, GID: 2000 + i,
 			PidsMax: m.PidsMax, MemoryMiB: m.MemoryMiB,

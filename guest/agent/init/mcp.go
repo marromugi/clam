@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"clam/guest/agent/egress"
+	"clam/guest/agent/proxyenv"
 	"clam/guest/confine"
 	"clam/policy"
 )
@@ -102,7 +102,7 @@ func (m *mcpServer) start(c net.Conn, n int, bundle string) {
 	cmd, err := confine.Launch{
 		Command: m.Command,
 		Dir:     "/",
-		Env:     egress.Env(m.Env, policy.ProxyAddr, bundle),
+		Env:     proxyenv.Env(m.Env, policy.ProxyAddr, bundle),
 		UID:     m.UID,
 		GID:     m.GID,
 		Network: m.netns,

@@ -5,15 +5,15 @@
 // privileges:
 //
 //   - the connector, the only one that opens outward connections;
-//   - the judge, which holds the rules, grants and credentials, in a network namespace of
-//     its own with only lo, as are the ones below. Each sender's front alone
+//   - the egress, which holds the rules, grants and credentials, in a network namespace of
+//     its own with only lo, as are the ones below. Each sender's proxy alone
 //     can send it requests, on a socket of that sender's, the channel alone
-//     grants and secrets and the host's audit stream, on which the judge has
+//     grants and secrets and the host's audit stream, on which the egress has
 //     the host keep what it lets out before it lets it out;
-//   - a front per sender, which reads that sender's streams and holds the CA
+//   - a proxy per sender, which reads that sender's streams and holds the CA
 //     key, which gateway-init removes from disk once open;
 //   - the channel, which takes the streams the host opens on
-//     protocol.ChannelPath and hands each to its sender's front or the judge.
+//     protocol.ChannelPath and hands each to its sender's proxy or the egress.
 //
 // No process in the VM may make a user namespace.
 //
@@ -53,14 +53,14 @@ const (
 	auditSocket   = "/run/clam/audit.sock"
 )
 
-// judgeSocket is where sender's front sends the judge Requests, frontSocket
+// egressSocket is where sender's proxy sends the egress Requests, proxySocket
 // where the channel hands sender's streams.
-func judgeSocket(sender string) string { return "/run/clam/judge-" + sender + ".sock" }
-func frontSocket(sender string) string { return "/run/clam/front-" + sender + ".sock" }
+func egressSocket(sender string) string { return "/run/clam/egress-" + sender + ".sock" }
+func proxySocket(sender string) string  { return "/run/clam/proxy-" + sender + ".sock" }
 
-// senders are the senders g has fronts for, in the order the judge's
+// senders are the senders g has proxies for, in the order the egress's
 // listeners are passed.
-func senders(g policy.Gateway) []string { return slices.Sorted(maps.Keys(g.Fronts)) }
+func senders(g policy.Gateway) []string { return slices.Sorted(maps.Keys(g.Proxies)) }
 
 func main() {
 	confine.RunStageIfAsked()
@@ -69,11 +69,11 @@ func main() {
 		case "--channel":
 			runChannel(os.Args[2:])
 			return
-		case "--front":
-			runFront(os.Args[2])
+		case "--proxy":
+			runProxy(os.Args[2])
 			return
-		case "--judge":
-			runJudge(os.Args[2])
+		case "--egress":
+			runEgress(os.Args[2])
 			return
 		case "--connector":
 			runConnector(os.Args[2:])
@@ -116,7 +116,7 @@ func run(policyPath string) error {
 		return err
 	}
 	defer key.Close()
-	// Only the front, which gets it open, can read the key from now on.
+	// Only the proxy, which gets it open, can read the key from now on.
 	if err := os.Remove(filepath.Join(dir, "ca-key.pem")); err != nil {
 		return err
 	}
@@ -127,7 +127,7 @@ func run(policyPath string) error {
 	}
 	defer logf.Close()
 
-	connectLn, err := confine.ListenUnix(connectSocket, g.Judge.UID, g.Judge.GID)
+	connectLn, err := confine.ListenUnix(connectSocket, g.Egress.UID, g.Egress.GID)
 	if err != nil {
 		return fmt.Errorf("connector socket: %w", err)
 	}
@@ -146,22 +146,22 @@ func run(policyPath string) error {
 		files   []*os.File
 		network bool
 	}
-	judge := process{"judge", g.Judge, []string{"--judge", policyPath}, []*os.File{controlLn, auditLn}, false}
-	var fronts []process
+	egress := process{"egress", g.Egress, []string{"--egress", policyPath}, []*os.File{controlLn, auditLn}, false}
+	var proxies []process
 	for _, sender := range senders(g) {
-		id := g.Fronts[sender]
-		// Only this sender's front can reach this socket: the judge takes
+		id := g.Proxies[sender]
+		// Only this sender's proxy can reach this socket: the egress takes
 		// every Request on it to be this sender's.
-		judgeLn, err := confine.ListenUnix(judgeSocket(sender), id.UID, id.GID)
+		egressLn, err := confine.ListenUnix(egressSocket(sender), id.UID, id.GID)
 		if err != nil {
-			return fmt.Errorf("judge socket of %s: %w", sender, err)
+			return fmt.Errorf("egress socket of %s: %w", sender, err)
 		}
-		judge.files = append(judge.files, judgeLn)
-		frontLn, err := confine.ListenUnix(frontSocket(sender), g.Channel.UID, g.Channel.GID)
+		egress.files = append(egress.files, egressLn)
+		proxyLn, err := confine.ListenUnix(proxySocket(sender), g.Channel.UID, g.Channel.GID)
 		if err != nil {
-			return fmt.Errorf("front socket of %s: %w", sender, err)
+			return fmt.Errorf("proxy socket of %s: %w", sender, err)
 		}
-		fronts = append(fronts, process{"front " + sender, id, []string{"--front", sender}, []*os.File{frontLn, cert, key}, false})
+		proxies = append(proxies, process{"proxy " + sender, id, []string{"--proxy", sender}, []*os.File{proxyLn, cert, key}, false})
 	}
 	channel, err := confine.ListenUnix(protocol.ChannelPath, g.Channel.UID, g.Channel.GID)
 	if err != nil {
@@ -169,8 +169,8 @@ func run(policyPath string) error {
 	}
 	processes := slices.Concat([]process{
 		{"connector", g.Connector, append([]string{"--connector"}, g.PrivateHosts...), []*os.File{connectLn}, true},
-		judge,
-	}, fronts, []process{
+		egress,
+	}, proxies, []process{
 		{"channel", g.Channel, append([]string{"--channel"}, senders(g)...), []*os.File{channel}, false},
 	})
 	for _, p := range processes {
@@ -263,7 +263,7 @@ func listener(fd uintptr, name string) net.Listener {
 	return l
 }
 
-// readFD reads the file open on fd from its start: every front gets the same
+// readFD reads the file open on fd from its start: every proxy gets the same
 // open file, so reads must not move its offset.
 func readFD(fd uintptr, name string) []byte {
 	f := os.NewFile(fd, name)
@@ -283,41 +283,41 @@ func dialer(path string) func(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-// runChannel serves the VM's channel on fd 3, with a front for each of
+// runChannel serves the VM's channel on fd 3, with a proxy for each of
 // senders.
 func runChannel(senders []string) {
-	c := &gateway.Channel{Fronts: map[string]func(context.Context) (net.Conn, error){}, Control: dialer(controlSocket), Audit: dialer(auditSocket)}
+	c := &gateway.Channel{Proxies: map[string]func(context.Context) (net.Conn, error){}, Control: dialer(controlSocket), Audit: dialer(auditSocket)}
 	for _, sender := range senders {
-		c.Fronts[sender] = dialer(frontSocket(sender))
+		c.Proxies[sender] = dialer(proxySocket(sender))
 	}
 	log.Fatalf("channel: %v", c.Serve(listener(3, "channel")))
 }
 
-// runFront serves sender's front socket on fd 3 with the CA in fds 4 and 5.
-func runFront(sender string) {
-	f, err := gateway.NewFront(sender, readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), dialer(judgeSocket(sender)))
+// runProxy serves sender's proxy socket on fd 3 with the CA in fds 4 and 5.
+func runProxy(sender string) {
+	p, err := gateway.NewProxy(sender, readFD(4, "ca.pem"), readFD(5, "ca-key.pem"), dialer(egressSocket(sender)))
 	if err != nil {
-		log.Fatalf("front %s: %v", sender, err)
+		log.Fatalf("proxy %s: %v", sender, err)
 	}
-	log.Fatalf("front %s: %v", sender, f.Serve(listener(3, "front")))
+	log.Fatalf("proxy %s: %v", sender, p.Serve(listener(3, "proxy")))
 }
 
-// runJudge serves the control socket on fd 3, the audit socket on fd 4 and,
-// from fd 5 on, each sender's judge socket, in the order senders gives, with
+// runEgress serves the control socket on fd 3, the audit socket on fd 4 and,
+// from fd 5 on, each sender's egress socket, in the order senders gives, with
 // the rules in policyPath.
-func runJudge(policyPath string) {
+func runEgress(policyPath string) {
 	g, err := policy.ReadGateway(policyPath)
 	if err != nil {
-		log.Fatalf("judge: %v", err)
+		log.Fatalf("egress: %v", err)
 	}
 	stream := &gateway.AuditStream{}
-	go func() { log.Fatalf("judge: audit: %v", stream.Serve(listener(4, "audit"))) }()
-	j := &gateway.Judge{Rules: g.Rules, Credentials: g.Credentials, PrivateHosts: g.PrivateHosts, Dial: gateway.DialVia(connectSocket), Audit: stream}
+	go func() { log.Fatalf("egress: audit: %v", stream.Serve(listener(4, "audit"))) }()
+	e := &gateway.Egress{Rules: g.Rules, Credentials: g.Credentials, PrivateHosts: g.PrivateHosts, Dial: gateway.DialVia(connectSocket), Audit: stream}
 	for i, sender := range senders(g) {
-		l := listener(uintptr(5+i), "judge "+sender)
-		go func() { log.Fatalf("judge: %s: %v", sender, j.Serve(sender, l)) }()
+		l := listener(uintptr(5+i), "egress "+sender)
+		go func() { log.Fatalf("egress: %s: %v", sender, e.Serve(sender, l)) }()
 	}
-	log.Fatalf("judge: control: %v", j.ServeControl(listener(3, "control")))
+	log.Fatalf("egress: control: %v", e.ServeControl(listener(3, "control")))
 }
 
 // runConnector serves the connector socket on fd 3, reaching privateHosts at

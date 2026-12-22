@@ -43,7 +43,7 @@ type check struct {
 var rules = []policy.Rule{
 	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/no-value", Credential: "no-value"},
 	{Sender: "agent", Scheme: "https", Host: "example.com", Methods: []string{"GET"}, PathPrefix: "/", Credential: "token"},
-	// The judge lets this through; the connector refuses the address.
+	// The egress lets this through; the connector refuses the address.
 	{Sender: "agent", Scheme: "http", Host: "192.168.65.1", Methods: []string{"GET"}, PathPrefix: "/"},
 }
 
