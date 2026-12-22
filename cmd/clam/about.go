@@ -56,13 +56,16 @@ func about(o options, spec sandbox.Spec, cf configFile, p claude.Provider, home 
 	default:
 		lines = append(lines, aboutLine{label: "workspace", value: "empty", code: dim})
 	}
-	switch {
-	case cf.path != "":
-		lines = append(lines, aboutLine{label: "config", value: short(cf.path)})
-	case cf.user != "":
-		lines = append(lines, aboutLine{label: "config", value: short(cf.user)})
-	default:
+	var files []string
+	for _, f := range []string{cf.path, cf.user} {
+		if f != "" {
+			files = append(files, short(f))
+		}
+	}
+	if len(files) == 0 {
 		lines = append(lines, aboutLine{label: "config", value: "none", code: dim})
+	} else {
+		lines = append(lines, aboutLine{label: "config", value: strings.Join(files, " + ")})
 	}
 	switch {
 	case p != nil:

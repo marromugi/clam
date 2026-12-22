@@ -75,7 +75,7 @@ RUN apk add --no-cache go && go install golang.org/x/tools/gopls@latest
 ```
 
 - `{"from": "apiKeyHelper", "ttlMs": N}`: Claude Code's `apiKeyHelper` setting, even with `ANTHROPIC_API_KEY` set. `ttlMs` is how often it runs again; without it, `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS` in the same settings file, then clam's own variable of that name, then five minutes.
-- `{"from": "command", "command": "...", "ttlMs": N}`: a command of clam's own, run on this Mac every `ttlMs`, five minutes unless set. `clam login provider claude` does not run it, as clam.json may not be approved yet.
+- `{"from": "command", "command": "...", "ttlMs": N}`: a command of clam's own, run on this Mac every `ttlMs`, five minutes unless set. `clam login provider claude` does not run it, as the config it comes from may not be approved.
 - `{"from": "keychain"}`: the keychain's API key, then its plan token, else one asked for; the environment is not looked at.
 - `{"from": "env"}`: `ANTHROPIC_API_KEY`, then `CLAUDE_CODE_OAUTH_TOKEN`; neither set fails.
 

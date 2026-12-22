@@ -19,8 +19,9 @@ import (
 // claudeConfig is clam.json's claude: what `clam claude` gives Claude Code.
 type claudeConfig struct {
 	Provider claudeProvider `json:"provider"`
-	// ManagedSettings and ManagedClaudeMd are the team's files, by their
-	// path from clam.json's folder.
+	// ManagedSettings and ManagedClaudeMd are files given to Claude Code as
+	// managed, by their path from the folder of the config file that names
+	// them.
 	ManagedSettings *string `json:"managedSettings"`
 	ManagedClaudeMd *string `json:"managedClaudeMd"`
 	// CopyUserConfig copies part of the host's ~/.claude in at each start
@@ -312,7 +313,8 @@ func userSettings(getenv func(string) string) string {
 }
 
 // files sets c's managed settings, CLAUDE.md and the host's ~/.claude on cl:
-// the team's by their paths from the folder dirOf gives for their field.
+// the managed ones by their paths from the folder dirOf gives for their
+// field.
 func (c claudeConfig) files(cl *claude.Claude, dirOf func(field string) string, getenv func(string) string) error {
 	var err error
 	if cl.Managed, err = readTeamFile(dirOf("claude.managedSettings"), c.ManagedSettings); err != nil {

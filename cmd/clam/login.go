@@ -421,7 +421,7 @@ func providerIn(l locate) (g *gatewayProvider, host string, key *providerKey, er
 }
 
 // loginGateway gets g's token ready. A command is not run here: it comes from
-// a clam.json not yet approved.
+// a config clam has not approved.
 func loginGateway(g *gatewayProvider, host string, k keyring) error {
 	switch t := g.Token; {
 	case t.FromEnv != "":
@@ -468,7 +468,7 @@ func loginProvider(l locate, name string, k keyring) error {
 }
 
 // loginKey gets the Claude API's key ready from where key says. A command is
-// not run here: it comes from a clam.json not yet approved.
+// not run here: it comes from a config clam has not approved.
 func loginKey(key providerKey, k keyring) error {
 	switch key.From {
 	case keyFromHelper:

@@ -447,4 +447,20 @@ func TestAboutUserConfig(t *testing.T) {
 	if got["config"] != path || got["rules"] != "1 rule" || got["credentials"] != "mine → mine.example.com" {
 		t.Errorf("%v; want the user's file, its rule and its credential", got)
 	}
+	cf, err = withUserConfig(configFile{path: "/team/clam.json", raw: []byte(`{"image": "i"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines, err = about(options{verb: "run"}, sandbox.Spec{Name: "clam-1", Image: "i"}, cf, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		if l.label == "config" && l.value != "/team/clam.json + "+path {
+			t.Errorf("config %q; want both files", l.value)
+		}
+	}
+	cf.raw = []byte("{")
+	if _, err := about(options{verb: "run"}, sandbox.Spec{}, cf, nil, ""); err == nil || !strings.HasPrefix(err.Error(), cf.name()+": ") {
+		t.Errorf("%v; want it to name %s", err, cf.name())
+	}
 }

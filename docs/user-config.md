@@ -1,6 +1,6 @@
 # Your own config (~/.clam)
 
-clam.json lives in the repository and is shared by the team. What is each person's own, such as the VM's memory or an extra MCP server, goes in `~/.clam/config.json`, which clam lays over clam.json. The records clam writes for each person are kept in `~/.clam/` too. Secret values go in neither: they stay in the macOS keychain. The code is `cmd/clam/userconfig.go` and `host/userdir`.
+clam.json lives in the repository and is shared by the team. What is each person's own, such as the VM's memory or an extra MCP server, goes in `~/.clam/config.json`, which clam lays over clam.json. The records clam writes for each person are kept in `~/.clam/` too. Secret values go in neither: they are kept in the macOS keychain. The code is `cmd/clam/userconfig.go` and `host/userdir`.
 
 ## Where things are
 
@@ -12,9 +12,9 @@ clam.json lives in the repository and is shared by the team. What is each person
 
 `~/.clam` is under `os.UserHomeDir()`, and made with mode 0700.
 
-### Records kept before
+### Records in `~/Library/Application Support/clam`
 
-`approved/` and `audit/` used to be in `os.UserConfigDir()/clam/` (`~/Library/Application Support/clam/`). Each is moved once, the first time it is used:
+`approved/` and `audit/` found in `os.UserConfigDir()/clam/` (`~/Library/Application Support/clam/`) are moved to `~/.clam/`, each the first time it is used:
 
 - With no `~/.clam/<name>` and one in the old place, the folder is moved whole with `rename`. The old `clam/` is then removed if it is empty.
 - With `~/.clam/<name>` already there, nothing is moved. What is left in the old place stays there, unread.
