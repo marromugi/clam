@@ -55,7 +55,7 @@ clam: image        clam-claude:latest
 clam: workspace    empty
 clam: config       ~/work/clam.json
 clam: claude       Claude plan
-clam: gcloud       me@example.com (project proj-1)
+clam: gcloud       me@example.com · proj-1
 clam: rules        presets github-read · 1 rule · allow example.com, pkg.go.dev · 2 URLs
 clam: mcp          linear, notion
 clam: credentials  npm → registry.npmjs.org
@@ -100,10 +100,59 @@ clam: rules      none
 	}
 }
 
+func TestAboutHome(t *testing.T) {
+	for _, c := range []struct{ home, dir, want string }{
+		{"/Users/me", "/Users/me", "~"},
+		{"/Users/me", "/Users/me/w", "~/w"},
+		{"/Users/me/", "/Users/me/w", "~/w"},
+		{"/Users/me", "/Users/meg/w", "/Users/meg/w"},
+		{"/Users/me", "/Users", "/Users"},
+		{"", "/Users/me/w", "/Users/me/w"},
+	} {
+		lines, err := about(options{verb: "shell", dir: c.dir}, sandbox.Spec{Name: "clam-1", Image: "i"}, configFile{}, nil, c.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := lines[2].value; got != c.want {
+			t.Errorf("home %q, dir %q: got %q, want %q", c.home, c.dir, got, c.want)
+		}
+	}
+}
+
+// A value from clam.json that would drive the terminal, reorder the text or
+// end the line is shown without it.
+func TestAboutControl(t *testing.T) {
+	cf := configFile{path: "/w/clam.json", raw: []byte(`{
+		"allow": {"hosts": ["a\u001b[2J.com", "evil\u202ecom.example"]},
+		"credentials": [{"name": "n\u0007\nx", "host": "h.example", "kind": "bearer", "fromEnv": "T"}]
+	}`)}
+	spec := sandbox.Spec{Name: "clam-1", Image: "alpine\x1b]0;pwned\x07\x1b[2J"}
+	lines, err := about(options{verb: "shell"}, spec, cf, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `clam: sandbox      clam-1 (new)
+clam: image        alpine
+clam: workspace    empty
+clam: config       /w/clam.json
+clam: rules        allow a.com, evilcom.example
+clam: credentials  n x → h.example
+`
+	for _, fancy := range []bool{false, true} {
+		got := aboutText(lines, fancy, false)
+		if fancy {
+			want = strings.ReplaceAll(want, "clam: ", "  ")
+		}
+		if got != want {
+			t.Errorf("fancy %v: got\n%q\nwant\n%q", fancy, got, want)
+		}
+	}
+}
+
 func TestAboutKinds(t *testing.T) {
 	for p, want := range map[claude.Provider]string{
 		anthropic.Key{}:                            "Claude API key",
-		anthropic.Key{From: anthropic.Helper}:      "apiKeyHelper",
+		anthropic.Key{From: anthropic.Helper}:      "API key from a command",
 		anthropic.Key{From: anthropic.Plan}:        "Claude plan",
 		anthropic.Gateway{BaseURL: "https://h.io"}: "gateway h.io",
 	} {

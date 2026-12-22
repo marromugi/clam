@@ -26,8 +26,11 @@ type aboutLine struct {
 // Code's provider, nil but for `clam claude`; home shortens paths to ~.
 func about(o options, spec sandbox.Spec, cf configFile, p claude.Provider, home string) ([]aboutLine, error) {
 	short := func(path string) string {
-		if rest, ok := strings.CutPrefix(path, home+"/"); home != "" && ok {
-			return filepath.Join("~", rest)
+		if home == "" {
+			return path
+		}
+		if rel, err := filepath.Rel(filepath.Clean(home), path); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			return filepath.Join("~", rel)
 		}
 		return path
 	}
@@ -68,7 +71,11 @@ func about(o options, spec sandbox.Spec, cf configFile, p claude.Provider, home 
 		lines = append(lines, aboutLine{label: "agy", value: "Gemini API key", code: yellow})
 	}
 	if g := spec.GoogleCloud; g != nil {
-		lines = append(lines, aboutLine{label: "gcloud", value: g.Email, note: "project " + g.Project, code: yellow})
+		account := g.Email
+		if g.Project != "" {
+			account += " · " + g.Project
+		}
+		lines = append(lines, aboutLine{label: "gcloud", value: account, code: yellow})
 	}
 	var c config
 	if cf.path != "" {
@@ -136,7 +143,7 @@ func providerKind(p claude.Provider) string {
 		case anthropic.Plan:
 			return "Claude plan"
 		case anthropic.Helper:
-			return "apiKeyHelper"
+			return "API key from a command"
 		}
 		return "Claude API key"
 	case anthropic.Gateway:
@@ -150,6 +157,8 @@ func providerKind(p claude.Provider) string {
 
 // aboutText lays lines out, labels aligned: on a terminal indented and,
 // with color, coloured; elsewhere each after "clam: ", as status writes.
+// Values come from clam.json, so what would drive a terminal or break the
+// line is taken out of them.
 func aboutText(lines []aboutLine, fancy, color bool) string {
 	width := 0
 	for _, l := range lines {
@@ -168,13 +177,18 @@ func aboutText(lines []aboutLine, fancy, color bool) string {
 	var b strings.Builder
 	for _, l := range lines {
 		b.WriteString(lead + tint(dim, l.label) + strings.Repeat(" ", width-utf8.RuneCountInString(l.label)+2))
-		b.WriteString(tint(l.code, l.value))
+		b.WriteString(tint(l.code, oneLine(l.value)))
 		if l.note != "" {
-			b.WriteString(" " + tint(dim, "("+l.note+")"))
+			b.WriteString(" " + tint(dim, "("+oneLine(l.note)+")"))
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// oneLine is text as strip leaves it, its line ends and tabs made spaces.
+func oneLine(text string) string {
+	return strings.NewReplacer("\n", " ", "\t", " ").Replace(strip(text))
 }
 
 // About tells what a sandbox starts with, a line each.
