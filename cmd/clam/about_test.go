@@ -18,10 +18,10 @@ func TestAbout(t *testing.T) {
 	full := configFile{path: home + "/work/clam.json", raw: []byte(`{
 		"image": "clam-claude:latest",
 		"rules": [{"host": "api.example.com", "methods": ["GET"], "pathPrefix": "/"}],
-		"presets": [{"name": "github-read"}],
+		"presets": [{"name": "github-read"}, {"name": "go"}],
 		"allow": {"hosts": ["example.com", "pkg.go.dev"], "urls": ["https://a.example/x", "https://a.example/y"]},
-		"credentials": [{"name": "npm", "host": "registry.npmjs.org", "kind": "bearer", "fromEnv": "NPM_TOKEN"}],
-		"mcpServers": {"notion": {"type": "http", "url": "https://mcp.notion.com/mcp"}, "linear": {"type": "http", "url": "https://mcp.linear.app/mcp"}},
+		"credentials": [{"name": "npm", "host": "registry.npmjs.org", "kind": "bearer", "fromEnv": "NPM_TOKEN"}, {"name": "pypi", "host": "upload.pypi.org", "kind": "bearer", "fromEnv": "PYPI_TOKEN"}],
+		"mcpServers": {"notion": {"type": "http", "url": "https://mcp.notion.com/mcp"}, "linear": {"type": "http", "url": "https://mcp.linear.app/mcp"}, "zed": {"type": "http", "url": "https://z.example/mcp"}, "atlas": {"type": "http", "url": "https://a.example/mcp"}, "jira": {"type": "http", "url": "https://j.example/mcp"}},
 		"tools": ["gcloud", "glab"]
 	}`)}
 	cloud := &policy.GoogleCloud{Email: "me@example.com", Project: "proj-1"}
@@ -56,9 +56,9 @@ clam: workspace    empty
 clam: config       ~/work/clam.json
 clam: claude       Claude plan
 clam: gcloud       me@example.com · proj-1
-clam: rules        presets github-read · 1 rule · allow example.com, pkg.go.dev · 2 URLs
-clam: mcp          linear, notion
-clam: credentials  npm → registry.npmjs.org
+clam: rules        presets github-read, go · 1 rule · allow example.com, pkg.go.dev · 2 URLs
+clam: mcp          atlas, jira, linear, notion, zed
+clam: credentials  npm → registry.npmjs.org, pypi → upload.pypi.org
 clam: tools        gcloud, glab
 `,
 	}, {
@@ -149,12 +149,23 @@ clam: credentials  n x → h.example
 	}
 }
 
+func TestAboutUnread(t *testing.T) {
+	if _, err := about(options{verb: "run"}, sandbox.Spec{}, configFile{path: "/w/clam.json", raw: []byte("{")}, nil, ""); err == nil {
+		t.Error("a clam.json that does not parse gave no error")
+	}
+}
+
+// other is a provider of no kind about knows.
+type other struct{ claude.Provider }
+
 func TestAboutKinds(t *testing.T) {
 	for p, want := range map[claude.Provider]string{
 		anthropic.Key{}:                            "Claude API key",
 		anthropic.Key{From: anthropic.Helper}:      "API key from a command",
 		anthropic.Key{From: anthropic.Plan}:        "Claude plan",
 		anthropic.Gateway{BaseURL: "https://h.io"}: "gateway h.io",
+		anthropic.Gateway{BaseURL: "::"}:           "gateway",
+		other{}:                                    "main.other",
 	} {
 		if got := providerKind(p); got != want {
 			t.Errorf("%#v: got %q, want %q", p, got, want)
@@ -166,16 +177,20 @@ func TestAboutText(t *testing.T) {
 	lines := []aboutLine{
 		{label: "sandbox", value: "clam-1", note: "new", code: bold + ";" + cyan},
 		{label: "config", value: "none", code: dim},
+		{label: "rules", value: "allow a.com"},
 	}
 	// A terminal with NO_COLOR: aligned and indented, with no escapes.
-	if got, want := aboutText(lines, true, false), "  sandbox  clam-1 (new)\n  config   none\n"; got != want {
+	if got, want := aboutText(lines, true, false), "  sandbox  clam-1 (new)\n  config   none\n  rules    allow a.com\n"; got != want {
 		t.Errorf("no colour: got %q, want %q", got, want)
 	}
 	got := aboutText(lines, true, true)
-	if strip(got) != "  sandbox  clam-1 (new)\n  config   none\n" {
+	if strip(got) != "  sandbox  clam-1 (new)\n  config   none\n  rules    allow a.com\n" {
 		t.Errorf("coloured, once stripped: got %q", strip(got))
 	}
-	for _, want := range []string{paint(bold+";"+cyan, "clam-1"), paint(dim, "(new)"), paint(dim, "none")} {
+	if !strings.Contains(got, "  "+paint(dim, "rules")+"    allow a.com\n") {
+		t.Errorf("coloured: a value with no code is painted: %q", got)
+	}
+	for _, want := range []string{paint(dim, "sandbox"), paint(bold+";"+cyan, "clam-1"), paint(dim, "(new)"), paint(dim, "none")} {
 		if !strings.Contains(got, want) {
 			t.Errorf("coloured: %q lacks %q", got, want)
 		}
@@ -183,10 +198,19 @@ func TestAboutText(t *testing.T) {
 }
 
 func TestAboutStatus(t *testing.T) {
-	var out strings.Builder
-	s := &status{w: &out}
-	s.About([]aboutLine{{label: "image", value: "alpine:3.22", code: cyan}})
-	if got, want := out.String(), "clam: image  alpine:3.22\n"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for _, c := range []struct {
+		fancy, color bool
+		want         string
+	}{
+		{false, false, "clam: image  alpine:3.22\n"},
+		{true, false, "  image  alpine:3.22\n"},
+		{true, true, "  " + paint(dim, "image") + "  " + paint(cyan, "alpine:3.22") + "\n"},
+	} {
+		var out strings.Builder
+		s := &status{w: &out, fancy: c.fancy, color: c.color}
+		s.About([]aboutLine{{label: "image", value: "alpine:3.22", code: cyan}})
+		if got := out.String(); got != c.want {
+			t.Errorf("fancy %v, color %v: got %q, want %q", c.fancy, c.color, got, c.want)
+		}
 	}
 }
