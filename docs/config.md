@@ -225,8 +225,21 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 
 | `type` | 届く先 | フィールド |
 | --- | --- | --- |
-| `anthropic` | Claude API（`api.anthropic.com`）。鍵は [README](../README.md#claude-code) の順で探す | なし |
+| `anthropic` | Claude API（`api.anthropic.com`）。鍵は `key` の出どころから。`key` がなければ [Agents](agents.md#claude-code) の順で探す | `key` |
 | `gateway` | 会社の API ゲートウェイ。Messages API を話すもの | `baseUrl`、`header`、`token` |
+
+`anthropic` の `key` は鍵の出どころ。書くと、ほかの出どころは見ない。`-key-helper` だけはその 1 回のために先に来る。
+
+| `key` の形 | 出どころ |
+| --- | --- |
+| `{"from": "apiKeyHelper", "ttlMs": 300000}` | managed settings と `~/.claude/settings.json` の Claude Code の `apiKeyHelper`。この Mac で動かす。プロジェクトの設定は読まない。`ttlMs` ごとに動かし直す。`ttlMs` がなければ設定の `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS`、その次に clam の環境の同じ変数、どれもなければ 5 分。1 日まで |
+| `{"from": "command", "command": "...", "ttlMs": 300000}` | この Mac で動かすコマンドが出力するもの。`ttlMs`（既定 5 分、1 日まで）ごとに動かし直す |
+| `{"from": "keychain"}` | キーチェーンの API キー、なければプランのトークン（`clam login provider claude` で置く）。どちらもなければ API キーを聞く。環境変数は見ない |
+| `{"from": "env"}` | clam 自身の環境変数 `ANTHROPIC_API_KEY`、なければ `CLAUDE_CODE_OAUTH_TOKEN`。どちらもなければ始める前に失敗する |
+
+```json
+{"claude": {"provider": {"type": "anthropic", "key": {"from": "apiKeyHelper", "ttlMs": 900000}}}}
+```
 
 `gateway` のフィールド:
 
@@ -277,7 +290,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
 - `tools` に知らない名前があるか、同じ名前が 2 回ある
 - `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
-- `claude.provider` の `type` が `anthropic` と `gateway` 以外、`gateway` の `baseUrl` が上の形でないか `api.anthropic.com`、`header` がヘッダー名でない、`token` が上の 3 つの形のどれでもない（`command` や `ttlMs` を `from: command` 以外に書いた、`ttlMs` が 0 から 1 日の外）
+- `claude.provider` の `type` が `anthropic` と `gateway` 以外、`gateway` の `baseUrl` が上の形でないか `api.anthropic.com`、`header` がヘッダー名でない、`token` が上の 3 つの形のどれでもない（`command` や `ttlMs` を `from: command` 以外に書いた、`ttlMs` が 0 から 1 日の外）、`anthropic` の `key` が上の 4 つの形のどれでもない（`from` がない、`from: command` に `command` がない、`command` を `from: command` 以外に、`ttlMs` を `from: apiKeyHelper` と `from: command` 以外に書いた、`ttlMs` が 0 から 1 日の外）
 - `claude.managedSettings` や `claude.managedClaudeMd` が空文字
 - `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
 

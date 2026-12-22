@@ -128,13 +128,18 @@ MCP サーバーの固定のトークンとクライアントの secret のキ�
 
 clam.json の `claude.provider` で分ける。なければ `anthropic`。
 
-- `anthropic`
+- `anthropic` で `key` があるとき、その出どころだけを見る。
+  - `apiKeyHelper`: managed settings と `~/.claude/settings.json` の apiKeyHelper を `claude.Helper.First` で 1 度動かし、stderr を見せ、値は捨てる。なければ失敗する。
+  - `command`: 動かさない。承認前の clam.json から来たコマンドかもしれないため。サンドボックスを始める時に動くと言う。
+  - `keychain`: 下の 3 と同じ。環境変数は見ない。
+  - `env`: `ANTHROPIC_API_KEY` か `CLAUDE_CODE_OAUTH_TOKEN` があれば、どれを使うかを言う。なければ失敗する。
+- `anthropic` で `key` がないとき
   1. `clam claude` が鍵を選ぶ順（`-key-helper` を除く: `ANTHROPIC_API_KEY`、managed settings と `~/.claude/settings.json` の apiKeyHelper、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーンの `anthropic` と `claude-subscription`）で探す。
   2. 見つかれば、どれを使うかを言って終わる。apiKeyHelper なら `claude.Helper.First` で 1 度動かし、stderr を見せる。
   3. どれもなければ、API キーか、`claude setup-token` のトークンかを聞く。選んだ方をキーチェーンに置く。
 - `gateway`
   1. `baseUrl` を 1 行出す。
-  2. `token` の出どころで `repo` と同じように分ける。キーチェーンなら名前は `claude-gateway <host>`。`command` なら 1 度動かして stderr を見せ、値は捨てる。
+  2. `token` の出どころで `repo` と同じように分ける。キーチェーンなら名前は `claude-gateway <host>`。`command` なら動かさず、サンドボックスを始める時に動くと言う。
 
 ### `clam login provider agy`
 

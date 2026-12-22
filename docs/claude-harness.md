@@ -23,7 +23,7 @@
 
 ### `"type": "anthropic"`
 
-Claude API（`api.anthropic.com`）に、API キー、apiKeyHelper の鍵、またはプランのトークンで届く。鍵を選ぶ順は README の「Claude Code」のとおり（`-key-helper`、`ANTHROPIC_API_KEY`、managed settings と `~/.claude/settings.json` の apiKeyHelper、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーン）。フィールドはない。
+Claude API（`api.anthropic.com`）に、API キー、apiKeyHelper の鍵、またはプランのトークンで届く。鍵を選ぶ順は README の「Claude Code」のとおり（`-key-helper`、`ANTHROPIC_API_KEY`、managed settings と `~/.claude/settings.json` の apiKeyHelper、`CLAUDE_CODE_OAUTH_TOKEN`、キーチェーン）。`key` を書くと、その出どころだけを見る（`apiKeyHelper`、`command`、`keychain`、`env`。形は `docs/config.md`）。
 
 ```json
 {"claude": {"provider": {"type": "anthropic"}}}
