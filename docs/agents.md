@@ -26,6 +26,8 @@ With neither `-repo` nor `-dir`, the workspace starts empty: nothing of this Mac
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in the Console: clam has none. With a plan's token, what that code asks counts toward the plan's limits too, under the plan's terms: the gateway cannot tell which program in the VM sent a request.
 - Web search and web fetch are off. The gateway refuses requests that have the Claude API fetch a URL, call an MCP server or run code, as that would get around its rules.
 - The repository's own Claude Code settings, hooks and MCP servers are used, inside the VM.
+- `clam.json`'s [`claude`](config.md#claude) can send Claude Code to a company's API gateway in place of the Claude API, with its token kept in the gateway VM as a key is (`clam login provider claude` readies it). It can also give the team's `managed-settings.json` and `CLAUDE.md`, which go in `/etc/claude-code`, mounted read-only for the agent.
+- Each start copies part of this Mac's `~/.claude` into the agent's: `settings.json` without hooks and credentials, `CLAUDE.md`, `rules`, `commands`, `agents`, `skills`, `output-styles` and `keybindings.json`. `"copyUserConfig": false` in `claude` turns that off.
 - `clam resume` opens Claude Code on the last conversation in the workspace; `/resume` in it, or `claude --resume`, lists the others.
 - What the VM draws reaches this terminal without what acts outside the window, so copying to the clipboard from inside Claude Code does nothing. Select with the mouse as the terminal lets you.
 

@@ -51,6 +51,11 @@ func TestValidate(t *testing.T) {
 			t.Errorf("googleCloud %+v refused: %v", g, err)
 		}
 	}
+	withBinds := valid()
+	withBinds.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/etc/claude-code"}, {From: "/clam/ro-1", To: "/opt/x"}}
+	if err := withBinds.Validate(); err != nil {
+		t.Errorf("binds refused: %v", err)
+	}
 	withCA := valid()
 	withCA.CA = ca
 	if err := withCA.Validate(); err != nil {
@@ -72,6 +77,32 @@ func TestValidate(t *testing.T) {
 		{"no pids limit", func(s *Agent) { s.Process.PidsMax = 0 }, "both must be set"},
 		{"no memory limit", func(s *Agent) { s.Process.MemoryMiB = 0 }, "both must be set"},
 		{"no shared folder", func(s *Agent) { s.Process.Shared = nil }, "shared"},
+		{"bind from outside /clam", func(s *Agent) { s.Process.Binds = []Bind{{From: "/etc/x", To: "/etc/y"}} }, "bind from"},
+		{"bind from below a folder of /clam", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/a/b", To: "/etc/y"}} }, "bind from"},
+		{"bind from /clam itself", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam", To: "/etc/y"}} }, "bind from"},
+		{"bind from unclean", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/../etc", To: "/etc/y"}} }, "bind from"},
+		{"bind from doubled slash", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam//ro-0", To: "/etc/y"}} }, "bind from"},
+		{"bind to doubled slash", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/etc//y"}} }, "bind to"},
+		{"bind to /run", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/run/y"}} }, "bind to"},
+		{"bind to /dev", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/dev/y"}} }, "bind to"},
+		{"bind to /proc", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/proc/y"}} }, "bind to"},
+		{"bind to /sys", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/sys/y"}} }, "bind to"},
+		{"bind to /clam-layers", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/clam-layers/y"}} }, "bind to"},
+		{"bind to /clam-mcp", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/clam-mcp/y"}} }, "bind to"},
+		{"bind to /clam-ready", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/clam-ready/y"}} }, "bind to"},
+		{"bind to a top-level folder", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/etc"}} }, "bind to"},
+		{"bind to /", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/"}} }, "bind to"},
+		{"bind to deeper", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/etc/a/b"}} }, "bind to"},
+		{"bind to relative", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "etc/a"}} }, "bind to"},
+		{"bind to unclean", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/etc/a/"}} }, "bind to"},
+		{"bind to a shared folder", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/workspace/a"}} }, "overlay"},
+		{"bind to /clam", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/clam/a"}} }, "overlay"},
+		{"bind to /proc", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/proc/a"}} }, "overlay"},
+		{"bind to /dev", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/dev/a"}} }, "overlay"},
+		{"bind to the MCP folder", func(s *Agent) { s.Process.Binds = []Bind{{From: "/clam/ro-0", To: MCPDir + "/a"}} }, "overlay"},
+		{"bind twice to one place", func(s *Agent) {
+			s.Process.Binds = []Bind{{From: "/clam/ro-0", To: "/etc/a"}, {From: "/clam/ro-1", To: "/etc/a"}}
+		}, "twice"},
 		{"googleCloud email", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "me", Project: "p"} }, "googleCloud: account"},
 		{"googleCloud email upper", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "Me@example.com", Project: "p"} }, "googleCloud: account"},
 		{"googleCloud email space", func(s *Agent) { s.GoogleCloud = &GoogleCloud{Email: "m e@example.com", Project: "p"} }, "googleCloud: account"},

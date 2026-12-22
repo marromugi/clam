@@ -70,7 +70,7 @@ clam schema > clam.schema.json
 | --- | --- | --- | --- |
 | `$schema` | 文字列 | なし | エディタが使う JSON Schema。clam は読み飛ばす |
 | `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam agy` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
-| `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない |
+| `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない。`clam claude` では、clam が Claude Code に決める変数（`ANTHROPIC_BASE_URL`、`CLAUDE_CODE_USE_VERTEX` など）と鍵の代わりの値の変数（`ANTHROPIC_API_KEY` など）は書けない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |
 | `memoryMiB` | 整数 | 4096 | エージェントのメモリの上限 |
 | `repo.host` | 文字列 | `github.com`（`kind` が `gitlab` なら `gitlab.com`） | `-repo` のリポジトリがあるホスト。小文字で、ポートは書けない |
@@ -85,6 +85,7 @@ clam schema > clam.schema.json
 | `mcpServers` | 名前→[MCP サーバー](#mcpservers) | なし | エージェントのハーネスに教える MCP サーバー |
 | `tools` | 文字列の配列 | なし | エージェントがイメージの中で使う [tool](../README.md#tools) の名前（`glab`、`gcloud`）。tool ごとに、その provider の rule と資格情報が足される。`glab` のトークンは環境変数・キーチェーン・入力の順に探し、`gcloud` はこの Mac の gcloud のアカウント・プロジェクト・トークンを使う |
 | `gcloud.apis` | 文字列の配列 | なし | `gcloud` が呼んでよい Google Cloud の API。ホスト `<name>.googleapis.com` の `<name>` で書く。`tools` に `gcloud` がある時は 1 つ以上必須 |
+| `claude` | [claude](#claude) | なし | `clam claude` が Claude Code に渡すもの。`clam run` と `clam agy` は読み飛ばす |
 
 ## rule
 
@@ -192,6 +193,70 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 
 エージェントのハーネスには、コマンドが `/clam/agent-init --mcp <name>` の stdio サーバーとして教える。リポジトリの `.mcp.json` にある MCP サーバーは対象外で、エージェントとして動く。
 
+## claude
+
+`clam claude` だけが読む。モデルへの届き方（`provider`）、チームの設定、この Mac の `~/.claude` から写すものを決める。
+
+```json
+{
+  "claude": {
+    "provider": {
+      "type": "gateway",
+      "baseUrl": "https://llm.corp.example.com/anthropic",
+      "token": {"from": "keychain"}
+    },
+    "managedSettings": "claude/managed-settings.json",
+    "managedClaudeMd": "claude/CLAUDE.md",
+    "copyUserConfig": true
+  }
+}
+```
+
+| フィールド | 型 | 既定 | 中身 |
+| --- | --- | --- | --- |
+| `provider` | [provider](#claudeprovider) | `{"type": "anthropic"}` | Claude Code がモデルに届く先と、その資格情報 |
+| `managedSettings` | 文字列 | なし | チームの `managed-settings.json` のパス。相対なら `clam.json` のフォルダから。1 MiB まで |
+| `managedClaudeMd` | 文字列 | なし | チームの `CLAUDE.md` のパス。読み方は `managedSettings` と同じ |
+| `copyUserConfig` | 真偽 | `true` | 始めるたびに、この Mac の `~/.claude`（`CLAUDE_CONFIG_DIR` があればそこ）の一部をエージェントの `~/.claude` に写す。`false` なら写さず、前に写したものはそのまま残る |
+
+### claude.provider
+
+`type` で種類が決まり、その種類のフィールドしか書けない。
+
+| `type` | 届く先 | フィールド |
+| --- | --- | --- |
+| `anthropic` | Claude API（`api.anthropic.com`）。鍵は [README](../README.md#claude-code) の順で探す | なし |
+| `gateway` | 会社の API ゲートウェイ。Messages API を話すもの | `baseUrl`、`header`、`token` |
+
+`gateway` のフィールド:
+
+| フィールド | 型 | 中身 |
+| --- | --- | --- |
+| `baseUrl` | 文字列 | `https://host/path`。ポート・ユーザー・クエリ・フラグメント・エスケープなし、ホストは小文字。`api.anthropic.com` は書けない（`anthropic` を使う） |
+| `header` | 文字列 | トークンを入れるヘッダー。なければ `Authorization: Bearer`。`Host` や `Content-Length` のような、HTTP が自分で決めるヘッダーは書けない |
+| `token` | 下の表 | トークンの出どころ。必須 |
+
+| `token` の形 | 出どころ |
+| --- | --- |
+| `{"fromEnv": "VAR"}` | clam 自身の環境変数 `VAR`。空や未設定なら始める前に失敗する |
+| `{"from": "keychain"}` | キーチェーン（`clam login provider claude` で置く）。なければ聞く |
+| `{"from": "command", "command": "...", "ttlMs": 300000}` | この Mac で動かすコマンドが出力するもの。`ttlMs`（既定 5 分、1 日まで）ごとに動かし直す。`command` がなければ Claude Code の `apiKeyHelper` |
+
+ゲートウェイには、`baseUrl` の下の `/v1/messages`（`messagesApi` の rule。`count_tokens` もここに入る）への POST と、`/api/hello` への HEAD だけを許す。トークンはゲートウェイ VM にだけ渡り、Claude Code には代わりの値が見える。`gateway` では `-key-helper` は使えない。
+
+### managedSettings と managedClaudeMd
+
+エージェント VM の `/etc/claude-code` に置く。フォルダごと読むだけでマウントされ、エージェントはその中を書き換えることも、フォルダを別のものに置き換えることもできない。Claude Code はここの設定をどの設定より優先する。
+
+- `managed-settings.json` の `env` には、clam が Claude Code に決める変数（`ANTHROPIC_BASE_URL` など）を clam が上書きして入れる。上書きしたものは標準エラーに出る
+- 資格情報を取るコマンドの設定（`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`customHeadersHelper`、`gcpAuthRefresh`、`otelHeadersHelper`）、`env` の資格情報（下の `copyUserConfig` で抜くもの）、`permissions.disableBypassPermissionsMode` は書けない。Claude Code は VM の中で `--dangerously-skip-permissions` で動く
+
+### copyUserConfig
+
+写すのは `settings.json`、`CLAUDE.md`、`rules`、`commands`、`agents`、`skills`、`output-styles`、`keybindings.json`。リンクはたどり、普通のファイルとフォルダ以外は飛ばす。合わせて 10000 ファイル・64 MiB まで。
+
+`settings.json` からは、この Mac でしか意味がないもの（`hooks`、`statusLine`、`fileSuggestion`、`enabledPlugins`、`extraKnownMarketplaces`、`forceLoginMethod`、`forceLoginOrgUUID`、資格情報を取るコマンド）、`permissions.disableBypassPermissionsMode`、`env` の資格情報（`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS`、`ANTHROPIC_FOUNDRY_API_KEY`、`AWS_BEARER_TOKEN_BEDROCK`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`GOOGLE_APPLICATION_CREDENTIALS`）、clam が決める変数を抜く。`HOME` も `CLAUDE_CONFIG_DIR` も絶対パスでなければ写さず、標準エラーにそう出す。
+
 ## 拒否されるもの
 
 ファイルを読む時に拒否され、エラーの頭にファイルのパスが付くもの:
@@ -212,6 +277,8 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - MCP サーバーの名前・`type`・`token` と `oauth` の形が合わない、`env` の名前が空か `=` や NUL を含む
 - `tools` に知らない名前があるか、同じ名前が 2 回ある
 - `tools` に `gcloud` があって `gcloud.apis` が空、`gcloud.apis` があって `tools` に `gcloud` がない、API の名前が `<name>.googleapis.com` の `<name>` の形でない、2 回ある、答えが資格情報や秘密になる API（`iam`、`iamcredentials`、`oauth2`、`secretmanager`、`sts`）
+- `claude.provider` の `type` が `anthropic` と `gateway` 以外、`gateway` の `baseUrl` が上の形でないか `api.anthropic.com`、`header` がヘッダー名でない、`token` が上の 3 つの形のどれでもない（`command` や `ttlMs` を `from: command` 以外に書いた、`ttlMs` が 0 から 1 日の外）
+- `claude.managedSettings` や `claude.managedClaudeMd` が空文字
 - `gcloud` で、この Mac の gcloud が無い、アカウントにログインしていない、プロジェクトが設定されていない、`gcloud auth print-access-token` が失敗する（ログインのやり直しが要る時など）
 
 `clam login`、`clam logout`、`clam approve` がファイルを読む時は、資格情報の値を探さない。見るのは、知らないフィールド、2 つ目の JSON 値、同じキー、MCP サーバー（`url` を含む）・`tools`・`privateHosts`・`repo` の形、`presets` の名前、資格情報の名前。preset は展開しないので、`-repo` を使う preset があってもよい。
@@ -221,4 +288,7 @@ URL のパスだけを許す `mcp` の rule が 1 つでき、トークンがあ
 - rule と credential の各表の形に合わない値（大文字のホスト、小文字のメソッド、`/` で始まらないパス、種類の合わないフィールドなど）
 - 1 つの資格情報を 2 つの送り主の rule が使う
 - 資格情報の値が、エージェントや MCP サーバーのコマンド・環境変数に含まれている
+- `claude.managedSettings` が JSON のオブジェクトでない、資格情報を取るコマンドの設定、`env` の資格情報か `permissions.disableBypassPermissionsMode` がある、ファイルが無い、普通のファイルでない、1 MiB を超える（`clam claude` の時）
+- `clam claude` で、`env` に clam が Claude Code に決める変数か鍵の代わりの値の変数がある
+- `~/.claude` から写すものが 10000 ファイルか 64 MiB を超える、リンクが輪になっている、`settings.json` が JSON のオブジェクトでない（`clam claude` の時）
 - `tools` があり、イメージの `clam.tools` ラベルがその tool を名指ししていない（このマシンに無いイメージは先に取ってきてから読む）。VM を始める前に止まる

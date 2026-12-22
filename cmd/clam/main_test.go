@@ -450,7 +450,7 @@ func TestPlain(t *testing.T) {
 func TestClaudeSpecKeyFrom(t *testing.T) {
 	for from, want := range map[anthropic.Source]policy.Kind{anthropic.Console: policy.Header, anthropic.Helper: policy.HeaderAndBearer, anthropic.Plan: policy.Bearer} {
 		// No place left to take a key from.
-		c := claude.Claude{Key: anthropic.Key{Value: "printed", From: from}}
+		c := claude.Claude{Provider: anthropic.Key{Value: "printed", From: from}}
 		spec, err := claudeSpec(configFile{}, nil, c, keysFrom(nil, nil, noAsk))
 		if err != nil {
 			t.Fatal(err)

@@ -31,7 +31,7 @@ The guest is always Linux; only the host differs by OS. Code that runs inside VM
 | `host/tool` | what a tool is, and the check of the image's `clam.tools` label |
 | `host/tool/glab` | glab: its `install.sh`, its environment, and the provider it uses |
 | `host/tool/gcloud` | gcloud: its `install.sh` (a pinned release, checked against its SHA-256), its environment, and the provider it uses |
-| `host/harness/claude` | Claude Code as the agent: its command, environment and first state, and the key Claude Code's `apiKeyHelper` prints |
+| `host/harness/claude` | Claude Code as the agent: its command, environment and first state, the team's managed settings, what is copied of `~/.claude`, and the key Claude Code's `apiKeyHelper` prints |
 | `host/harness/antigravity` | the Antigravity CLI as the agent: its command and environment |
 | `host/audit` | keeps a sandbox's audit record in a file on the host, each entry synced before it is reported kept |
 | `host/mcp` | the agent's MCP servers reached over the network: their rules and tokens, and the renewal of OAuth tokens while the sandbox runs |

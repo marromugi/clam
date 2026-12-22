@@ -123,7 +123,7 @@ var commands = []command{
   clam login mcp server [-config file | -dir folder]
   clam login repo owner/name [-config file | -dir folder]
   clam login credential name [-config file | -dir folder]
-  clam login provider claude|agy
+  clam login provider claude|agy [-config file | -dir folder]
   clam login tool glab|gcloud`},
 	{"logout", "Take a credential out of the macOS keychain; an MCP server's OAuth tokens are revoked first where it offers that.", `  clam logout mcp|repo|credential|provider|tool name [-config file | -dir folder]`},
 	{"approve", "Approve what clam.json allows, as it is now; a sandbox starts only from an approved clam.json.", `  clam approve [-config file | -dir folder | -repo name]`},
@@ -474,20 +474,22 @@ func (o options) wantsConfig() error {
 }
 
 // spec is the sandbox o makes from cf, the config as it was approved, with
-// keys from ks. An agent's key is o's, when set.
-func (o options) spec(cf configFile, ks credential.Keys) (sandbox.Spec, error) {
+// keys from ks, and Claude Code's provider for `clam claude`: the Claude API's
+// key comes from helper when it finds one.
+func (o options) spec(cf configFile, helper keyHelper, ks credential.Keys) (sandbox.Spec, claude.Provider, error) {
 	switch {
 	case o.claude != nil:
-		return claudeSpec(cf, o.repo, *o.claude, ks)
+		return claudeSpecFrom(cf, o.repo, *o.claude, helper, ks)
 	case o.agy != nil:
-		return agySpec(cf, o.repo, *o.agy, ks)
+		spec, err := agySpec(cf, o.repo, *o.agy, ks)
+		return spec, nil, err
 	}
 	spec, _, err := configSpec(cf, o.defaultImage(), o.repo, ks)
 	spec.Command = o.command
 	if err == nil && o.repo != nil {
 		err = useRepoToken(&spec, o.repo, ks)
 	}
-	return spec, err
+	return spec, nil, err
 }
 
 // start runs the sandbox o says, a new one or the kept one o.kept.
@@ -518,34 +520,24 @@ func start(o options) (code int, err error) {
 		return failed, err
 	}
 
-	var spec sandbox.Spec
-	var helper *claude.Helper // nil when the key is one that stays
-	var stdout flusher
+	var stdout flusher = &plain{w: os.Stdout}
 	var waiting string // the step until the command shows something
+	helper := noHelper
 	if o.claude != nil {
-		if helper, err = claude.KeyHelper(o.helper, claude.SettingsFiles(os.Getenv), os.Getenv); err != nil {
-			return failed, err
-		}
-		if helper != nil {
-			say.Note("Running apiKeyHelper for the API key")
-			if o.claude.Key.Value, err = helper.First(); err != nil {
-				return failed, err
-			}
-			o.claude.Key.From = anthropic.Helper
-		} else if o.claude.Key, err = claudeKey(userKeys()); err != nil {
-			return failed, err
-		}
-		stdout = &progress{w: os.Stdout, plan: o.claude.Key.From == anthropic.Plan}
+		helper = keyHelper{Flag: o.helper, Find: func() (*claude.Helper, error) {
+			return claude.KeyHelper(o.helper, claude.SettingsFiles(os.Getenv), os.Getenv)
+		}}
 		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
-		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
-	} else {
-		stdout = &plain{w: os.Stdout}
 	}
-	spec, err = o.spec(cf, userKeys())
+	spec, p, err := o.spec(cf, helper, userKeys())
 	if err != nil {
 		return failed, err
+	}
+	if o.claude != nil {
+		k, ok := p.(anthropic.Key)
+		stdout = &progress{w: os.Stdout, plan: ok && k.From == anthropic.Plan}
 	}
 	if o.shell {
 		waiting = "Starting the shell"
@@ -634,14 +626,10 @@ func start(o options) (code int, err error) {
 		}
 	}()
 	defer startKeeps(ctx, func(ctx context.Context, sec protocol.Secret) error { return sandbox.GiveSecret(ctx, s.Gateway, sec) }, spec.Keep)()
-	renewed := spec.Renew
-	if helper != nil {
-		renewed = append(renewed, helper.Renewed(o.claude.Key.Value))
-	}
-	if len(renewed) > 0 {
+	if len(spec.Renew) > 0 {
 		renewing, end := context.WithCancel(ctx)
 		defer end()
-		go credential.Renew(renewing, sandbox.Secrets{VM: s.Gateway}, renewed)
+		go credential.Renew(renewing, sandbox.Secrets{VM: s.Gateway}, spec.Renew)
 	}
 	if shown != nil {
 		err = show(ctx, s, shown)

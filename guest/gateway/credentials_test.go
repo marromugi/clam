@@ -291,7 +291,7 @@ func TestControlRefuses(t *testing.T) {
 // Claude Code sends, with the OAuth beta Claude Code asks for.
 func TestMessagesAPIPlan(t *testing.T) {
 	spec := sandbox.Spec{}
-	if err := (claude.Claude{Prompt: "p", Key: anthropic.Key{Value: "sk-ant-oat-real", From: anthropic.Plan}}).Apply(&spec); err != nil {
+	if err := (claude.Claude{Prompt: "p", Provider: anthropic.Key{Value: "sk-ant-oat-real", From: anthropic.Plan}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	rule, credential := spec.Rules[0], spec.Credentials[0]
@@ -324,7 +324,7 @@ func TestMessagesAPIPlan(t *testing.T) {
 // key and the API's own headers, and not when they would have the API fetch.
 func TestMessagesAPI(t *testing.T) {
 	spec := sandbox.Spec{}
-	if err := (claude.Claude{Prompt: "p", Key: anthropic.Key{Value: "sk-real"}}).Apply(&spec); err != nil {
+	if err := (claude.Claude{Prompt: "p", Provider: anthropic.Key{Value: "sk-real"}}).Apply(&spec); err != nil {
 		t.Fatal(err)
 	}
 	// The test's upstream has its own name.
@@ -369,6 +369,64 @@ func TestMessagesAPI(t *testing.T) {
 	}
 	if n := len(p.seen.list()); n != 1 {
 		t.Errorf("upstream got %d requests, want 1", n)
+	}
+}
+
+// Claude Code's requests to a company's API gateway go through as
+// anthropic.Gateway's rules have them: below its path, with its token in its
+// header, and without the stand-in Claude Code sends as Authorization.
+func TestMessagesAPIGateway(t *testing.T) {
+	for _, header := range []string{"", "X-Corp-Key"} {
+		spec := sandbox.Spec{}
+		g := anthropic.Gateway{BaseURL: "https://example.com/anthropic", Header: header, Value: "corp-real"}
+		if err := (claude.Claude{Prompt: "p", Provider: g}).Apply(&spec); err != nil {
+			t.Fatal(err)
+		}
+		p := start(t, spec.Rules, spec.Credentials...)
+		p.give(t, spec.Secrets[0].Credential, spec.Secrets[0].Value)
+		do := func(method, path, body string) int {
+			t.Helper()
+			req, err := http.NewRequest(method, "https://example.com"+path, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range map[string]string{"Content-Type": "application/json", "Authorization": "Bearer in-the-gateway", "X-Corp-Key": "agent's own"} {
+				req.Header.Set(name, value)
+			}
+			resp, err := p.client("agent").Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			return resp.StatusCode
+		}
+		if code := do("POST", "/anthropic/v1/messages?beta=true", `{"messages": []}`); code != 200 {
+			t.Fatalf("%q: messages: %d", header, code)
+		}
+		want := map[string]string{"Authorization": "Bearer corp-real", "X-Corp-Key": ""}
+		if header != "" {
+			want = map[string]string{"Authorization": "", "X-Corp-Key": "corp-real"}
+		}
+		for name, w := range want {
+			if got := p.seen.last.Get(name); got != w {
+				t.Errorf("%q: upstream saw %s %q, want %q", header, name, got, w)
+			}
+		}
+		for _, c := range []struct {
+			method, path, body string
+			code               int
+		}{
+			{"POST", "/anthropic/v1/messages/count_tokens", `{"messages": []}`, 200},
+			{"HEAD", "/anthropic/api/hello", ``, 200},
+			{"POST", "/anthropic/v1/messages", `{"tools": [{"type": "web_search_20250305", "name": "web_search"}]}`, 403},
+			{"POST", "/v1/messages", `{"messages": []}`, 403},
+			{"POST", "/anthropic/v1/files", `{}`, 403},
+			{"GET", "/anthropic/v1/models", ``, 403},
+		} {
+			if code := do(c.method, c.path, c.body); code != c.code {
+				t.Errorf("%q: %s %s: %d, want %d", header, c.method, c.path, code, c.code)
+			}
+		}
 	}
 }
 

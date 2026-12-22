@@ -154,3 +154,12 @@ func TestHelperRenewed(t *testing.T) {
 		}
 	}
 }
+
+// A command's TTL is five minutes left out, and a second at least.
+func TestCommandTTL(t *testing.T) {
+	for ttl, want := range map[time.Duration]time.Duration{0: defaultTTL, time.Millisecond: time.Second, time.Minute: time.Minute} {
+		if h := Command("true", ttl, "x"); h.ttl != want || h.what != "x" {
+			t.Errorf("%v: ttl %v, what %q", ttl, h.ttl, h.what)
+		}
+	}
+}

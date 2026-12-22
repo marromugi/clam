@@ -220,7 +220,7 @@ func login(ctx context.Context, kind string, args []string, k keyring) error {
 	case "credential":
 		return loginCredential(l, name, k)
 	case "provider":
-		return loginProvider(name, k)
+		return loginProvider(l, name, k)
 	case "tool":
 		return loginTool(ctx, name, k)
 	}
@@ -382,9 +382,47 @@ func noCredential(path string, c config, name string) error {
 	return fmt.Errorf("%s: no credential %q; it has %s", path, name, strings.Join(names, ", "))
 }
 
-func loginProvider(name string, k keyring) error {
+// gatewayIn is the API gateway the config l says sends Claude Code to, and
+// its host, or nil when Claude Code reaches the Claude API.
+func gatewayIn(l locate) (*gatewayProvider, string, error) {
+	path, c, err := loginConfig(l)
+	if err != nil {
+		return nil, "", err
+	}
+	g, host, err := c.Claude.gateway()
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	return g, host, nil
+}
+
+// loginGateway gets g's token ready. A command is not run here: it comes from
+// a clam.json not yet approved.
+func loginGateway(g *gatewayProvider, host string, k keyring) error {
+	switch t := g.Token; {
+	case t.FromEnv != "":
+		if k.getenv(t.FromEnv) == "" {
+			return fmt.Errorf("claude.provider: the gateway's token comes from $%s, which is not set", t.FromEnv)
+		}
+		say.Done(fmt.Sprintf("Uses $%s; nothing is kept", t.FromEnv))
+		return nil
+	case t.From == "keychain":
+		return k.keep(anthropic.GatewayKey(host))
+	}
+	say.Done("The gateway's token comes from a command, run when the sandbox starts; nothing is kept")
+	return nil
+}
+
+func loginProvider(l locate, name string, k keyring) error {
 	switch name {
 	case "claude":
+		g, host, err := gatewayIn(l)
+		if err != nil {
+			return err
+		}
+		if g != nil {
+			return loginGateway(g, host, k)
+		}
 		h, err := k.helper()
 		if err != nil {
 			return err
@@ -510,6 +548,17 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 		switch name {
 		case "claude":
 			keys = []credential.Key{anthropic.APIKey, anthropic.PlanToken}
+			g, host, err := gatewayIn(l)
+			if err != nil {
+				return err
+			}
+			if g != nil {
+				if g.Token.From != "keychain" {
+					return errors.New("claude.provider: the gateway's token is not kept in the macOS keychain, so there is nothing to take out")
+				}
+				keys = []credential.Key{anthropic.GatewayKey(host)}
+				break
+			}
 			if h, err := k.helper(); err != nil {
 				say.Warn("Claude Code's settings do not read, so whether its apiKeyHelper gives the key is not known: " + err.Error())
 			} else if h != nil {
@@ -712,8 +761,21 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 		}
 		return s
 	}
-	switch harness {
-	case "claude":
+	g, host, err := c.Claude.gateway()
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case harness == "claude" && g != nil:
+		switch t := g.Token; {
+		case t.FromEnv != "":
+			out = append(out, env("provider", "claude", t.FromEnv))
+		case t.From == "keychain":
+			out = append(out, key("provider", "claude", anthropic.GatewayKey(host), "clam login provider claude"))
+		default:
+			out = append(out, standing{"provider", "claude", notChecked, "the gateway's token command, run when the sandbox starts"})
+		}
+	case harness == "claude":
 		h, err := k.helper()
 		if err != nil {
 			return nil, err
@@ -729,7 +791,7 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 			}
 		}
 		out = append(out, s)
-	case "agy":
+	case harness == "agy":
 		out = append(out, key("provider", "agy", google.APIKey, "clam login provider agy"))
 	}
 	if repo != "" {

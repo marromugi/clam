@@ -31,6 +31,8 @@ func TestRefuseActing(t *testing.T) {
 		get,
 		anthropicGet,
 		post("eu-west-1-aiplatform.googleapis.com", "/"),
+		post("aiplatform.us.rep.googleapis.com", "/"),
+		post("aiplatform.eu.rep.googleapis.com", "/"),
 		messages,
 		gemini,
 	})
@@ -48,6 +50,8 @@ func TestRefuseActing(t *testing.T) {
 		{"search past geminiApi", "POST", "https://generativelanguage.googleapis.com" + stream, `{"tools": [{"googleSearch": {}}]}`, 403},
 		{"another model API", "POST", "https://api.openai.com/v1/responses", `{"tools": [{"type": "web_search"}]}`, 403},
 		{"a model API with a host per region", "POST", "https://eu-west-1-aiplatform.googleapis.com/v1/x:generateContent", `{}`, 403},
+		{"Vertex AI in the US multi-region", "POST", "https://aiplatform.us.rep.googleapis.com/v1/projects/p/locations/us/publishers/anthropic/models/m:rawPredict", `{"messages": []}`, 403},
+		{"Vertex AI in the EU multi-region", "POST", "https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/anthropic/models/m:rawPredict", `{"messages": []}`, 403},
 		{"Claude Code settings", "GET", "https://api.anthropic.com/api/claude_code/settings", ``, 200},
 		{"Claude Code policy limits", "GET", "https://api.anthropic.com/api/claude_code/policy_limits", ``, 200},
 		{"another Claude Code path", "GET", "https://api.anthropic.com/api/claude_code/other", ``, 403},

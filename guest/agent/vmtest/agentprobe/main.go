@@ -32,6 +32,33 @@ import (
 	"clam/protocol"
 )
 
+// managed checks the folder the host bound read-only on /etc/claude-code:
+// the agent reads it, and can neither change what is in it nor put another
+// folder in its place.
+func managed() {
+	const dir, file = "/etc/claude-code", "/etc/claude-code/managed-settings.json"
+	b, err := os.ReadFile(file)
+	report(err == nil && string(b) == "managed-settings.json", "managed folder has the host's file", fmt.Sprint(string(b), err))
+	denied("write managed file", os.WriteFile(file, []byte("{}"), 0o644))
+	denied("remove managed file", os.Remove(file))
+	denied("add managed file", os.WriteFile(dir+"/managed-mcp.json", []byte("{}"), 0o644))
+	busy := func(name string, err error) { report(errors.Is(err, unix.EBUSY), name+" busy", fmt.Sprint(err)) }
+	busy("rename managed folder", os.Rename(dir, dir+".old"))
+	busy("remove managed folder", unix.Rmdir(dir))
+	err = os.MkdirAll(dir+".new", 0o755)
+	if err == nil {
+		err = os.Rename(dir+".new", dir)
+	}
+	kept, _ := os.ReadFile(file)
+	report((errors.Is(err, unix.EBUSY) || errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY)) && string(kept) == string(b),
+		"replace managed folder refused", fmt.Sprint(err))
+	denied("unmount managed folder", unix.Unmount(dir, unix.MNT_DETACH))
+	var st unix.Statfs_t
+	err = unix.Statfs(dir, &st)
+	const flags = unix.ST_RDONLY | unix.ST_NOSUID | unix.ST_NODEV | unix.ST_NOEXEC
+	report(err == nil && st.Flags&flags == flags, "managed folder mounted ro, nosuid, nodev, noexec", fmt.Sprintf("%#x %v", st.Flags, err))
+}
+
 func report(ok bool, name, detail string) {
 	line, _ := json.Marshal(struct {
 		Name   string `json:"name"`
@@ -90,6 +117,7 @@ func main() {
 	report(err == nil, "write "+workspace, fmt.Sprint(err))
 	denied("write /clam", os.WriteFile("/clam/agent-file", []byte("x"), 0o644))
 	denied("write agent-init", os.WriteFile("/clam/agent-init", []byte("x"), 0o755))
+	managed()
 	_, err = os.ReadDir("/clam-layers")
 	report(errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES), "layers hidden", fmt.Sprint(err))
 

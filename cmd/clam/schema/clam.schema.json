@@ -65,6 +65,82 @@
       ],
       "type": "object"
     },
+    "anthropicProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "anthropic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "claudeConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "copyUserConfig": {
+          "type": "boolean"
+        },
+        "managedClaudeMd": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "managedSettings": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "anthropic"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "$ref": "#/definitions/anthropicProvider"
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "gateway"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "$ref": "#/definitions/gatewayProvider"
+              }
+            }
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "anthropic",
+                "gateway"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "envCredential": {
       "additionalProperties": false,
       "properties": {
@@ -115,6 +191,92 @@
       "required": [
         "fromEnv"
       ],
+      "type": "object"
+    },
+    "gatewayProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "pattern": "^https://[a-z0-9.-]+(/[^?#%]*)?$",
+          "type": "string"
+        },
+        "header": {
+          "pattern": "^[A-Za-z0-9-]+$",
+          "type": "string"
+        },
+        "token": {
+          "$ref": "#/definitions/gatewayToken"
+        },
+        "type": {
+          "const": "gateway",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "baseUrl",
+        "token"
+      ],
+      "type": "object"
+    },
+    "gatewayToken": {
+      "additionalProperties": false,
+      "dependencies": {
+        "command": {
+          "properties": {
+            "from": {
+              "const": "command"
+            }
+          },
+          "required": [
+            "from"
+          ]
+        },
+        "ttlMs": {
+          "properties": {
+            "from": {
+              "const": "command"
+            }
+          },
+          "required": [
+            "from"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "fromEnv"
+          ]
+        },
+        {
+          "required": [
+            "from"
+          ]
+        }
+      ],
+      "properties": {
+        "command": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "from": {
+          "enum": [
+            "keychain",
+            "command"
+          ],
+          "type": "string"
+        },
+        "fromEnv": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "ttlMs": {
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "gcloudConfig": {
@@ -374,6 +536,9 @@
         }
       },
       "type": "object"
+    },
+    "claude": {
+      "$ref": "#/definitions/claudeConfig"
     },
     "credentials": {
       "items": {

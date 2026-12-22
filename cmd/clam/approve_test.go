@@ -424,7 +424,7 @@ func TestSpecFromApproved(t *testing.T) {
 		"claude":      {claude: &claude.Claude{Prompt: "p", Print: true}},
 		"antigravity": {agy: &antigravity.Agy{Prompt: "p", Print: true}},
 	} {
-		spec, err := o.spec(cf, ks)
+		spec, _, err := o.spec(cf, noHelper, ks)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -493,7 +493,7 @@ func TestSpecOfEachKind(t *testing.T) {
 		"claude":      {claude: &claude.Claude{Prompt: "p", Print: true}},
 		"antigravity": {agy: &antigravity.Agy{Prompt: "p", Print: true}},
 	} {
-		spec, err := o.spec(cf, ks)
+		spec, _, err := o.spec(cf, noHelper, ks)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

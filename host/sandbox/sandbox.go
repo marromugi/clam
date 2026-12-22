@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -87,6 +89,8 @@ type Spec struct {
 	// GoogleCloud, when set, is the Google account gcloud and Google's
 	// libraries in the agent find at policy.GoogleCloudAddr.
 	GoogleCloud *policy.GoogleCloud
+	// ReadOnly are folders the host writes and the agent reads, never writes.
+	ReadOnly []ReadOnlyDir
 
 	Rules       []policy.Rule
 	Credentials []policy.Credential
@@ -108,6 +112,72 @@ type Spec struct {
 	// give, which hands the gateway a secret: each runs once the sandbox has
 	// started, until its ctx ends, as the caller of Start runs it.
 	Keep []func(ctx context.Context, give func(context.Context, protocol.Secret) error)
+}
+
+// ReadOnlyDir is a folder the agent sees at Path and cannot change, as
+// policy.Bind has it: Path is right inside a top-level folder, such as
+// /etc/name.
+type ReadOnlyDir struct {
+	Path string
+	// Files are its files by their slash-separated path inside it, as
+	// fs.ValidPath has one.
+	Files map[string]File
+}
+
+// File is a file of a ReadOnlyDir.
+type File struct {
+	Data []byte
+	Exec bool
+}
+
+// readOnlyFrom is where the agent VM gets ReadOnly's i-th folder.
+func readOnlyFrom(i int) string { return fmt.Sprintf("ro-%d", i) }
+
+// write writes d's files below dir.
+func (d ReadOnlyDir) write(dir string) error {
+	if err := mkdirAll(dir); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Files)) {
+		if !fs.ValidPath(name) || name == "." {
+			return fmt.Errorf("read-only folder %s: file %q: want a path inside it", d.Path, name)
+		}
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := mkdirAll(filepath.Dir(path)); err != nil {
+			return err
+		}
+		mode := fs.FileMode(0o644)
+		if d.Files[name].Exec {
+			mode = 0o755
+		}
+		if err := os.WriteFile(path, d.Files[name].Data, mode); err != nil {
+			return err
+		}
+		// CopyIn keeps modes, and the agent's uid reads them whatever this
+		// process's umask took off.
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mkdirAll makes dir and its missing parents with mode 0755, whatever the
+// umask.
+func mkdirAll(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil && info.IsDir() {
+		return nil
+	}
+	if parent := filepath.Dir(dir); parent == dir {
+		return err
+	} else if err := mkdirAll(parent); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o755)
 }
 
 // Server is an MCP server the agent reaches through policy.MCPCommand(Name).
@@ -173,6 +243,11 @@ func (s Spec) secretShown() error {
 	for _, m := range s.Servers {
 		shown = append(shown, slices.Concat(m.Command, m.Env)...)
 	}
+	for _, d := range s.ReadOnly {
+		for _, f := range d.Files {
+			shown = append(shown, string(f.Data))
+		}
+	}
 	for _, secret := range s.Secrets {
 		for _, v := range shown {
 			if secret.Value != "" && strings.Contains(v, secret.Value) {
@@ -214,6 +289,9 @@ func (s Spec) policies(ca string) (gateway policy.Gateway, agent policy.Agent) {
 
 		Terminal:    s.Terminal != nil,
 		GoogleCloud: s.GoogleCloud,
+	}
+	for i, d := range s.ReadOnly {
+		agent.Process.Binds = append(agent.Process.Binds, policy.Bind{From: policy.ReadOnlyFrom + "/" + readOnlyFrom(i), To: d.Path})
 	}
 	return gateway, agent
 }
@@ -346,6 +424,10 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if spec.Setup != "" {
 		cmd = "{ " + spec.Setup + "; } && " + cmd
 	}
+	agentFiles := files{"agent-init": binary(spec.AgentInit), "agent.json": data(agent)}
+	for i, d := range spec.ReadOnly {
+		agentFiles[readOnlyFrom(i)] = d.write
+	}
 	// Besides its senders' own limits, the VM needs room for its init and relay.
 	memory := spec.MemoryMiB + 512
 	for _, m := range spec.Servers {
@@ -353,7 +435,7 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	}
 	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: memory,
 		Mounts: []backend.Mount{{Volume: name + workspaceVolume, Path: Workspace}, {Volume: name + homeVolume, Path: homes}}},
-		cmd, files{"agent-init": binary(spec.AgentInit), "agent.json": data(agent)},
+		cmd, agentFiles,
 		map[string]string{workspaceCopy: copied, "/clam-setup": spec.SetupFiles})
 	if err != nil {
 		return nil, err

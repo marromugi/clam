@@ -160,22 +160,30 @@ var hostName = obj{"pattern": policy.HostPattern, "not": obj{"pattern": "^[0-9.]
 func configSchemaOf() obj {
 	fields := maps.Clone(ruleFields)
 	for k, v := range map[string]map[string]any{
-		"config.mcpServers":     {"propertyNames": obj{"pattern": mcp.NamePattern}},
-		"config.env":            {"propertyNames": obj{"pattern": "^[^=\\x00]+$"}},
-		"presetUse.name":        {"enum": presetNames()},
-		"gcloudConfig.apis":     {"items": obj{"pattern": googlecloud.APIPattern, "not": obj{"enum": googlecloud.MakesSecrets()}}, "uniqueItems": true, "minItems": 1},
-		"config.tools":          {"items": obj{"enum": toolNames()}, "uniqueItems": true},
-		"httpServer.url":        {"pattern": "^https://"},
-		"stdioServer.command":   {"minLength": 1},
-		"mcpToken.fromEnv":      {"minLength": 1},
-		"fromEnv.fromEnv":       {"minLength": 1},
-		"envCredential.fromEnv": {"minLength": 1},
-		"mcpToken.header":       {"pattern": policy.HeaderNamePattern},
-		"config.privateHosts":   {"items": hostName},
-		"repoConfig.host":       hostName,
-		"repoConfig.kind":       {"enum": slices.Sorted(maps.Keys(repoKinds))},
-		"repoToken.fromEnv":     {"minLength": 1},
-		"repoToken.from":        {"enum": repoTokenFrom},
+		"config.mcpServers":            {"propertyNames": obj{"pattern": mcp.NamePattern}},
+		"config.env":                   {"propertyNames": obj{"pattern": "^[^=\\x00]+$"}},
+		"presetUse.name":               {"enum": presetNames()},
+		"gcloudConfig.apis":            {"items": obj{"pattern": googlecloud.APIPattern, "not": obj{"enum": googlecloud.MakesSecrets()}}, "uniqueItems": true, "minItems": 1},
+		"config.tools":                 {"items": obj{"enum": toolNames()}, "uniqueItems": true},
+		"httpServer.url":               {"pattern": "^https://"},
+		"stdioServer.command":          {"minLength": 1},
+		"mcpToken.fromEnv":             {"minLength": 1},
+		"fromEnv.fromEnv":              {"minLength": 1},
+		"envCredential.fromEnv":        {"minLength": 1},
+		"mcpToken.header":              {"pattern": policy.HeaderNamePattern},
+		"config.privateHosts":          {"items": hostName},
+		"repoConfig.host":              hostName,
+		"repoConfig.kind":              {"enum": slices.Sorted(maps.Keys(repoKinds))},
+		"repoToken.fromEnv":            {"minLength": 1},
+		"repoToken.from":               {"enum": repoTokenFrom},
+		"claudeConfig.managedSettings": {"minLength": 1},
+		"claudeConfig.managedClaudeMd": {"minLength": 1},
+		"gatewayProvider.baseUrl":      {"pattern": "^https://[a-z0-9.-]+(/[^?#%]*)?$"},
+		"gatewayProvider.header":       {"pattern": policy.HeaderNamePattern},
+		"gatewayToken.fromEnv":         {"minLength": 1},
+		"gatewayToken.from":            {"enum": gatewayTokenFrom},
+		"gatewayToken.command":         {"minLength": 1},
+		"gatewayToken.ttlMs":           {"minimum": 0, "maximum": maxTTLMs},
 	} {
 		fields[k] = v
 	}
@@ -192,7 +200,17 @@ func configSchemaOf() obj {
 			"if":   obj{"required": []string{"host"}, "properties": obj{"host": obj{"not": obj{"enum": []string{github.Kind.Host, gitlab.Kind.Host}}}}},
 			"then": obj{"required": []string{"kind"}},
 		},
-		"repoToken": {"oneOf": []any{obj{"required": []string{"fromEnv"}}, obj{"required": []string{"from"}}}},
+		"repoToken":         {"oneOf": []any{obj{"required": []string{"fromEnv"}}, obj{"required": []string{"from"}}}},
+		"anthropicProvider": {"required": []string{"type"}},
+		"gatewayProvider":   {"required": []string{"type", "baseUrl", "token"}},
+		// command and ttlMs go with a token from a command only.
+		"gatewayToken": {
+			"oneOf": []any{obj{"required": []string{"fromEnv"}}, obj{"required": []string{"from"}}},
+			"dependencies": obj{
+				"command": obj{"required": []string{"from"}, "properties": obj{"from": obj{"const": "command"}}},
+				"ttlMs":   obj{"required": []string{"from"}, "properties": obj{"from": obj{"const": "command"}}},
+			},
+		},
 	} {
 		types[k] = v
 	}

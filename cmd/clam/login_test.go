@@ -603,3 +603,50 @@ func TestLoginSays(t *testing.T) {
 		}
 	}
 }
+
+// With clam.json's claude.provider a gateway, `clam login provider claude`
+// readies the gateway's token in place of the Claude API's key, and status
+// and logout go by it too.
+func TestLoginGateway(t *testing.T) {
+	quiet(t)
+	gw := func(token string) string {
+		return writeConfig(t, `{"image": "i", "claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test/v1", "token": `+token+`}}}`)
+	}
+	keychain := gw(`{"from": "keychain"}`)
+	kept := memStore{}
+	k := fakeKeyring(nil, kept, map[string]string{"a token of the API gateway llm.corp.test": "v"})
+	if err := login(context.Background(), "provider", []string{"claude", "-config", keychain}, k); err != nil || kept["claude-gateway llm.corp.test"] != "v" || len(kept) != 1 {
+		t.Errorf("keychain: kept %q, %v", kept, err)
+	}
+	status := func(path string, k keyring) string {
+		var out bytes.Buffer
+		runLoginStatus([]string{"-config", path, "claude"}, &out, k)
+		return strings.Join(strings.Fields(out.String()), " ")
+	}
+	if got := status(keychain, k); !strings.Contains(got, "provider claude ready keychain claude-gateway llm.corp.test") {
+		t.Errorf("status: %s", got)
+	}
+	if err := logout(context.Background(), "provider", []string{"claude", "-config", keychain}, k); err != nil || len(kept) != 0 {
+		t.Errorf("logout: kept %q, %v", kept, err)
+	}
+
+	fromEnv := gw(`{"fromEnv": "LLM_TOKEN"}`)
+	if err := login(context.Background(), "provider", []string{"claude", "-config", fromEnv}, fakeKeyring(nil, memStore{}, nil)); err == nil {
+		t.Error("fromEnv unset: taken")
+	}
+	set := fakeKeyring(map[string]string{"LLM_TOKEN": "t"}, memStore{}, nil)
+	if err := login(context.Background(), "provider", []string{"claude", "-config", fromEnv}, set); err != nil {
+		t.Errorf("fromEnv set: %v", err)
+	}
+	if got := status(fromEnv, set); !strings.Contains(got, "provider claude ready $LLM_TOKEN") {
+		t.Errorf("status: %s", got)
+	}
+
+	command := gw(`{"from": "command", "command": "exit 1"}`)
+	if err := login(context.Background(), "provider", []string{"claude", "-config", command}, fakeKeyring(nil, memStore{}, nil)); err != nil {
+		t.Errorf("command: %v", err)
+	}
+	if err := logout(context.Background(), "provider", []string{"claude", "-config", command}, fakeKeyring(nil, memStore{}, nil)); err == nil {
+		t.Error("logout of a command's token: taken")
+	}
+}
