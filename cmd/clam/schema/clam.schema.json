@@ -68,6 +68,9 @@
     "anthropicProvider": {
       "additionalProperties": false,
       "properties": {
+        "key": {
+          "$ref": "#/definitions/providerKey"
+        },
         "type": {
           "const": "anthropic",
           "type": "string"
@@ -392,6 +395,64 @@
       "required": [
         "name"
       ],
+      "type": "object"
+    },
+    "providerKey": {
+      "additionalProperties": false,
+      "dependencies": {
+        "command": {
+          "properties": {
+            "from": {
+              "const": "command"
+            }
+          }
+        },
+        "ttlMs": {
+          "properties": {
+            "from": {
+              "enum": [
+                "apiKeyHelper",
+                "command"
+              ]
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "from": {
+            "const": "command"
+          }
+        }
+      },
+      "properties": {
+        "command": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "from": {
+          "enum": [
+            "apiKeyHelper",
+            "command",
+            "keychain",
+            "env"
+          ],
+          "type": "string"
+        },
+        "ttlMs": {
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "then": {
+        "required": [
+          "command"
+        ]
+      },
       "type": "object"
     },
     "repoConfig": {

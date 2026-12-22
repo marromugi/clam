@@ -97,11 +97,19 @@ func TestClaudeConfigCheck(t *testing.T) {
 	gw := func(token gatewayToken) claudeConfig {
 		return claudeConfig{Provider: claudeProvider{Gateway: &gatewayProvider{BaseURL: "https://llm.corp.test", Token: token}}}
 	}
+	key := func(k providerKey) claudeConfig {
+		return claudeConfig{Provider: claudeProvider{Anthropic: &anthropicProvider{Key: &k}}}
+	}
 	for name, c := range map[string]claudeConfig{
 		"command with fromEnv": gw(gatewayToken{FromEnv: "T", Command: "x"}),
 		"ttlMs with fromEnv":   gw(gatewayToken{FromEnv: "T", TTLMs: 1}),
 		"ttlMs over a day":     gw(gatewayToken{From: "command", Command: "x", TTLMs: maxTTLMs + 1}),
 		"fromEnv and from":     gw(gatewayToken{FromEnv: "T", From: "keychain"}),
+		"key from nowhere":     key(providerKey{}),
+		"key command empty":    key(providerKey{From: "command"}),
+		"key command, helper":  key(providerKey{From: "apiKeyHelper", Command: "x"}),
+		"key ttlMs, keychain":  key(providerKey{From: "keychain", TTLMs: 1}),
+		"key ttlMs below 0":    key(providerKey{From: "apiKeyHelper", TTLMs: -1}),
 	} {
 		if err := c.check(); err == nil {
 			t.Errorf("%s: taken", name)
@@ -109,6 +117,9 @@ func TestClaudeConfigCheck(t *testing.T) {
 	}
 	if err := gw(gatewayToken{From: "command", Command: "x", TTLMs: maxTTLMs}).check(); err != nil {
 		t.Errorf("ttlMs of a day: %v", err)
+	}
+	if err := key(providerKey{From: "apiKeyHelper", TTLMs: maxTTLMs}).check(); err != nil {
+		t.Errorf("key's ttlMs of a day: %v", err)
 	}
 }
 
@@ -178,6 +189,95 @@ func TestClaudeAnthropicHelper(t *testing.T) {
 	}
 	if len(spec.Renew) != 1 || spec.Renew[0].Name != "clam-anthropic" || spec.Renew[0].First.Secret != "sk-helped" {
 		t.Errorf("renewed %+v", spec.Renew)
+	}
+}
+
+// The Claude API's key comes from where claude.provider.key says, and from
+// nowhere else; -key-helper still comes first.
+func TestClaudeAnthropicKeyFrom(t *testing.T) {
+	var said bytes.Buffer
+	before := say
+	t.Cleanup(func() { say = before })
+	say = &status{w: &said}
+	settings := func(body string) string {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	home := settings(`{"apiKeyHelper": "echo sk-settings", "env": {"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "60000"}}`)
+	badTTL := settings(`{"apiKeyHelper": "echo sk-settings", "env": {"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "5m"}}`)
+	all := map[string]string{"CLAUDE_CONFIG_DIR": home, "ANTHROPIC_API_KEY": "sk-env"}
+	kept := map[string]string{"anthropic": "sk-kept"}
+	key := func(k string) string { return `{"provider": {"type": "anthropic", "key": ` + k + `}}` }
+	flag := keyHelper{Flag: "x", Find: func() (*claude.Helper, error) { return claude.Command("echo sk-flag", 0, "test"), nil }}
+	for _, c := range []struct {
+		name, key string
+		env, kept map[string]string
+		helper    keyHelper
+		want      string
+		from      anthropic.Source
+		ttl       time.Duration // of the key renewed, 0 for none renewed
+		says      string
+	}{
+		{"apiKeyHelper", key(`{"from": "apiKeyHelper"}`), all, kept, noHelper, "sk-settings", anthropic.Helper, time.Minute, "Running apiKeyHelper"},
+		{"apiKeyHelper's ttlMs", key(`{"from": "apiKeyHelper", "ttlMs": 900000}`), all, kept, noHelper, "sk-settings", anthropic.Helper, 15 * time.Minute, ""},
+		{"ttlMs over a bad setting", key(`{"from": "apiKeyHelper", "ttlMs": 900000}`), map[string]string{"CLAUDE_CONFIG_DIR": badTTL}, nil, noHelper, "sk-settings", anthropic.Helper, 15 * time.Minute, ""},
+		{"ttlMs under a second", key(`{"from": "apiKeyHelper", "ttlMs": 1}`), all, kept, noHelper, "sk-settings", anthropic.Helper, time.Second, ""},
+		{"command", key(`{"from": "command", "command": "echo sk-command"}`), all, kept, noHelper, "sk-command", anthropic.Helper, 5 * time.Minute, "Running claude.provider's key command"},
+		{"command's ttlMs", key(`{"from": "command", "command": "echo sk-command", "ttlMs": 2000}`), all, kept, noHelper, "sk-command", anthropic.Helper, 2 * time.Second, ""},
+		{"keychain", key(`{"from": "keychain"}`), all, kept, noHelper, "sk-kept", anthropic.Console, 0, ""},
+		{"keychain's plan token", key(`{"from": "keychain"}`), all, map[string]string{"claude-subscription": "sk-plan"}, noHelper, "sk-plan", anthropic.Plan, 0, ""},
+		{"env", key(`{"from": "env"}`), all, kept, noHelper, "sk-env", anthropic.Console, 0, ""},
+		{"env's plan token", key(`{"from": "env"}`), map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-plan"}, kept, noHelper, "sk-plan", anthropic.Plan, 0, ""},
+		{"-key-helper", key(`{"from": "keychain"}`), all, kept, flag, "sk-flag", anthropic.Helper, 5 * time.Minute, ""},
+	} {
+		said.Reset()
+		spec, p, err := claudeSpecFrom(claudeConfigFile(t, c.key), nil, claude.Claude{Prompt: "p"}, c.helper, keysFrom(c.env, c.kept, noAsk))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if k, ok := p.(anthropic.Key); !ok || k.Value != c.want || k.From != c.from {
+			t.Errorf("%s: provider %+v, want %q", c.name, p, c.want)
+		}
+		if !strings.Contains(said.String(), c.says) {
+			t.Errorf("%s: says %q, want %q", c.name, said.String(), c.says)
+		}
+		if c.ttl == 0 {
+			if len(spec.Renew) != 0 {
+				t.Errorf("%s: renewed %+v", c.name, spec.Renew)
+			}
+			continue
+		}
+		if len(spec.Renew) != 1 || spec.Renew[0].First.Expires.Sub(spec.Renew[0].First.Issued) != c.ttl {
+			t.Errorf("%s: renewed %+v, want for %v", c.name, spec.Renew, c.ttl)
+		}
+	}
+
+	noSettings := t.TempDir()
+	askNaming := func(k credential.Key) (string, error) { return "", errors.New("asked, naming [" + k.Env + "]") }
+	failing := keyHelper{Find: func() (*claude.Helper, error) { return nil, errors.New("settings do not read") }}
+	for _, c := range []struct {
+		name, key string
+		env       map[string]string
+		helper    keyHelper
+		want      string
+	}{
+		{"no apiKeyHelper", key(`{"from": "apiKeyHelper"}`), map[string]string{"CLAUDE_CONFIG_DIR": noSettings, "ANTHROPIC_API_KEY": "sk-env"}, noHelper, filepath.Join(noSettings, "settings.json")},
+		{"settings that do not read", key(`{"from": "apiKeyHelper"}`), map[string]string{"CLAUDE_CONFIG_DIR": settings(`{`)}, noHelper, "settings.json: unexpected end"},
+		{"a bad setting, no ttlMs", key(`{"from": "apiKeyHelper"}`), map[string]string{"CLAUDE_CONFIG_DIR": badTTL}, noHelper, "want milliseconds"},
+		{"a failing command", key(`{"from": "command", "command": "exit 3"}`), all, noHelper, "key command"},
+		{"nothing kept", key(`{"from": "keychain"}`), all, noHelper, "naming []"},
+		{"no variable", key(`{"from": "env"}`), map[string]string{"CLAUDE_CONFIG_DIR": home}, noHelper, "neither"},
+		{"helper not found", `{"provider": {"type": "anthropic"}}`, all, failing, "settings do not read"},
+		{"-key-helper not found", key(`{"from": "env"}`), all, keyHelper{Flag: "x", Find: failing.Find}, "settings do not read"},
+	} {
+		_, _, err := claudeSpecFrom(claudeConfigFile(t, c.key), nil, claude.Claude{Prompt: "p"}, c.helper, keysFrom(c.env, nil, askNaming))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
 	}
 }
 
