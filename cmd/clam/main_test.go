@@ -601,8 +601,11 @@ func TestParseResume(t *testing.T) {
 			t.Errorf("%s: %s, %v; want %s", args, got, err, want)
 		}
 	}
-	if _, _, _, err := parseResume(nil); err == nil {
-		t.Error("no name accepted")
+	for _, args := range []string{"", "-p"} {
+		printing, name, rest, err := parseResume(strings.Fields(args))
+		if err != nil || name != "" || rest != nil || printing != (args == "-p") {
+			t.Errorf("%q: %v %q %q %v; want no name, to choose one", args, printing, name, rest, err)
+		}
 	}
 }
 

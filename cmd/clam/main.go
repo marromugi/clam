@@ -10,7 +10,7 @@
 //	clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
 //	clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
 //	clam antigravity [-model name] [-config file] [-p] [prompt]
-//	clam resume [-p] name [prompt]
+//	clam resume [-p] [name [prompt]]
 //	clam resume name [-- command...]
 //	clam shell -repo owner/name [-ref branch] [-push] [-config file]
 //	clam shell -dir folder [-config file]
@@ -112,7 +112,7 @@ var commands = []command{
 	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone; with neither -repo nor -dir, its workspace starts empty.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
   clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
   clam antigravity [-model name] [-config file] [-p] [prompt]`},
-	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran.", `  clam resume [-p] name [prompt]
+	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran; with no name, choose it from a list in this terminal.", `  clam resume [-p] [name [prompt]]
   clam resume name [-- command...]`},
 	{"shell", "Open a shell in this terminal, in a new sandbox or a kept one, where its agent or command would run; with no option or name, in a new one whose workspace starts empty. It pushes nothing: the sandbox is kept, and with -push the next `clam resume` that ends pushes what the shell left.", `  clam shell -repo owner/name [-ref branch] [-push] [-config file]
   clam shell -dir folder [-config file]

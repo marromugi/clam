@@ -108,7 +108,7 @@ func TestPickerRender(t *testing.T) {
 	p.key(" ")
 	p.key("j")
 	rows := p.render("NAME", []string{"clam-a", "clam-b"}, false)
-	want := []string{"      NAME", "  [x] clam-a", "› [ ] clam-b", pickHint}
+	want := []string{"      NAME", "  [x] clam-a", "› [ ] clam-b", p.hint()}
 	if !reflect.DeepEqual(rows, want) {
 		t.Errorf("%q, want %q", rows, want)
 	}
@@ -147,7 +147,7 @@ func TestPickKeys(t *testing.T) {
 		{" \x03", nil},
 	} {
 		var out strings.Builder
-		got, err := pickKeys(strings.NewReader(c.in), &out, "NAME", lines, false)
+		got, err := pickKeys(strings.NewReader(c.in), &out, newPicker(len(lines)), "NAME", lines, false)
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%q: %v, %v; want %v", c.in, got, err, c.want)
 		}
@@ -155,11 +155,11 @@ func TestPickKeys(t *testing.T) {
 		if n := strings.Count(out.String(), fmt.Sprintf("\x1b[%dF", drawn)); n < 1 {
 			t.Errorf("%q: never drew over the list:\n%q", c.in, out.String())
 		}
-		if !strings.HasSuffix(out.String(), pickHint+"\r\n") {
+		if !strings.HasSuffix(out.String(), newPicker(1).hint()+"\r\n") {
 			t.Errorf("%q: last draw %q, want the list with its hint", c.in, out.String())
 		}
 	}
-	if _, err := pickKeys(strings.NewReader(" j"), io.Discard, "NAME", lines, false); err != io.EOF {
+	if _, err := pickKeys(strings.NewReader(" j"), io.Discard, newPicker(len(lines)), "NAME", lines, false); err != io.EOF {
 		t.Errorf("input ended before enter: %v, want io.EOF", err)
 	}
 }
@@ -223,6 +223,9 @@ func TestNoTerminal(t *testing.T) {
 	}
 	if err := runDelete(nil); err == nil || !strings.Contains(err.Error(), "which sandbox") {
 		t.Errorf("clam delete: %v", err)
+	}
+	if code, err := resume(nil); code != failed || err == nil || !strings.Contains(err.Error(), "which sandbox") {
+		t.Errorf("clam resume: %d, %v", code, err)
 	}
 	if _, err := shell(nil); err == nil || !strings.Contains(err.Error(), "`clam run` runs a command") {
 		t.Errorf("clam shell: %v", err)
@@ -347,7 +350,7 @@ func TestNoColoursOutOfTerminal(t *testing.T) {
 			t.Errorf("%s: %q, want the table without colours", name, out)
 		}
 	}
-	if color, width := pickerLooks(w, func(string) string { return "" }); color || width != 0 {
+	if color, width := pickerLooks(w, func(string) string { return "" }, false); color || width != 0 {
 		t.Errorf("picker on a pipe: colour %v, width %d; want neither", color, width)
 	}
 }
@@ -385,5 +388,52 @@ func TestKeptRowsTie(t *testing.T) {
 	rows := keptRows([]sandbox.Kept{{Name: "clam-b", Record: same}, {Name: "clam-a", Record: same}})
 	if rows[0].name != "clam-a" || rows[1].name != "clam-b" {
 		t.Errorf("same time: %s, %s; want by name", rows[0].name, rows[1].name)
+	}
+}
+
+// A picker for one: space and a choose nothing, enter takes the cursor's line,
+// and the hint and lines have no boxes.
+func TestPickerOne(t *testing.T) {
+	p := newPicker(3)
+	p.one, p.action = true, "resume"
+	for _, k := range []string{" ", "a", "x", "j"} {
+		p.key(k)
+	}
+	if done, _ := p.key("\r"); !done || !reflect.DeepEqual(p.picked(), []int{1}) {
+		t.Errorf("picked %v, want the cursor's line alone", p.picked())
+	}
+	rows := p.render("NAME", []string{"clam-a", "clam-b", "clam-c"}, false)
+	want := []string{"  NAME", "  clam-a", "› clam-b", "  clam-c", "↑/↓ move · enter resume · q cancel"}
+	if !reflect.DeepEqual(rows, want) {
+		t.Errorf("%q, want %q", rows, want)
+	}
+	got, err := pickKeys(strings.NewReader("jj \r"), io.Discard, p, "NAME", []string{"a", "b", "c"}, false)
+	if err != nil || !reflect.DeepEqual(got, []int{0}) {
+		t.Errorf("down twice from b, space, enter: %v, %v; want a, by the wrap", got, err)
+	}
+}
+
+func TestChooseOne(t *testing.T) {
+	var out strings.Builder
+	before := say
+	t.Cleanup(func() { say = before })
+	say = &status{w: &out}
+	choose := func(picked []int) func(string, []string) ([]int, error) {
+		return func(string, []string) ([]int, error) { return picked, nil }
+	}
+	// newest first: clam-00000002, clam-00000003, clam-00000001
+	if name, err := chooseOne(keptForTable, 0, false, choose([]int{1})); err != nil || name != "clam-00000003" {
+		t.Errorf("chose the second row: %q, %v; want clam-00000003", name, err)
+	}
+	if name, err := chooseOne(keptForTable, 0, false, choose(nil)); err != nil || name != "" || !strings.Contains(out.String(), "Nothing resumed") {
+		t.Errorf("cancelled: %q, %v, said %q", name, err, out.String())
+	}
+	out.Reset()
+	if name, err := chooseOne(nil, 0, false, func(string, []string) ([]int, error) { t.Error("chose from none"); return nil, nil }); err != nil || name != "" || !strings.Contains(out.String(), "No kept sandboxes") {
+		t.Errorf("none kept: %q, %v, said %q", name, err, out.String())
+	}
+	broken := errors.New("broken")
+	if _, err := chooseOne(keptForTable, 0, false, func(string, []string) ([]int, error) { return nil, broken }); err != broken {
+		t.Errorf("choosing failed: %v", err)
 	}
 }
