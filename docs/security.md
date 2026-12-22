@@ -25,9 +25,9 @@ A credential's value lives only on the host and in the gateway VM. The host gets
 
 - **Fixed**: clam's environment, else the macOS keychain. Never renewed.
 - **OAuth** for MCP servers (`host/mcp/oauth`): tokens in the keychain, refreshed with the refresh token, else authorized again in the browser. One clam process refreshes at a time.
-- **A command on this Mac**: Claude Code's `apiKeyHelper` or a gateway's token command, run again every TTL, and `git credential fill`, renewed ahead of the expiry the helper gives.
+- **A command on this Mac**: Claude Code's `apiKeyHelper`, the command of clam.json's `claude.provider.key`, or a gateway's token command, run again every TTL, and `git credential fill`, renewed ahead of the expiry the helper gives.
 
-While a sandbox runs, one renewer per sandbox keeps each renewed credential current and sends each new value to the gateway, which records it before using it. Credentials renewed on a 401 carry `holdSeconds`: 240 for OAuth and `git-credential`, since either may wait on the browser. The Claude API key from `apiKeyHelper` is not held; a 401 reaches Claude Code, and the key is replaced within its TTL.
+While a sandbox runs, one renewer per sandbox keeps each renewed credential current and sends each new value to the gateway, which records it before using it. Credentials renewed on a 401 carry `holdSeconds`: 240 for OAuth and `git-credential`, since either may wait on the browser. The Claude API key from `apiKeyHelper` or `claude.provider.key`'s command is not held; a 401 reaches Claude Code, and the key is replaced within its TTL.
 
 ## Private addresses
 

@@ -184,6 +184,9 @@ func configSchemaOf() obj {
 		"gatewayToken.from":            {"enum": gatewayTokenFrom},
 		"gatewayToken.command":         {"minLength": 1},
 		"gatewayToken.ttlMs":           {"minimum": 0, "maximum": maxTTLMs},
+		"providerKey.from":             {"enum": providerKeyFrom},
+		"providerKey.command":          {"minLength": 1},
+		"providerKey.ttlMs":            {"minimum": 0, "maximum": maxTTLMs},
 	} {
 		fields[k] = v
 	}
@@ -203,6 +206,16 @@ func configSchemaOf() obj {
 		"repoToken":         {"oneOf": []any{obj{"required": []string{"fromEnv"}}, obj{"required": []string{"from"}}}},
 		"anthropicProvider": {"required": []string{"type"}},
 		"gatewayProvider":   {"required": []string{"type", "baseUrl", "token"}},
+		// A key from a command names it; ttlMs goes with a command's key only.
+		"providerKey": {
+			"required": []string{"from"},
+			"if":       obj{"properties": obj{"from": obj{"const": "command"}}},
+			"then":     obj{"required": []string{"command"}},
+			"dependencies": obj{
+				"command": obj{"properties": obj{"from": obj{"const": "command"}}},
+				"ttlMs":   obj{"properties": obj{"from": obj{"enum": []string{"apiKeyHelper", "command"}}}},
+			},
+		},
 		// command and ttlMs go with a token from a command only.
 		"gatewayToken": {
 			"oneOf": []any{obj{"required": []string{"fromEnv"}}, obj{"required": []string{"from"}}},
