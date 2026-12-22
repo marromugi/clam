@@ -502,7 +502,7 @@ func TestHelp(t *testing.T) {
 		"login -h":         "clam login mcp server",
 		"login mcp -h":     "-config",
 		"help logout":      "clam logout mcp",
-		"approve -h":       "-repo",
+		"approve -h":       "clam.json to approve",
 	} {
 		var stdout, stderr bytes.Buffer
 		code := cli(strings.Fields(args), &stdout, &stderr)

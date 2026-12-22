@@ -326,6 +326,17 @@ func TestApproverConfig(t *testing.T) {
 	if err := readJSON(bytes.NewReader(cf.raw), &c); err != nil || c.Image != "team" || c.MemoryMiB != 8192 {
 		t.Errorf("%s, %v; want the team's image and the user's memory", cf.raw, err)
 	}
+	// A user's file that does not read stops the start, naming it.
+	user := useUserConfig(t, `{"memoryMB": 1}`)
+	if _, err := a.config(path); err == nil || !strings.HasPrefix(err.Error(), user+": ") {
+		t.Errorf("%v; want it to name %s", err, user)
+	}
+	// clam.json not approved is said first, whatever the user's file holds.
+	other := writeConfig(t, `{"image": "other"}`)
+	a.ask = nil
+	if _, err := a.config(other); !errors.Is(err, errNotApproved) {
+		t.Errorf("%v; want not approved", err)
+	}
 }
 
 // With neither file there is no config.
