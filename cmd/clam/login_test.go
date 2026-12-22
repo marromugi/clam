@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -648,5 +649,93 @@ func TestLoginGateway(t *testing.T) {
 	}
 	if err := logout(context.Background(), "provider", []string{"claude", "-config", command}, fakeKeyring(nil, memStore{}, nil)); err == nil {
 		t.Error("logout of a command's token: taken")
+	}
+}
+
+var standingsForTable = []standing{
+	{"provider", "claude", ready, "keychain anthropic"},
+	{"mcp", "docs", missing, "export DOCS_TOKEN=…, or clam login mcp docs"},
+	{"credential", "a-long-name", missing, "the keychain did not read: locked"},
+	{"tool", "gcloud", notChecked, "gcloud's sign-in; `clam login tool gcloud` runs it"},
+}
+
+// Coloured or not, the status table's columns line up, colours add nothing
+// but escape sequences, and each state has its colour.
+func TestStandingTable(t *testing.T) {
+	plainHeader, plain := standingTable(standingsForTable, false)
+	header, lines := standingTable(standingsForTable, true)
+	if strings.Contains(plainHeader+strings.Join(plain, ""), "\x1b") {
+		t.Errorf("colours without color:\n%s\n%s", plainHeader, strings.Join(plain, "\n"))
+	}
+	if got := sequence.ReplaceAllString(header, ""); got != plainHeader {
+		t.Errorf("coloured header %q, want %q", got, plainHeader)
+	}
+	columns := []string{"NAME", "STATE", "FROM"}
+	for i, line := range lines {
+		if got := sequence.ReplaceAllString(line, ""); got != plain[i] {
+			t.Errorf("coloured line %q, want %q", got, plain[i])
+		}
+		r := []rune(plain[i])
+		for _, col := range columns {
+			at := strings.Index(plainHeader, col)
+			if len(r) <= at || r[at-1] != ' ' || r[at] == ' ' {
+				t.Errorf("%s not at column %d in %q", col, at, plain[i])
+			}
+		}
+	}
+	for i, want := range [][]string{
+		{paint(bold+";36", "claude"), paint(green, ready), paint(dim, "keychain anthropic")},
+		{paint(red, missing), paint(cyan, "export DOCS_TOKEN=…, or clam login mcp docs")},
+		{paint(red, missing), "  the keychain did not read: locked"},
+		{paint(yellow, notChecked), "  gcloud's sign-in; " + paint(cyan, "`clam login tool gcloud`") + " runs it"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(lines[i], w) {
+				t.Errorf("line %d: %q, want %q in it", i, lines[i], w)
+			}
+		}
+	}
+	if !strings.HasPrefix(header, paint(bold, "KIND")) {
+		t.Errorf("header %q, want it bold", header)
+	}
+}
+
+func TestApprovalHeadColours(t *testing.T) {
+	for _, c := range []struct {
+		head        approvalHead
+		plain, want string
+	}{
+		{approvalHead{}, "clam.json: none", paint(dim, "none")},
+		{approvalHead{path: "/a/clam.json", ok: true, state: "approved"}, "clam.json: /a/clam.json (approved)", paint(green, "approved")},
+		{approvalHead{path: "/a/clam.json", state: "not approved", fix: "clam approve -config /a/clam.json"},
+			"clam.json: /a/clam.json (not approved: clam approve -config /a/clam.json)",
+			paint(red, "not approved") + ": " + paint(cyan, "clam approve -config /a/clam.json")},
+	} {
+		if got := c.head.line(false); got != c.plain {
+			t.Errorf("plain %q, want %q", got, c.plain)
+		}
+		got := c.head.line(true)
+		if sequence.ReplaceAllString(got, "") != c.plain || !strings.Contains(got, c.want) {
+			t.Errorf("coloured %q, want %q in it and %q under the colours", got, c.want, c.plain)
+		}
+	}
+}
+
+// `clam login status` into a pipe is plain text, as before colours.
+func TestLoginStatusNoColoursOutOfTerminal(t *testing.T) {
+	useApprovals(t)
+	path := writeConfig(t, teamConfig)
+	k := fakeKeyring(map[string]string{"TERM": "xterm-256color"}, memStore{"anthropic": "sk"}, nil)
+	k.helper = func() (*claude.Helper, error) { return nil, nil }
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	runLoginStatus([]string{"-config", path}, w, k)
+	w.Close()
+	piped, _ := io.ReadAll(r)
+	if strings.Contains(string(piped), "\x1b") || !strings.Contains(string(piped), "KIND") || !strings.Contains(string(piped), "keychain anthropic") {
+		t.Errorf("%q, want the table without colours", piped)
 	}
 }

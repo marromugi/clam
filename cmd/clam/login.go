@@ -10,8 +10,8 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"clam/host/credential"
 	"clam/host/harness/claude"
@@ -665,11 +665,12 @@ func runLoginStatus(args []string, stdout io.Writer, k keyring) error {
 	if err != nil {
 		return err
 	}
-	head, err := approvalLine(path)
+	head, err := approvalOfPath(path)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, head)
+	color := colorful(stdout, k.getenv)
+	fmt.Fprintln(stdout, head.line(color))
 	rows, err := standings(c, l.repo, harness, k)
 	if err != nil {
 		return err
@@ -678,17 +679,15 @@ func runLoginStatus(args []string, stdout io.Writer, k keyring) error {
 		fmt.Fprintln(stdout, "No credentials needed.")
 		return nil
 	}
-	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "\nKIND\tNAME\tSTATE\tFROM, OR WHAT GETS IT")
+	header, lines := standingTable(rows, color)
+	if _, err := fmt.Fprintln(stdout, "\n"+header+"\n"+strings.Join(lines, "\n")); err != nil {
+		return err
+	}
 	short := 0
 	for _, r := range rows {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.kind, r.name, r.state, r.note)
 		if r.state == missing {
 			short++
 		}
-	}
-	if err := w.Flush(); err != nil {
-		return err
 	}
 	if short > 0 {
 		return fmt.Errorf("%d %w", short, errMissing)
@@ -696,35 +695,126 @@ func runLoginStatus(args []string, stdout io.Writer, k keyring) error {
 	return nil
 }
 
-// approvalLine is the first line of `clam login status`: the config read and
-// how it stands against what was approved.
+// standingHeader is the header of `clam login status`'s table, cell by cell.
+var standingHeader = []string{"KIND", "NAME", "STATE", "FROM, OR WHAT GETS IT"}
+
+// standingTable lays rows out under standingHeader, coloured when color is
+// set: a ready state green, a missing one red, one not checked yellow.
+func standingTable(rows []standing, color bool) (header string, lines []string) {
+	widths := make([]int, len(standingHeader)-1)
+	for i := range widths {
+		widths[i] = utf8.RuneCountInString(standingHeader[i])
+	}
+	for _, r := range rows {
+		for i, c := range []string{r.kind, r.name, r.state} {
+			widths[i] = max(widths[i], utf8.RuneCountInString(c))
+		}
+	}
+	const gap = 2
+	tint := func(code, text string) string {
+		if !color {
+			return text
+		}
+		return paint(code, text)
+	}
+	pad := func(text, painted string, w int) string {
+		return painted + strings.Repeat(" ", w-utf8.RuneCountInString(text)+gap)
+	}
+	var h strings.Builder
+	for i, c := range standingHeader {
+		if i == len(widths) {
+			h.WriteString(tint(bold, c))
+		} else {
+			h.WriteString(pad(c, tint(bold, c), widths[i]))
+		}
+	}
+	for _, r := range rows {
+		var b strings.Builder
+		b.WriteString(pad(r.kind, r.kind, widths[0]))
+		b.WriteString(pad(r.name, tint(bold+";36", r.name), widths[1]))
+		note := r.note
+		switch r.state {
+		case ready:
+			b.WriteString(pad(r.state, tint(green, r.state), widths[2]))
+			note = tint(dim, note)
+		case missing:
+			b.WriteString(pad(r.state, tint(red, r.state), widths[2]))
+			if strings.HasPrefix(note, "clam ") || strings.HasPrefix(note, "export ") {
+				note = tint(cyan, note)
+			}
+		default:
+			b.WriteString(pad(r.state, tint(yellow, r.state), widths[2]))
+			if color {
+				note = quoted.ReplaceAllStringFunc(note, func(q string) string { return paint(cyan, q) })
+			}
+		}
+		lines = append(lines, strings.TrimRight(b.String()+note, " "))
+	}
+	return h.String(), lines
+}
+
+// approvalHead is how the config `clam login status` reads stands against
+// what was approved.
+type approvalHead struct {
+	path  string // "" when there is no clam.json
+	ok    bool   // approved
+	state string // what is said of it in brackets, the command that fixes it aside
+	fix   string // the command that approves it, "" when it is approved
+}
+
+// line is the first line of `clam login status`, coloured when color is set.
+func (a approvalHead) line(color bool) string {
+	tint := func(code, text string) string {
+		if !color {
+			return text
+		}
+		return paint(code, text)
+	}
+	label := tint(bold, "clam.json:") + " "
+	if a.path == "" {
+		return label + tint(dim, "none")
+	}
+	if a.ok {
+		return label + tint(bold+";36", a.path) + " (" + tint(green, a.state) + ")"
+	}
+	return label + tint(bold+";36", a.path) + " (" + tint(red, a.state) + ": " + tint(cyan, a.fix) + ")"
+}
+
+// approvalLine is the first line of `clam login status`, without colours.
 func approvalLine(path string) (string, error) {
+	a, err := approvalOfPath(path)
+	return a.line(false), err
+}
+
+// approvalOfPath says how the config at path stands against what was approved.
+func approvalOfPath(path string) (approvalHead, error) {
 	if path == "" {
-		return "clam.json: none", nil
+		return approvalHead{}, nil
 	}
 	e, err := readEffective(path)
 	if err != nil {
-		return "", err
+		return approvalHead{}, err
 	}
 	s, err := approvalStore()
 	if err != nil {
-		return "", err
+		return approvalHead{}, err
 	}
 	state, _, unread, err := approvalOf(s, e)
 	if err != nil {
-		return "", err
+		return approvalHead{}, err
 	}
-	path = e.path
-	retry := "clam approve -config " + shellQuote(path)
+	a := approvalHead{path: e.path, fix: "clam approve -config " + shellQuote(e.path)}
 	switch state {
 	case approved, approvedElsewhere:
-		return "clam.json: " + path + " (approved)", nil
+		a.ok, a.state, a.fix = true, "approved", ""
 	case changed:
-		return "clam.json: " + path + " (changed since it was approved: " + retry + ")", nil
+		a.state = "changed since it was approved"
 	case unreadable:
-		return "clam.json: " + path + " (its record of approval does not read, " + unread.Error() + ": " + retry + ")", nil
+		a.state = "its record of approval does not read, " + unread.Error()
+	default:
+		a.state = "not approved"
 	}
-	return "clam.json: " + path + " (not approved: " + retry + ")", nil
+	return a, nil
 }
 
 // standings are the credentials c needs for harness, and for -repo repo when
