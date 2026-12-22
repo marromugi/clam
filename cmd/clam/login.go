@@ -984,6 +984,9 @@ func parseConfig(raw []byte) (config, error) {
 	if err := checkCredentials(c); err != nil {
 		return c, err
 	}
+	if err := c.Claude.check(); err != nil {
+		return c, fmt.Errorf("claude: %w", err)
+	}
 	if err := c.Repo.apply(&gitrepo.Repo{}); err != nil {
 		return c, fmt.Errorf("repo: %w", err)
 	}

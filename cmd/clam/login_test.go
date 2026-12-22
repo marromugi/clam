@@ -734,6 +734,11 @@ func TestLoginKeyFrom(t *testing.T) {
 	if got := status(keychain, k); !strings.Contains(got, "provider claude ready keychain anthropic") {
 		t.Errorf("status: %s", got)
 	}
+	for _, bad := range []string{`{"from": "vault"}`, `{"from": "keychain", "ttlMs": 5}`} {
+		if err := run(login, key(bad), k); err == nil || !strings.Contains(err.Error(), "claude: provider: key") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
 	said.Reset()
 	if err := run(logout, keychain, k); err != nil || len(kept) != 0 {
 		t.Errorf("logout: kept %q, %v", kept, err)
