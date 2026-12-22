@@ -44,7 +44,7 @@ var jsonBlock = regexp.MustCompile("(?s)```json\n(.*?)```")
 func TestSchemaExamples(t *testing.T) {
 	config := compileSchema(t, "schema/clam.schema.json")
 	n := 0
-	for _, doc := range []string{"../../README.md", "../../docs/config.md"} {
+	for _, doc := range []string{"../../README.md", "../../docs/configuration.md", "../../docs/agents.md"} {
 		b, err := os.ReadFile(doc)
 		if err != nil {
 			t.Fatal(err)

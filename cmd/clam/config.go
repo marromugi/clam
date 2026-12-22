@@ -107,8 +107,7 @@ type unkeyed struct {
 
 // credentialKey is where the value of c, a credential of clam.json with no
 // fromEnv, is kept: under its name and host, apart by spaces as repositories'
-// are (docs/credential-sources.md), so one of the same name for another host
-// never gets it.
+// are, so one of the same name for another host never gets it.
 func credentialKey(c policy.Credential) credential.Key {
 	return credential.Key{What: "the value of the credential " + c.Name + " for " + c.Host, Name: "credential " + c.Name + " " + c.Host}
 }
