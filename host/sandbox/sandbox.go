@@ -305,6 +305,10 @@ type Sandbox struct {
 	lock           *os.File
 	audit          *hostaudit.Recorder // open once the run's start is kept
 	auditDone      chan struct{}       // closed once KeepAudit returns
+	steps          []audit.Step        // kept once audit is open
+
+	initMu   sync.Mutex
+	initKept map[string]int // lines of each VM's init.log kept
 }
 
 // auditOpenWait bounds how long Start waits for the gateway's audit stream.
@@ -319,16 +323,22 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	if spec.AuditPath == "" {
 		return nil, audit.ErrNoRecorder
 	}
+	s := &Sandbox{initKept: map[string]int{}}
 	if spec.CheckImage != nil {
-		labels, err := b.ImageLabels(ctx, spec.Image)
+		err := s.step(ctx, "check the image", func() error {
+			labels, err := b.ImageLabels(ctx, spec.Image)
+			if err != nil {
+				return fmt.Errorf("image %s: its labels could not be read: %w", spec.Image, err)
+			}
+			if err := spec.CheckImage(labels); err != nil {
+				return fmt.Errorf("image %s: %w", spec.Image, err)
+			}
+			return nil
+		})
 		if err != nil {
-			return nil, fmt.Errorf("image %s: its labels could not be read: %w", spec.Image, err)
-		}
-		if err := spec.CheckImage(labels); err != nil {
-			return nil, fmt.Errorf("image %s: %w", spec.Image, err)
+			return nil, err
 		}
 	}
-	s := &Sandbox{}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, s.Stop())
@@ -365,22 +375,35 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 		return nil, fmt.Errorf("audit record: %w", err)
 	}
 	s.audit = rec
+	for _, st := range s.steps {
+		s.keep(ctx, audit.Entry{Step: &st})
+	}
+	s.steps = nil
 	var copied string
 	if spec.Workspace != "" {
 		copied = filepath.Join(s.dir, "workspace")
-		if err := workspace.Copy(spec.Workspace, copied); err != nil {
-			return nil, fmt.Errorf("copy %s: %w", spec.Workspace, err)
-		}
 		defer os.RemoveAll(copied)
+		err := s.step(ctx, "copy the workspace", func() error {
+			if err := workspace.Copy(spec.Workspace, copied); err != nil {
+				return fmt.Errorf("copy %s: %w", spec.Workspace, err)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	s.Gateway, err = s.startVM(ctx, b, backend.Spec{Name: name + "-gateway", Image: spec.Image, Network: backend.Outbound},
-		"exec /clam/gateway-init /clam/gateway.json",
-		files{"gateway-init": binary(spec.GatewayInit), "gateway.json": data(gateway), "ca.pem": contents(certPEM), "ca-key.pem": secret(keyPEM)}, nil)
+	err = s.step(ctx, "start the gateway VM", func() (err error) {
+		s.Gateway, err = s.startVM(ctx, b, backend.Spec{Name: name + "-gateway", Image: spec.Image, Network: backend.Outbound},
+			"exec /clam/gateway-init /clam/gateway.json",
+			files{"gateway-init": binary(spec.GatewayInit), "gateway.json": data(gateway), "ca.pem": contents(certPEM), "ca-key.pem": secret(keyPEM)}, nil)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gatewayReady(ctx); err != nil {
+	if err := s.step(ctx, "wait for the gateway", func() error { return s.gatewayReady(ctx) }); err != nil {
 		return nil, err
 	}
 	// The gateway lets nothing out, grants and secrets included, until it
@@ -393,27 +416,39 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 		defer close(s.auditDone)
 		KeepAudit(auditing, s.Gateway.Dial, rec, open)
 	}()
-	select {
-	case <-open:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-time.After(auditOpenWait):
-		return nil, errors.New("gateway VM: no audit stream")
+	err = s.step(ctx, "open the audit stream", func() error {
+		select {
+		case <-open:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(auditOpenWait):
+			return errors.New("gateway VM: no audit stream")
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
-	if g := spec.Grant; len(g.URLs)+len(g.Hosts) > 0 {
-		g.Sender = AgentSender
-		refused, err := Allow(ctx, s.Gateway, g)
-		if err != nil {
-			return nil, err
+	err = s.step(ctx, "give the gateway grants and credentials", func() error {
+		if g := spec.Grant; len(g.URLs)+len(g.Hosts) > 0 {
+			g.Sender = AgentSender
+			refused, err := Allow(ctx, s.Gateway, g)
+			if err != nil {
+				return err
+			}
+			for what, why := range refused {
+				return fmt.Errorf("allow %s: %s", what, why)
+			}
 		}
-		for what, why := range refused {
-			return nil, fmt.Errorf("allow %s: %s", what, why)
+		for _, secret := range spec.Secrets {
+			if err := GiveSecret(ctx, s.Gateway, secret); err != nil {
+				return err
+			}
 		}
-	}
-	for _, secret := range spec.Secrets {
-		if err := GiveSecret(ctx, s.Gateway, secret); err != nil {
-			return nil, err
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// A new volume has an empty lost+found.
@@ -433,10 +468,13 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 	for _, m := range spec.Servers {
 		memory += m.MemoryMiB
 	}
-	s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: memory,
-		Mounts: []backend.Mount{{Volume: name + workspaceVolume, Path: Workspace}, {Volume: name + homeVolume, Path: homes}}},
-		cmd, agentFiles,
-		map[string]string{workspaceCopy: copied, "/clam-setup": spec.SetupFiles})
+	err = s.step(ctx, "start the agent VM", func() (err error) {
+		s.Agent, err = s.startVM(ctx, b, backend.Spec{Name: name + "-agent", Image: spec.Image, Network: backend.NoNetwork, MemoryMiB: memory,
+			Mounts: []backend.Mount{{Volume: name + workspaceVolume, Path: Workspace}, {Volume: name + homeVolume, Path: homes}}},
+			cmd, agentFiles,
+			map[string]string{workspaceCopy: copied, "/clam-setup": spec.SetupFiles})
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -465,6 +503,51 @@ func Start(ctx context.Context, b backend.Backend, spec Spec) (_ *Sandbox, err e
 		spec.Terminal(st.Conn)
 	})
 	return s, nil
+}
+
+// step does what the step name of the start does, and keeps how long it took.
+func (s *Sandbox) step(ctx context.Context, name string, do func() error) error {
+	began := time.Now()
+	err := do()
+	st := audit.Step{Name: name, Millis: time.Since(began).Milliseconds()}
+	if err != nil {
+		st.Error = err.Error()
+	}
+	if s.audit == nil {
+		s.steps = append(s.steps, st)
+	} else {
+		s.keep(ctx, audit.Entry{Step: &st})
+	}
+	return err
+}
+
+// keep records e, which tells how the sandbox ran and not what it let out:
+// one not kept is told of, and stops nothing.
+func (s *Sandbox) keep(ctx context.Context, e audit.Entry) {
+	if _, err := s.audit.Record(ctx, e); err != nil {
+		log.Printf("clam: audit record: %v", err)
+	}
+}
+
+// keepInit keeps the whole lines of vm's init.log, as copied in l, that are
+// not kept yet.
+func (s *Sandbox) keepInit(ctx context.Context, vm string, l guestLog) {
+	b, _ := l.read("init.log")
+	b = b[:bytes.LastIndexByte(b, '\n')+1]
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
+	lines := bytes.SplitAfter(b, []byte("\n"))
+	for _, line := range lines[min(s.initKept[vm], len(lines)):] {
+		if len(line) == 0 {
+			continue
+		}
+		var n initNote
+		if json.Unmarshal(line, &n) != nil {
+			n = initNote{Name: "init.log", Detail: string(bytes.TrimSpace(line))}
+		}
+		s.keep(ctx, audit.Entry{Init: &audit.Init{VM: vm, Name: n.Name, OK: n.OK, Detail: n.Detail}})
+		s.initKept[vm]++
+	}
 }
 
 // files are what a VM gets in /clam, each written below a host folder first.
@@ -603,6 +686,7 @@ func (s *Sandbox) gatewayReady(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	err := s.watch(ctx, s.Gateway, func(l guestLog) (bool, error) {
+		s.keepInit(ctx, "gateway", l)
 		if failed := l.failed(); len(failed) > 0 {
 			return false, errors.New(strings.Join(failed, "; "))
 		}
@@ -620,6 +704,7 @@ func (s *Sandbox) gatewayReady(ctx context.Context) error {
 func (s *Sandbox) Wait(ctx context.Context, out io.Writer) (code int, err error) {
 	written, done := 0, false
 	err = s.watch(ctx, s.Agent, func(l guestLog) (bool, error) {
+		s.keepInit(ctx, "agent", l)
 		if b, ok := l.read("agent.log"); ok && len(b) > written {
 			if _, err := out.Write(b[written:]); err != nil {
 				return false, err

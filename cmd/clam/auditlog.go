@@ -87,6 +87,23 @@ func describe(e audit.Entry) string {
 			s += fmt.Sprintf(" [refused %s: %s]", what, why)
 		}
 		return s
+	case e.Step != nil:
+		s := head + fmt.Sprintf("step %s in %s", e.Step.Name, time.Duration(e.Step.Millis)*time.Millisecond)
+		if e.Step.Error != "" {
+			s += ": " + e.Step.Error
+		}
+		return s
+	case e.Init != nil:
+		i := e.Init
+		verdict := "ok"
+		if !i.OK {
+			verdict = "failed"
+		}
+		s := head + fmt.Sprintf("%s VM: %s %s", i.VM, i.Name, verdict)
+		if i.Detail != "" {
+			s += ": " + i.Detail
+		}
+		return s
 	case e.Decision != nil:
 		return head + describeDecision(e.Decision)
 	case e.Result != nil:
