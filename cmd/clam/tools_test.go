@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"clam/host/credential"
 )
 
 func TestConfigTools(t *testing.T) {
@@ -43,15 +46,16 @@ func TestConfigTools(t *testing.T) {
 	}
 }
 
-// gcloud takes the account, project and token of the gcloud it finds first in
-// PATH, and asks no key.
+// gcloud takes the account and project pinned in the keychain, and its token
+// from the gcloud it finds first in PATH, whichever account is active there;
+// it asks for nothing.
 func TestConfigGcloud(t *testing.T) {
 	dir := t.TempDir()
 	fake := `#!/bin/sh
 case "$*" in
-"config get account") echo me@example.com ;;
-"config get project") echo made-up-proj ;;
-"auth print-access-token") echo ya29.made-up ;;
+"config get account") echo other@example.com ;;
+"config get project") echo other-proj ;;
+"auth print-access-token --account Me@Example.com") echo ya29.made-up ;;
 *) exit 2 ;;
 esac
 `
@@ -63,12 +67,24 @@ esac
 	if err := os.WriteFile(path, []byte(`{"image": "i", "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, nil, noAsk))
+	pinned := map[string]string{"gcloud": `{"account":"Me@Example.com","project":"made-up-proj"}`}
+	asked := func(k credential.Key) (string, error) {
+		t.Errorf("asked for %s", k.What)
+		return "", errors.New("asked")
+	}
+	spec, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, pinned, asked))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if spec.CheckImage == nil || spec.GoogleCloud == nil || spec.GoogleCloud.Email != "me@example.com" || spec.GoogleCloud.Project != "made-up-proj" {
 		t.Errorf("check %v, google cloud %+v", spec.CheckImage != nil, spec.GoogleCloud)
+	}
+	lines, err := about(options{verb: "run", dir: dir}, spec, fileOf(t, path), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(lines, aboutLine{label: "gcloud", value: "me@example.com · made-up-proj", code: yellow}) {
+		t.Errorf("start lines %+v lack the pinned account", lines)
 	}
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Value != "ya29.made-up" || spec.Secrets[0].Credential != "clam-gcloud-storage" {
 		t.Errorf("secrets %+v", spec.Secrets)
@@ -82,8 +98,11 @@ esac
 	if err := spec.Validate(); err != nil {
 		t.Error(err)
 	}
+	if _, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, nil, asked)); err == nil || !strings.HasSuffix(err.Error(), ": tool gcloud: no gcloud account is pinned on this Mac: `clam login tool gcloud` pins gcloud's active account and project") {
+		t.Errorf("no pin: %v", err)
+	}
 	t.Setenv("PATH", t.TempDir())
-	if _, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, nil, noAsk)); err == nil || !strings.HasSuffix(err.Error(), `: tool gcloud: gcloud config get account: exec: "gcloud": executable file not found in $PATH`) {
+	if _, _, err := configSpec(fileOf(t, path), "", nil, keysFrom(nil, pinned, asked)); err == nil || !strings.Contains(err.Error(), `: tool gcloud: gcloud auth print-access-token --account Me@Example.com: exec: "gcloud": executable file not found in $PATH`) {
 		t.Errorf("no gcloud: %v", err)
 	}
 }

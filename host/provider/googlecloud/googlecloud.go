@@ -1,4 +1,4 @@
-// Package googlecloud lets a sandbox's agent call Google Cloud's APIs as the
+// Package googlecloud lets a sandbox's agent call Google Cloud's APIs as an
 // account of the gcloud on this machine, with a token that stays in the
 // gateway VM and that the host renews.
 package googlecloud
@@ -6,6 +6,7 @@ package googlecloud
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -35,39 +36,106 @@ const Every = 2 * time.Minute
 // every is how often Apply's keep renews: Every, but in tests.
 var every = Every
 
-// Gcloud is the account command, a gcloud, is logged in to, and its project.
-func Gcloud(ctx context.Context, command string) (Account, error) {
-	run := func(ctx context.Context, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		var out, errOut bytes.Buffer
-		cmd := exec.CommandContext(ctx, command, args...)
-		cmd.Stdout, cmd.Stderr = &out, &errOut
-		if err := cmd.Run(); err != nil {
-			if said := strings.TrimSpace(errOut.String()); said != "" {
-				err = fmt.Errorf("%w: %.300s", err, said)
-			}
-			return "", fmt.Errorf("%s %s: %w", command, strings.Join(args, " "), err)
+// Gcloud is a gcloud command on this machine.
+type Gcloud string
+
+// run runs g with args and returns what it printed, trimmed.
+func (g Gcloud) run(ctx context.Context, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	cmd := exec.CommandContext(ctx, string(g), args...)
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		if said := strings.TrimSpace(errOut.String()); said != "" {
+			err = fmt.Errorf("%w: %.300s", err, said)
 		}
-		return strings.TrimSpace(out.String()), nil
+		return "", fmt.Errorf("%s %s: %w", g, strings.Join(args, " "), err)
 	}
-	a := Account{Token: func(ctx context.Context) (string, error) { return run(ctx, "auth", "print-access-token") }}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// Pin is the account and project a sandbox's gcloud uses, whichever is
+// gcloud's active one when it starts.
+type Pin struct {
+	// Account is as gcloud gives it.
+	Account string `json:"account"`
+	Project string `json:"project"`
+}
+
+// ParsePin reads a Pin exactly as Pin.String writes it, of an account and
+// project Apply takes.
+func ParsePin(s string) (Pin, error) {
+	var p Pin
+	if err := json.Unmarshal([]byte(s), &p); err != nil {
+		return Pin{}, fmt.Errorf("not a gcloud account and project: %w", err)
+	}
+	if p.String() != s {
+		return Pin{}, errors.New("not a gcloud account and project as clam writes one")
+	}
+	if err := (Account{Email: strings.ToLower(p.Account), Project: p.Project}).agent().Validate(); err != nil {
+		return Pin{}, err
+	}
+	return p, nil
+}
+
+func (p Pin) String() string {
+	b, err := json.Marshal(p)
+	if err != nil {
+		panic(err) // two strings always marshal
+	}
+	return string(b)
+}
+
+// Active is g's active account and project.
+func (g Gcloud) Active(ctx context.Context) (Pin, error) {
+	var p Pin
 	var err error
-	if a.Email, err = run(ctx, "config", "get", "account"); err != nil {
-		return Account{}, err
+	if p.Account, err = g.run(ctx, "config", "get", "account"); err != nil {
+		return Pin{}, err
 	}
-	// Google's addresses are the same in any case.
-	a.Email = strings.ToLower(a.Email)
-	if a.Project, err = run(ctx, "config", "get", "project"); err != nil {
-		return Account{}, err
+	if p.Project, err = g.run(ctx, "config", "get", "project"); err != nil {
+		return Pin{}, err
 	}
 	switch {
-	case a.Email == "":
-		return Account{}, fmt.Errorf("%s is logged in to no account: run gcloud auth login", command)
-	case a.Project == "":
-		return Account{}, fmt.Errorf("%s has no project: run gcloud config set project <id>", command)
+	case p.Account == "":
+		return Pin{}, fmt.Errorf("%s is logged in to no account: run gcloud auth login", g)
+	case p.Project == "":
+		return Pin{}, fmt.Errorf("%s has no project: run gcloud config set project <id>", g)
 	}
-	return a, nil
+	return p, nil
+}
+
+// First is a's next token, once a and it are ones Apply takes.
+func (a Account) First(ctx context.Context) (string, error) {
+	if err := a.agent().Validate(); err != nil {
+		return "", err
+	}
+	token, err := a.Token(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := (protocol.Secret{Value: token}).Validate(); err != nil {
+		return "", fmt.Errorf("the token gcloud printed: %w", err)
+	}
+	return token, nil
+}
+
+// agent is a as the agent's metadata server answers.
+func (a Account) agent() policy.GoogleCloud {
+	return policy.GoogleCloud{Email: a.Email, Project: a.Project}
+}
+
+// Account is p's account, its tokens from g whatever g's active account is.
+func (g Gcloud) Account(p Pin) Account {
+	return Account{
+		// Google's addresses are the same in any case.
+		Email:   strings.ToLower(p.Account),
+		Project: p.Project,
+		Token: func(ctx context.Context) (string, error) {
+			return g.run(ctx, "auth", "print-access-token", "--account", p.Account)
+		},
+	}
 }
 
 // APIPattern is what an API is called in its host, <name>.googleapis.com.
@@ -118,7 +186,8 @@ func (a Account) Apply(spec *sandbox.Spec, apis []string, first string) error {
 		spec.Allow(policy.Rule{Host: host, Methods: []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
 			PathPrefix: "/", Credential: cred.Name})
 	}
-	spec.GoogleCloud = &policy.GoogleCloud{Email: a.Email, Project: a.Project}
+	g := a.agent()
+	spec.GoogleCloud = &g
 	spec.Keep = append(slices.Clip(spec.Keep), func(ctx context.Context, give func(context.Context, protocol.Secret) error) {
 		a.renew(ctx, every, apis, give)
 	})

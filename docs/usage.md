@@ -1,6 +1,6 @@
 # Running sandboxes
 
-How to run a command in a sandbox, and what is kept once it ends. For agents, see [agents.md](agents.md).
+How to run a command in a sandbox, and what is kept once it ends. For agents, see [Agents](agents.md).
 
 ## Run a command
 
@@ -17,6 +17,8 @@ bin/clam shell                          # the same, with an empty workspace
 When Apple Container is not installed or not running, clam says how to install or start it; in a terminal it offers to run `brew install container` (when Homebrew is there) and `container system start` itself.
 
 `bin/clam -h` lists the commands, and `bin/clam run -h` (or `bin/clam help run`) prints how to use one command and its options; so do `claude`, `agy`, `resume`, `shell`, `list`, `delete`, `log`, `login`, `logout` and `approve`.
+
+Before the VMs start, clam says what the sandbox starts with, a line each: its name and whether it is new or resumed, the image, the workspace or repository, the `clam.json`, the agent's model credential by kind (Claude API key, Claude plan, a key from a command such as apiKeyHelper, a gateway's host, or Gemini API key), the Google account and project of the `gcloud` tool, what `clam.json` lets it reach (presets, rules, allowed hosts and URLs), and, when `clam.json` has them, its MCP servers, credentials and tools. In a terminal the lines are coloured unless `NO_COLOR` is set; where `TERM` is `dumb`, or out of a terminal, each starts with `clam:` instead.
 
 The command runs in `/workspace` of a VM and prints here, colours and other escape sequences removed. When it ends, or on Ctrl-C, both VMs are gone and the sandbox is kept, as below. clam exits with the command's exit code, 125 when clam itself or the clone failed, 124 when the push failed, or 130 when interrupted.
 
@@ -37,14 +39,14 @@ bin/clam resume                      # choose it from the list
 bin/clam shell clam-1a2b3c4d         # open a shell in it, in this terminal
 bin/clam delete clam-1a2b3c4d        # take it and what is in it away
 bin/clam delete                      # choose them from the list, then say yes
-bin/clam log clam-1a2b3c4d           # what it let out and was refused
+bin/clam log clam-1a2b3c4d           # what it let out and was refused, and how it started
 ```
 
-Each sandbox has an audit record on this Mac, `~/.clam/audit/<name>.jsonl`: each run's start and end, the rules, grants and credentials the gateway was given (a credential by its name alone), and each request it decided, with where it went, the rule or grant that let it, the lengths of its query and body but not what is in them, and how it ended. The gateway sends nothing it could not have kept there first. `clam log -json` prints the entries as they are kept; `clam delete` takes the record away with the sandbox. Any program run on this Mac can read and change the file.
+Each sandbox has an audit record on this Mac, `~/.clam/audit/<name>.jsonl`: each run's start and end, how long each step of the start took and what each VM's init checked, the rules, grants and credentials the gateway was given (a credential by its name alone), and each request it decided, with where it went, the rule or grant that let it, the lengths of its query and body but not what is in them, and how it ended. The gateway sends nothing, and no grant or new credential takes effect, until the host has synced its entry to that file; if the record cannot be written, requests are refused. The record grows to 1 GiB at most; past that the gateway refuses every request. When a start is slow, `clam log` shows which step it was. `clam log -json` prints the entries as they are kept; `clam delete` takes the record away with the sandbox. Any program run on this Mac can read and change the file.
 
 `clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time. With no name, `clam resume` lists the kept sandboxes in this terminal to choose one from.
 
-`clam shell name` starts a kept sandbox as `clam resume` would, with the same options and keys, and opens a shell in `/workspace` in this terminal in place of the command or agent: `bash` where the image has it, else `sh`. `clam shell -dir folder` or `clam shell -repo owner/name` makes a new sandbox, with the options of `clam run` and no command, and opens the shell in it, and `clam shell` alone makes one whose workspace starts empty. A new shell's image is `alpine:3.22` unless a clam.json given with `-config`, or `~/.clam/config.json`, names another; `clam shell -dir .` does not read `./clam.json` by itself, as `clam run` does; `clam shell name` opens it again, and `clam resume name -- command` runs a command in it. The shell runs where the agent runs, as the same user and with the same limits, and reaches what the agent may reach. `exit` ends it; Ctrl-] leaves at once. Either way the sandbox is kept, and nothing is pushed, even with `-push`: the next `clam resume` run that ends pushes what the shell left.
+`clam shell name` starts a kept sandbox as `clam resume` would, with the same options and keys, and opens a shell in `/workspace` in this terminal in place of the command or agent: `bash` where the image has it, else `sh`. `clam shell -dir folder` or `clam shell -repo owner/name` makes a new sandbox, with the options of `clam run` and no command, and opens the shell in it, and `clam shell` alone makes one whose workspace starts empty. A new shell reads clam.json as `clam run` does, and its image is `alpine:3.22` unless clam.json or `~/.clam/config.json` names another; `clam shell name` opens it again, and `clam resume name -- command` runs a command in it. The shell runs where the agent runs, as the same user and with the same limits, and reaches what the agent may reach. It is shown on a clear screen, as in a terminal of its own, and what the terminal showed before comes back when it ends; the terminal keeps no scrollback of the shell. `exit` ends it; Ctrl-] leaves at once. Either way the sandbox is kept, and nothing is pushed, even with `-push`: the next `clam resume` run that ends pushes what the shell left.
 
 With `-repo` the clone is not made again. With `-push` every run that ends pushes what it left to the same branch; one ended by Ctrl-C or Ctrl-], or a `clam shell`, pushes nothing, and the next run that ends pushes its work too. A sandbox whose clone failed is not kept.
 

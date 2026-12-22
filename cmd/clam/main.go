@@ -48,7 +48,9 @@
 // keychain, else asks for them. The API key is also what -key-helper, or Claude
 // Code's apiKeyHelper setting, prints: the one before all others, the other
 // after $ANTHROPIC_API_KEY. A plan's token comes after an API key from the same
-// place. clam login puts one in the keychain, and clam logout takes it out.
+// place. clam.json's claude.provider.key, when there, names the one place the
+// key comes from, after -key-helper. clam login puts one in the keychain, and
+// clam logout takes it out.
 //
 // Ctrl-C ends the command; what it left is kept. agent-init and gateway-init
 // must lie beside clam, as tools/build puts them.
@@ -609,6 +611,12 @@ func start(o options) (code int, err error) {
 	if spec.AuditPath, err = hostaudit.Path(spec.Name); err != nil {
 		return failed, errors.Join(fmt.Errorf("audit record: %w", err), dropNew())
 	}
+	home, _ := os.UserHomeDir() // without one, paths are shown whole
+	lines, err := about(o, spec, cf, p, home)
+	if err != nil {
+		return failed, errors.Join(err, dropNew())
+	}
+	say.About(lines)
 	say.Begin("Starting the sandbox", "Sandbox ready")
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {

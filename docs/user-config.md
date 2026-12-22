@@ -1,94 +1,94 @@
-# 各自の設定（~/.clam）
+# Your own config (~/.clam)
 
-`clam.json` はリポジトリに置いてチームで持つ。各自の値（VM のメモリ、使う gcloud のアカウントなど）は各自の `~/.clam/config.json` に書き、clam はそれを `clam.json` に重ねて読む。clam が各自のために書く記録も `~/.clam/` に置く。秘密の値はどちらにも書かず、これまでどおり macOS のキーチェーンに置く。読み手は `cmd/clam/userconfig.go` と `host/userdir`。
+clam.json lives in the repository and is shared by the team. What is each person's own, such as the VM's memory or an extra MCP server, goes in `~/.clam/config.json`, which clam lays over clam.json. The records clam writes for each person are kept in `~/.clam/` too. Secret values go in neither: they stay in the macOS keychain. The code is `cmd/clam/userconfig.go` and `host/userdir`.
 
-## 置き場所
+## Where things are
 
-| パス | 書く人 | 中身 |
+| Path | Written by | What it holds |
 | --- | --- | --- |
-| `~/.clam/config.json` | その人自身 | `clam.json` と同じ形の設定。`clam schema` の JSON Schema がそのまま使える |
-| `~/.clam/approved/` | `clam approve` と、始めるときの確かめ | 各自が最後に承認した `clam.json` の中身（[team-config.md](team-config.md#置き場所)） |
-| `~/.clam/audit/` | ゲートウェイの記録 | サンドボックスごとの監査の記録（[audit-log.md](audit-log.md)） |
+| `~/.clam/config.json` | its user | a config in clam.json's shape; `clam schema`'s JSON Schema applies to it as it is |
+| `~/.clam/approved/` | `clam approve`, and the check before a start | what each clam.json was last approved as ([Approval](configuration.md#approval)) |
+| `~/.clam/audit/` | the gateway's record | each sandbox's audit record ([usage.md](usage.md)) |
 
-`~/.clam` は `os.UserHomeDir()` の下で、フォルダは 0700 で作る。
+`~/.clam` is under `os.UserHomeDir()`, and made with mode 0700.
 
-### 前の置き場所からの移し
+### Records kept before
 
-`approved/` と `audit/` は前は `os.UserConfigDir()/clam/`（`~/Library/Application Support/clam/`）にあった。それぞれ最初に使うときに一度だけ移す。
+`approved/` and `audit/` used to be in `os.UserConfigDir()/clam/` (`~/Library/Application Support/clam/`). Each is moved once, the first time it is used:
 
-- `~/.clam/<名前>` がなく、前の場所にあれば、フォルダごと `rename` で移す。移ったあと、前の `clam/` が空なら消す。
-- `~/.clam/<名前>` がもうあれば何もしない。前の場所に残ったものはそのまま残し、読まない。
-- `rename` は一度に移るか、何も移らないかのどちらか。失敗したら、二つのパスと理由を言ってコマンドは失敗し、手で移すように言う。何も移っていないので、直してからもう一度動かせばよい。同時に動いたもう一つの clam が先に移した時は、それを使う。
+- With no `~/.clam/<name>` and one in the old place, the folder is moved whole with `rename`. The old `clam/` is then removed if it is empty.
+- With `~/.clam/<name>` already there, nothing is moved. What is left in the old place stays there, unread.
+- A `rename` moves all or nothing. When it fails, the command fails naming both paths and the reason, and says to move it by hand; nothing has moved, so the next run tries again. When another clam running at the same time moved it first, that one is used.
 
-## 重ね方
+## How it is laid over
 
-ベースは選んだ `clam.json`（[config.md](config.md#どの-clamjson-を読むか)：`-config`、`-dir`、`-repo`、`./clam.json`）。その上に `~/.clam/config.json` を重ねる。`~/.clam/config.json` がなければ `clam.json` だけ、`clam.json` がなければ `~/.clam/config.json` だけが設定になる。`-config ''` は `clam.json` を読まないだけで、`~/.clam/config.json` は読む。
+The base is the clam.json clam chooses ([Which clam.json is read](configuration.md#which-clamjson-is-read): `-config`, `-dir`, `-repo`, `./clam.json`), and `~/.clam/config.json` is laid over it. With no `~/.clam/config.json`, clam.json alone is the config; with no clam.json, `~/.clam/config.json` alone is. `-config ''` reads no clam.json, and still reads `~/.clam/config.json`.
 
-重ね方はフィールドの種類で決まる。
+How a field is laid over depends on its kind:
 
-- **一つの値**：各自の値で置き換える。
-- **名前つきの組**：名前ごとに合わせ、同じ名前のものは各自のもので丸ごと置き換え、ほかは足す。
-- **リスト**：`clam.json` のものの後に各自のものを足す。同じものが二つになると `clam.json` に二度書いたのと同じに読む（`tools` なら失敗、`rules` ならそのまま）。
-- **入れ物**：中のフィールドごとに、それぞれの決まりで重ねる。
+- **A single value**: the user's value replaces it.
+- **A named set**: matched by name; the user's entry replaces the one of the same name whole, and the others are added.
+- **A list**: the user's entries go after clam.json's, as written. An entry that is then there twice reads as if clam.json had it twice (`tools` refuses it; a repeated rule does nothing more).
+- **An object of fields**: each field inside it is laid over by its own rule.
 
-どのフィールドも各自が置き換えられる。
+Every field may be overridden.
 
-| フィールド | 決まり |
+| Field | Rule |
 | --- | --- |
-| `$schema` | 一つの値（clam は読まない） |
-| `image` | 一つの値 |
-| `pidsMax` | 一つの値 |
-| `memoryMiB` | 一つの値 |
-| `env` | 名前つきの組（変数名で） |
-| `rules` | リスト |
-| `presets` | リスト |
-| `credentials` | 名前つきの組（`name` で）。置き換えたものは元の位置、新しいものは後ろ。各自のファイルの中で同じ `name` が二つあれば失敗 |
-| `repo` | 入れ物 |
-| `repo.host` | 一つの値 |
-| `repo.kind` | 一つの値 |
-| `repo.token` | 一つの値（`fromEnv` と `from` のどちらか一方なので、丸ごと） |
-| `privateHosts` | リスト |
-| `allow` | 入れ物 |
-| `allow.urls` | リスト |
-| `allow.hosts` | リスト |
-| `mcpServers` | 名前つきの組（サーバー名で）。中の `rules`・`credentials` もサーバーごと置き換わる |
-| `tools` | リスト |
-| `gcloud` | 入れ物 |
-| `gcloud.apis` | リスト |
-| `claude` | 入れ物 |
-| `claude.provider` | 一つの値（`type` で形が決まるので、丸ごと） |
-| `claude.managedSettings` | 一つの値。相対パスは、その値を書いたファイルのフォルダから |
-| `claude.managedClaudeMd` | 一つの値。相対パスは、その値を書いたファイルのフォルダから |
-| `claude.copyUserConfig` | 一つの値 |
+| `$schema` | single value (clam does not read it) |
+| `image` | single value |
+| `pidsMax` | single value |
+| `memoryMiB` | single value |
+| `env` | named set, by variable name |
+| `rules` | list |
+| `presets` | list |
+| `credentials` | named set, by `name`. One replaced keeps its place; a new one goes after. The same `name` twice in the user's file is refused |
+| `repo` | object of fields |
+| `repo.host` | single value |
+| `repo.kind` | single value |
+| `repo.token` | single value: one of `fromEnv` and `from`, so replaced whole |
+| `privateHosts` | list |
+| `allow` | object of fields |
+| `allow.urls` | list |
+| `allow.hosts` | list |
+| `mcpServers` | named set, by server name; a server's own `rules` and `credentials` are replaced with it |
+| `tools` | list |
+| `gcloud` | object of fields |
+| `gcloud.apis` | list |
+| `claude` | object of fields |
+| `claude.provider` | single value: its `type` decides its shape, so replaced whole |
+| `claude.managedSettings` | single value; a relative path is from the folder of the file that sets it |
+| `claude.managedClaudeMd` | single value; a relative path is from the folder of the file that sets it |
+| `claude.copyUserConfig` | single value |
 
-値に `null` を書くと、一つの値では置き換えになり、clam の既定値に戻る。名前つきの組の要素の `null` は、その要素を `null` で置き換える（`env` なら空の値、`mcpServers` なら読めずに失敗）。名前つきの組・リスト・入れ物そのものの `null` は何も足さない。
+A `null` in the user's file replaces a single value, so clam's default applies. A `null` entry of a named set replaces that entry with `null` (in `env` an empty value; in `mcpServers` it fails to read). A named set, list or object of fields that is itself `null` adds nothing.
 
-`-repo` のとき、どの `clam.json` を読むかは `clam.json` 自身の `repo` で決める。重ねた後の `repo` は、clone と push に使う。
+With `-repo`, which clam.json is read is decided by that clam.json's own `repo`. The `repo` that results from laying over is the one used to clone and push.
 
-## 承認
+## Approval
 
-承認は `clam.json` にだけ要る。`~/.clam/config.json` はどのサンドボックスの外にもあり、その人自身が書くので承認しない。承認の中身と差分は `clam.json` だけのもので、重ねた結果ではない。
+Only clam.json needs approval. `~/.clam/config.json` is outside every sandbox and written by its user, so it is not approved. What is approved, and the changes shown, are clam.json's alone, not the result of laying over.
 
-エージェント VM に入るのは、二つのボリューム（ワークスペースの写しとホーム）だけで、ホストのフォルダはマウントしない（`host/sandbox/sandbox.go` の `startVM`）。`~/.clam` が写しに入るのは、clam を動かすフォルダが `~/.clam` を含むとき（`~` で動かしたときなど）だけで、そのときも写しなので、エージェントがホストの `~/.clam` を書き換えることはない。
+The agent VM gets two volumes, the workspace's copy and the home, and no folder of the host is mounted (`startVM` in `host/sandbox/sandbox.go`). `~/.clam` goes into the copy only when clam runs in a folder that holds it, such as `~`. Even then it is a copy, so the agent cannot change the host's `~/.clam`.
 
-## 読み方とエラー
+## Reading and errors
 
-1. `~/.clam/config.json` だけを `clam.json` と同じ形として読む。知らないフィールド、同じキーが二つ、`type` のない MCP サーバーなどはここで失敗し、エラーは `~/.clam/config.json` のパスで始まる。
-2. 上の決まりで重ねる。
-3. 重ねたものを `clam.json` と同じに読む。ここでのエラー（`gcloud.apis` があるのに `tools` に `gcloud` がない、など、二つのファイルにまたがりうるもの）は `<clam.json のパス> + <~/.clam/config.json のパス>:` で始まる。`clam.json` がなければ `~/.clam/config.json` のパスだけ。
+1. `~/.clam/config.json` is read alone, in clam.json's shape. An unknown field, a key twice, an MCP server with no `type` and the like fail here, and the error starts with the path of `~/.clam/config.json`.
+2. It is laid over clam.json as above.
+3. The result is read as clam.json is. An error here may need both files to happen, such as `gcloud.apis` with no `gcloud` in `tools`; it starts with `<clam.json's path> + <~/.clam/config.json's path>:`, or with `~/.clam/config.json`'s path alone when there is no clam.json.
 
-## どの層から来たか
+## Which file a value came from
 
-重ねるときに、各自のファイルから来た値を記録する。`configFile.origin(field)` が、`field` の値がどこから来たかを返す。
+While laying over, clam records the values that came from the user's file. `configFile.origin(field)` says where the value of `field` came from:
 
-- `fromUser`：`~/.clam/config.json`
-- `fromRepo`：`clam.json`
-- `fromDefault`：どちらにも書いてない、または各自のファイルの `null` で既定値に戻した（clam の既定値）
+- `fromUser`: `~/.clam/config.json`
+- `fromRepo`: clam.json
+- `fromDefault`: written in neither, or set back to clam's default by a `null` in the user's file
 
-`field` は `clam.json` に書く名前をドットでつないだもの。
+`field` is the name used in clam.json, joined with dots:
 
-- 一つの値と入れ物：`memoryMiB`、`repo.host`、`claude.provider`
-- 名前つきの組の要素：`env.LANG`、`mcpServers.docs`、`credentials.github-api`
-- リストの要素：重ねた後の位置で `rules.3`、`allow.hosts.0`
+- a single value or an object of fields: `memoryMiB`, `repo.host`, `claude.provider`
+- an entry of a named set: `env.LANG`, `mcpServers.docs`, `credentials.github-api`
+- an entry of a list, by its place after laying over: `rules.3`, `allow.hosts.0`
 
-名前つきの組とリストそのもの（`env`、`rules` など）は、各自のファイルに書いてあれば（空でも）`fromUser`。入れ物（`repo`、`claude` など）は、中のどれかが各自のファイルから来ていれば `fromUser`。名前つきの組の要素は、その名前のとおりのパスでだけ答える（`env` の `A.B` は `env.A.B`、`env.A` ではない）。始めるときの表示は、これで各自の値に印をつける。
+A named set or list itself (`env`, `rules`) is `fromUser` when the user's file writes it, even empty. An object of fields (`repo`, `claude`) is `fromUser` when any field in it came from the user's file. An entry of a named set answers only to its own whole path: `env`'s `A.B` is `env.A.B`, never `env.A`.

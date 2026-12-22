@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"clam/host/harness/claude"
+	"clam/host/sandbox"
 )
 
 // TestMain keeps the user's own ~/.clam/config.json out of every test.
@@ -424,5 +425,26 @@ func TestLoginUserConfigAlone(t *testing.T) {
 	}
 	if err := noCredential(cf.name(), c, "other"); !strings.HasPrefix(err.Error(), path+": no credential") {
 		t.Errorf("%v; want it to name %s", err, path)
+	}
+}
+
+// The start block shows the config clam started from, the user's file alone
+// included.
+func TestAboutUserConfig(t *testing.T) {
+	path := useUserConfig(t, `{"rules": [{"host": "mine.example.com", "methods": ["GET"], "pathPrefix": "/"}], "credentials": [{"name": "mine", "host": "mine.example.com", "kind": "bearer", "fromEnv": "MINE"}]}`)
+	cf, err := withUserConfig(configFile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := about(options{verb: "run"}, sandbox.Spec{Name: "clam-1", Image: "i"}, cf, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, l := range lines {
+		got[l.label] = l.value
+	}
+	if got["config"] != path || got["rules"] != "1 rule" || got["credentials"] != "mine → mine.example.com" {
+		t.Errorf("%v; want the user's file, its rule and its credential", got)
 	}
 }
