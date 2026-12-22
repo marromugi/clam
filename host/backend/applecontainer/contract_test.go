@@ -55,6 +55,10 @@ func TestResume(t *testing.T) {
 	sandboxvm.TestResume(t, New(), image())
 }
 
+func TestEmpty(t *testing.T) {
+	sandboxvm.TestEmpty(t, New(), image())
+}
+
 func TestTerminal(t *testing.T) {
 	sandboxvm.TestTerminal(t, New(), image())
 }

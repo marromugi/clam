@@ -49,6 +49,14 @@ func (s *store) Set(name, value string) error {
 	return nil
 }
 
+func (s *store) Delete(name string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, there := s.values[name]
+	delete(s.values, name)
+	return there, nil
+}
+
 // host is what clam's processes on one host share: the keychain and the lock
 // files' folder.
 type host struct {
@@ -327,5 +335,76 @@ func TestKeeperRenewer(t *testing.T) {
 	r.Failed(errors.New("no refresh"), false)
 	if len(said) != 1 || said[0] != "MCP server docs: no refresh" {
 		t.Errorf("said %q", said)
+	}
+}
+
+// Forget revokes the refresh token, or else the access token, as the client
+// that got it, then takes every token out of the store; Kept reads them
+// without asking the server.
+func TestForget(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		confidential          bool // a client of the server's own, with a secret
+		accessOnly            bool
+		revocation, fails     bool
+		revoked, noRevocation bool
+		hint                  string
+	}{
+		{name: "refresh token", revocation: true, revoked: true, hint: "refresh_token"},
+		{name: "access token alone", accessOnly: true, revocation: true, revoked: true, hint: "access_token"},
+		{name: "confidential client", confidential: true, revocation: true, revoked: true, hint: "refresh_token"},
+		{name: "no revocation", noRevocation: true},
+		{name: "revoking fails", revocation: true, fails: true},
+	} {
+		srv := oauthtest.New(t)
+		if c.confidential {
+			srv.ClientID, srv.ClientSecret = "fixed", "fixed-secret"
+		}
+		srv.Revocation, srv.RevokeFails = c.revocation, c.fails
+		h := newHost(t)
+		k := h.keeper(srv, port())
+		tok, err := k.Token(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		refresh := h.store.values[h.store.named(t, "-refresh")]
+		kept, ok, refreshable, err := k.Kept()
+		if err != nil || !ok || !refreshable || kept.Value != tok.Value {
+			t.Errorf("%s: kept %+v, %v, %v, %v", c.name, kept, ok, refreshable, err)
+		}
+		want := refresh
+		if c.accessOnly {
+			h.store.Delete(h.store.named(t, "-refresh"))
+			want = tok.Value
+			if _, _, refreshable, _ := k.Kept(); refreshable {
+				t.Errorf("%s: refreshable with no refresh token", c.name)
+			}
+		}
+		f, err := k.Forget(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := srv.Stats()
+		if f.Revoked != c.revoked || f.NoRevocation != c.noRevocation || (f.RevokeErr != nil) != c.fails || !f.Removed {
+			t.Errorf("%s: %+v", c.name, f)
+		}
+		if c.revoked && (len(st.Revoked) != 1 || st.Revoked[0] != want || st.RevokedAs[0] != c.hint) {
+			t.Errorf("%s: revoked %q as %q, want %q as %s", c.name, st.Revoked, st.RevokedAs, want, c.hint)
+		}
+		if len(h.store.values) != 0 {
+			t.Errorf("%s: still kept %v", c.name, h.store.values)
+		}
+	}
+	// A kept client with no id is not one to revoke as.
+	srv := oauthtest.New(t)
+	srv.Revocation = true
+	h := newHost(t)
+	k := h.keeper(srv, port())
+	if _, err := k.Token(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.store.values[h.store.named(t, "-client")] = `{"id": ""}`
+	if f, err := k.Forget(t.Context()); err != nil || f.RevokeErr == nil || !strings.Contains(f.RevokeErr.Error(), "no client is kept") || len(srv.Stats().Revoked) != 0 {
+		t.Errorf("no client id: %+v, %v, revoked %q", f, err, srv.Stats().Revoked)
 	}
 }

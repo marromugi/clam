@@ -68,7 +68,7 @@ Claude API（`api.anthropic.com`）に、API キー、apiKeyHelper の鍵、ま�
 
 `baseUrl` が `api.anthropic.com` なら読み込みで拒む。ほかのモデル API のホスト（`guest/gateway/acting.go` の `modelAPIHosts`）は、読み込みでは拒まず、ゲートウェイがリクエストのたびに拒む。
 
-`gateway` では `-key-helper` は使えない（Claude API の鍵のためのもの）。キーチェーンには `clam key set claude-gateway <host>` で置く。
+`gateway` では `-key-helper` は使えない（Claude API の鍵のためのもの）。キーチェーンには `clam login provider claude` で置く（clam.json の `claude.provider` が gateway のとき、Claude API の鍵の代わりにこのトークンを扱う）。
 
 ## モデルへの経路
 

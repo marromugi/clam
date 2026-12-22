@@ -35,7 +35,7 @@ func newStatus(f *os.File, getenv func(string) string) *status {
 	s := &status{w: f, tick: 80 * time.Millisecond}
 	if terminal.Is(f) && getenv("TERM") != "dumb" {
 		s.fancy = true
-		s.color = getenv("NO_COLOR") == ""
+		s.color = colorful(f, getenv)
 		s.width, _ = terminal.Width(f)
 	}
 	return s

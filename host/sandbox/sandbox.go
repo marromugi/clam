@@ -49,6 +49,9 @@ const (
 	workspaceCopy = "/clam-workspace"
 )
 
+// Shell is a Command that opens bash, or sh in an image without bash.
+var Shell = []string{"/bin/sh", "-c", "command -v bash >/dev/null && exec bash; exec sh"}
+
 // Spec is a sandbox to start: an agent VM and its gateway VM.
 type Spec struct {
 	// Name is the kept sandbox, made by Create, that the agent VM works in.

@@ -20,14 +20,14 @@ import (
 )
 
 // claudeConfigFile writes clam.json with claude as its claude, and returns
-// its path.
-func claudeConfigFile(t *testing.T, claudeJSON string) string {
+// it as clam reads it.
+func claudeConfigFile(t *testing.T, claudeJSON string) configFile {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "clam.json")
 	if err := os.WriteFile(path, []byte(`{"claude": `+claudeJSON+`}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return fileOf(t, path)
 }
 
 func quiet(t *testing.T) {
@@ -169,7 +169,7 @@ func TestClaudeGatewayRefused(t *testing.T) {
 func TestClaudeAnthropicHelper(t *testing.T) {
 	quiet(t)
 	h := keyHelper{Find: func() (*claude.Helper, error) { return claude.Command("echo sk-helped", 0, "test"), nil }}
-	spec, p, err := claudeSpecFrom("", nil, claude.Claude{Prompt: "p"}, h, keysFrom(nil, nil, noAsk))
+	spec, p, err := claudeSpecFrom(configFile{}, nil, claude.Claude{Prompt: "p"}, h, keysFrom(nil, nil, noAsk))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestClaudeAnthropicHelper(t *testing.T) {
 func TestClaudeFiles(t *testing.T) {
 	quiet(t)
 	path := claudeConfigFile(t, `{"managedSettings": "team/settings.json", "managedClaudeMd": "team/CLAUDE.md"}`)
-	team := filepath.Join(filepath.Dir(path), "team")
+	team := filepath.Join(filepath.Dir(path.path), "team")
 	os.MkdirAll(team, 0o755)
 	os.WriteFile(filepath.Join(team, "settings.json"), []byte(`{"model": "opus"}`), 0o644)
 	os.WriteFile(filepath.Join(team, "CLAUDE.md"), []byte("team rules"), 0o644)
@@ -231,7 +231,7 @@ func TestClaudeFiles(t *testing.T) {
 		t.Errorf("an absolute path: %v", err)
 	}
 	fifo := claudeConfigFile(t, `{"managedSettings": "fifo"}`)
-	if err := syscall.Mkfifo(filepath.Join(filepath.Dir(fifo), "fifo"), 0o644); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(filepath.Dir(fifo.path), "fifo"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := claudeSpec(fifo, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "want a file") {
@@ -240,12 +240,12 @@ func TestClaudeFiles(t *testing.T) {
 	var told bytes.Buffer
 	say = &status{w: &told}
 	relative := map[string]string{"ANTHROPIC_API_KEY": "sk-a", "HOME": "home"}
-	if spec, err := claudeSpec("", nil, claude.Claude{Prompt: "p"}, keysFrom(relative, nil, noAsk)); err != nil || len(spec.ReadOnly) != 1 || !strings.Contains(told.String(), "not copied") {
+	if spec, err := claudeSpec(configFile{}, nil, claude.Claude{Prompt: "p"}, keysFrom(relative, nil, noAsk)); err != nil || len(spec.ReadOnly) != 1 || !strings.Contains(told.String(), "not copied") {
 		t.Errorf("a relative HOME: %v, %+v, told %q", err, spec.ReadOnly, told.String())
 	}
 	quiet(t)
 	big := claudeConfigFile(t, `{"managedSettings": "big.json"}`)
-	os.WriteFile(filepath.Join(filepath.Dir(big), "big.json"), bytes.Repeat([]byte(" "), maxTeamFile+1), 0o644)
+	os.WriteFile(filepath.Join(filepath.Dir(big.path), "big.json"), bytes.Repeat([]byte(" "), maxTeamFile+1), 0o644)
 	if _, err := claudeSpec(big, nil, claude.Claude{Prompt: "p"}, keysFrom(env, nil, noAsk)); err == nil || !strings.Contains(err.Error(), "more than 1048576 bytes") {
 		t.Errorf("a team file too big: %v", err)
 	}

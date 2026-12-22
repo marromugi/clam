@@ -118,6 +118,11 @@ type store struct{ values map[string]string }
 
 func (s *store) Get(name string) (string, error) { return s.values[name], nil }
 func (s *store) Set(name, value string) error    { s.values[name] = value; return nil }
+func (s *store) Delete(name string) (bool, error) {
+	_, there := s.values[name]
+	delete(s.values, name)
+	return there, nil
+}
 
 // The host refreshes ahead of expiry and the gateway gets the new token: a
 // call after the first token's expiry goes through with the new one, and

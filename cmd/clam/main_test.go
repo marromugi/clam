@@ -106,7 +106,7 @@ func TestReadConfigRepo(t *testing.T) {
 func TestPromptNoVariable(t *testing.T) {
 	k := gitrepo.Repo{Kind: gitlab.Kind, Host: "git.corp.test", Name: "group/x"}.Key()
 	_, err := keyPrompt{}.ask(k)
-	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam key set") || !strings.Contains(err.Error(), "git.corp.test/group/x") ||
+	if err == nil || strings.Contains(err.Error(), "$") || !strings.Contains(err.Error(), "clam login status") || !strings.Contains(err.Error(), "git.corp.test/group/x") ||
 		!strings.Contains(err.Error(), "clam.json names no variable") || strings.Contains(err.Error(), "gitlab git.corp.test group/x") {
 		t.Errorf("%v", err)
 	}
@@ -147,13 +147,37 @@ func TestParseClaude(t *testing.T) {
 	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || !reflect.DeepEqual(*o.claude, claude.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
-	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"fix it"}} {
+	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"-push"}, {"-ref", "v1"}} {
 		if _, err := parse("claude", args); err == nil {
 			t.Errorf("%q accepted", args)
 		}
 	}
 	if o, err := parse("claude", []string{"-dir", "."}); err != nil || o.claude.Prompt != "" || o.claude.Print {
 		t.Errorf("no prompt: %+v, %v", o.claude, err)
+	}
+}
+
+// An agent with neither -repo nor -dir gets an empty workspace; `clam run` and
+// `clam shell` still want one of them.
+func TestParseEmpty(t *testing.T) {
+	for verb, args := range map[string][]string{
+		"claude":      {"-p", "make a script"},
+		"antigravity": {},
+	} {
+		o, err := parse(verb, args)
+		if err != nil || o.dir != "" || o.repo != nil {
+			t.Errorf("clam %s %q: %+v, %v; want an empty workspace", verb, args, o, err)
+		}
+		if r := o.record(time.Now()); r.Dir != "" || r.Repo != nil {
+			t.Errorf("clam %s %q: kept as %+v", verb, args, r)
+		}
+	}
+	if _, err := parse("run", []string{"--", "true"}); err == nil || !strings.Contains(err.Error(), "want -dir or -repo") {
+		t.Errorf("clam run -- true: %v, want -dir or -repo", err)
+	}
+	var out strings.Builder
+	if err := writeList(&out, []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"claude"}`}}, false); err != nil || !strings.Contains(out.String(), "(empty)") {
+		t.Errorf("list of an empty one: %q, %v", out.String(), err)
 	}
 }
 
@@ -199,7 +223,7 @@ func TestKeys(t *testing.T) {
 		{"no token needed to fetch", nil, nil, gitrepo.Repo{Name: "me/x"}, "typed", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			spec, err := claudeSpec("", &c.repo, claude.Claude{}, keysFrom(c.env, c.kept, typed))
+			spec, err := claudeSpec(configFile{}, &c.repo, claude.Claude{}, keysFrom(c.env, c.kept, typed))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -214,41 +238,8 @@ func TestKeys(t *testing.T) {
 	}
 	locked := keysFrom(nil, nil, typed)
 	locked.Kept = func(string) (string, error) { return "", errors.New("locked") }
-	if _, err := claudeSpec("", nil, claude.Claude{}, locked); err == nil {
+	if _, err := claudeSpec(configFile{}, nil, claude.Claude{}, locked); err == nil {
 		t.Error("a keychain that cannot be read went unsaid")
-	}
-}
-
-func TestParseKey(t *testing.T) {
-	for args, want := range map[string]string{
-		"set anthropic":                    "anthropic",
-		"delete github Me/X":               "github me/x",
-		"set":                              "",
-		"get anthropic":                    "",
-		"set anthropic sk-a":               "",
-		"set github":                       "",
-		"set github me":                    "",
-		"set github me/x y":                "",
-		"set other":                        "",
-		"delete github me/x\n":             "",
-		"set mcp linear":                   "mcp-linear",
-		"set gitlab g/sub/x":               "gitlab g/sub/x",
-		"set gitlab g/x git.corp.test":     "gitlab git.corp.test g/x",
-		"set github me/x ghe.corp.test":    "github ghe.corp.test me/x",
-		"set gitlab g/x Git.corp":          "",
-		"set github me/x/y":                "",
-		"set mcp":                          "",
-		"set mcp -x":                       "",
-		"set mcp a b":                      "",
-		"set gitlab":                       "gitlab",
-		"set claude-gateway llm.corp.test": "claude-gateway llm.corp.test",
-		"set claude-gateway LLM.corp":      "",
-		"set claude-gateway":               "",
-	} {
-		_, k, err := parseKey(strings.Split(args, " "))
-		if (err == nil) != (want != "") || err == nil && k.Name != want {
-			t.Errorf("%q: %q, %v, want %q", args, k.Name, err, want)
-		}
 	}
 }
 
@@ -256,7 +247,7 @@ func TestClaudeSpec(t *testing.T) {
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
 	repo := gitrepo.Repo{Name: "me/x", Branch: "clam/a"}
-	spec, err := claudeSpec("", &repo, claude.Claude{Prompt: "fix it"}, ks)
+	spec, err := claudeSpec(configFile{}, &repo, claude.Claude{Prompt: "fix it"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,14 +271,14 @@ func TestClaudeSpec(t *testing.T) {
 	}
 
 	delete(env, "GITHUB_TOKEN")
-	if _, err := claudeSpec("", &gitrepo.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
+	if _, err := claudeSpec(configFile{}, &gitrepo.Repo{Name: "me/x"}, claude.Claude{Prompt: "p"}, ks); err != nil {
 		t.Errorf("public repository: %v", err)
 	}
-	if _, err := claudeSpec("", &gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec(configFile{}, &gitrepo.Repo{Name: "me/x", Branch: "clam/a"}, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("push with no token accepted")
 	}
 	delete(env, "ANTHROPIC_API_KEY")
-	if _, err := claudeSpec("", nil, claude.Claude{Prompt: "p"}, ks); err == nil {
+	if _, err := claudeSpec(configFile{}, nil, claude.Claude{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }
@@ -296,7 +287,7 @@ func TestAgySpec(t *testing.T) {
 	env := map[string]string{"GEMINI_API_KEY": "AIza-key", "GITHUB_TOKEN": "gh-token"}
 	ks := keysFrom(env, nil, noAsk)
 	repo := gitrepo.Repo{Name: "me/x", Branch: "clam/a"}
-	spec, err := agySpec("", &repo, antigravity.Agy{Prompt: "fix it", Print: true}, ks)
+	spec, err := agySpec(configFile{}, &repo, antigravity.Agy{Prompt: "fix it", Print: true}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +304,7 @@ func TestAgySpec(t *testing.T) {
 		t.Error(err)
 	}
 	delete(env, "GEMINI_API_KEY")
-	if _, err := agySpec("", nil, antigravity.Agy{Prompt: "p"}, ks); err == nil {
+	if _, err := agySpec(configFile{}, nil, antigravity.Agy{Prompt: "p"}, ks); err == nil {
 		t.Error("no key accepted")
 	}
 }
@@ -372,9 +363,14 @@ func TestReadConfigRefuses(t *testing.T) {
 		"misspelt field in rule":       `{"image": "i", "rules": [{"host": "h", "path": "/"}]}`,
 		"no image":                     `{}`,
 		"two values":                   `{"image": "i"} {}`,
+		"a key twice":                  `{"image": "i", "image": "j"}`,
+		"a key twice, in another case": `{"image": "i", "rules": [{"host": "safe.test", "methods": ["GET"], "pathPrefix": "/"}], "RULES": [{"host": "evil.test", "methods": ["POST"], "pathPrefix": "/"}]}`,
+		"a rule's key twice":           `{"image": "i", "rules": [{"host": "safe.test", "HOST": "evil.test", "methods": ["GET"], "pathPrefix": "/"}]}`,
+		"a key twice, by Unicode":      `{"image": "i", "rules": [], "rule\u017f": [{"host": "evil.test", "methods": ["GET"], "pathPrefix": "/"}]}`,
+		"an MCP URL with a port":       `{"image": "i", "mcpServers": {"docs": {"type": "http", "url": "https://d.test:8443/mcp", "token": {"fromEnv": "T"}}}}`,
+		"an MCP host no keychain name": `{"image": "i", "mcpServers": {"docs": {"type": "http", "url": "https://[2001:db8::1]/mcp", "token": {}}}}`,
 		"another sender":               `{"image": "i", "rules": [{"sender": "mcp"}]}`,
 		"value in the file":            cred + `, "value": "s3cret"}]}`,
-		"no variable named":            cred + `}]}`,
 		"variable not set":             cred + `, "fromEnv": "NONE"}]}`,
 		"value no header holds":        cred + `, "fromEnv": "BAD"}]}`,
 		"held, and not renewed":        cred + `, "fromEnv": "TOKEN", "holdSeconds": 30}]}`,
@@ -390,7 +386,6 @@ func TestReadConfigRefuses(t *testing.T) {
 		"stdio credential not set":     `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "credentials": [{"name": "a", "host": "h", "kind": "bearer", "fromEnv": "NONE"}]}}}`,
 		"stdio server's env":           `{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "env": {"A=B": "c"}}}}`,
 		"MCP server name":              `{"image": "i", "mcpServers": {"-s": {"type": "http", "url": "https://m.test/mcp"}}}`,
-		"MCP token from nowhere":       `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {}}}}`,
 		"MCP misspelt field":           `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "tool": ["a"]}}}`,
 		"MCP token and oauth":          `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "token": {"fromEnv": "TOKEN"}, "oauth": {}}}}`,
 		"MCP client secret, no client": `{"image": "i", "mcpServers": {"s": {"type": "http", "url": "https://m.test/mcp", "oauth": {"clientSecret": {"fromEnv": "TOKEN"}}}}}`,
@@ -402,6 +397,24 @@ func TestReadConfigRefuses(t *testing.T) {
 		} else if strings.Contains(err.Error(), "a b") {
 			t.Errorf("%s: the error holds the value: %v", name, err)
 		}
+	}
+	// A map keeps every key as written, so only the same key twice is one,
+	// whatever case its field is written in.
+	for _, c := range []string{
+		`{"image": "i", "Env": {"PATH": "/bin", "path": "x"}}`,
+		`{"image": "i", "mcpServers": {"s": {"type": "stdio", "command": "x", "ENV": {"A": "1", "a": "2"}}}}`,
+		`{"image": "i", "credentials": [{"name": "a b", "host": "a.test", "fromEnv": "T"}]}`,
+		`{"image": "i", "mcpServers": {"six": {"type": "http", "url": "https://[2001:db8::1]/mcp", "tools": ["t"], "token": {"fromEnv": "T"}}}}`,
+	} {
+		if _, _, err := readConfig(strings.NewReader(c), "", nil, func(string) string { return "v" }); err != nil {
+			t.Errorf("%s: %v", c, err)
+		}
+	}
+	if _, _, err := readConfig(strings.NewReader(`{"image": "i", "env": {"PATH": "/bin", "path": "x"}}`), "", nil, getenv); err != nil {
+		t.Errorf("env keys in two cases: %v", err)
+	}
+	if _, _, err := readConfig(strings.NewReader(`{"image": "i", "env": {"A": "1", "A": "2"}}`), "", nil, getenv); err == nil {
+		t.Error("an env key twice: accepted")
 	}
 }
 
@@ -438,7 +451,7 @@ func TestClaudeSpecKeyFrom(t *testing.T) {
 	for from, want := range map[anthropic.Source]policy.Kind{anthropic.Console: policy.Header, anthropic.Helper: policy.HeaderAndBearer, anthropic.Plan: policy.Bearer} {
 		// No place left to take a key from.
 		c := claude.Claude{Provider: anthropic.Key{Value: "printed", From: from}}
-		spec, err := claudeSpec("", nil, c, keysFrom(nil, nil, noAsk))
+		spec, err := claudeSpec(configFile{}, nil, c, keysFrom(nil, nil, noAsk))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -471,22 +484,25 @@ func TestClaudeKey(t *testing.T) {
 
 func TestHelp(t *testing.T) {
 	for args, want := range map[string]string{
-		"-h":               "clam key set",
-		"--help":           "clam key set",
-		"help":             "clam key set",
+		"-h":               "clam login status",
+		"--help":           "clam login status",
+		"help":             "clam login status",
 		"run -h":           "-config",
 		"run -dir . -help": "-config",
 		"resume -h":        "clam resume name [-- command...]",
 		"help resume":      "-p",
+		"shell -h":         "clam shell name",
+		"help shell":       "pushes nothing",
 		"list -h":          "clam list",
-		"delete -h":        "clam delete name...",
+		"delete -h":        "clam delete [name...]",
 		"claude --help":    "-key-helper",
 		"help claude":      "-key-helper",
 		"antigravity -h":   "Gemini",
 		"help antigravity": "Gemini",
-		"key -h":           "clam key set",
-		"key set -h":       "clam key set",
-		"help key":         "clam key set",
+		"login -h":         "clam login mcp server",
+		"login mcp -h":     "-config",
+		"help logout":      "clam logout mcp",
+		"approve -h":       "-repo",
 	} {
 		var stdout, stderr bytes.Buffer
 		code := cli(strings.Fields(args), &stdout, &stderr)
@@ -494,11 +510,43 @@ func TestHelp(t *testing.T) {
 			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 0 and %q on stdout alone", args, code, stdout.String(), stderr.String(), want)
 		}
 	}
-	for _, args := range []string{"", "bogus", "help bogus", "help run extra"} {
+	for _, args := range []string{"", "bogus", "help bogus", "help run extra", "key set anthropic", "mcp login docs"} {
 		var stdout, stderr bytes.Buffer
 		code := cli(strings.Fields(args), &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
 			t.Errorf("clam %s: exit %d, stdout %q, stderr %q; want exit 2 and the usage on stderr", args, code, stdout.String(), stderr.String())
+		}
+	}
+	// A removed command names the one that does its work now.
+	for args, want := range map[string]string{
+		"key set anthropic":             "`clam login provider claude`",
+		"key set claude-subscription":   "`clam login provider claude`",
+		"key set gemini":                "`clam login provider antigravity`",
+		"key set gitlab":                "`clam login tool glab`",
+		"key set gitlab group/app":      "`clam login repo group/app`",
+		"key delete github me/x":        "`clam logout repo me/x`",
+		"key set mcp docs":              "`clam login mcp docs`",
+		"key delete mcp-client docs":    "`clam logout mcp docs`",
+		"mcp login -config c.json docs": "`clam login mcp docs -config c.json`",
+		"key list":                      "`clam login status` lists",
+		"key set github 'a b'":          "`clam login repo 'a b'`",
+		"key list x":                    "`clam login status` lists",
+		"mcp login docs":                "`clam login mcp docs`",
+		"mcp login -config 'a b' docs":  "`clam login mcp docs -config 'a b'`",
+		"key set mcp":                   "`clam login status` lists",
+		"mcp login docs -config c.json": "`clam login mcp docs -config c.json`",
+		"mcp login -config=c.json docs": "`clam login mcp docs '-config=c.json'`",
+	} {
+		var stdout, stderr bytes.Buffer
+		words := strings.Fields(args)
+		if strings.Contains(args, "'a b'") {
+			words = []string{"mcp", "login", "-config", "a b", "docs"}
+		}
+		if args == "key set github 'a b'" {
+			words = []string{"key", "set", "github", "a b"}
+		}
+		if cli(words, &stdout, &stderr); !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "mcp `") {
+			t.Errorf("clam %s: %q, want %s", args, stderr.String(), want)
 		}
 	}
 	if _, err := parse("run", []string{"-nope"}); err == nil || !strings.Contains(err.Error(), "clam run -h") {
@@ -531,7 +579,7 @@ func TestRecord(t *testing.T) {
 		{verb: "antigravity", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return reflect.DeepEqual(*o.agy, antigravity.Agy{Model: "g"}) }},
 		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"},
 			want: func(o options) bool {
-				return slices.Equal(o.command, []string{"make", "test"}) && filepath.Base(o.config) == "clam.json"
+				return slices.Equal(o.command, []string{"make", "test"}) && o.config == ""
 			}},
 		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"}, resume: []string{"sh"},
 			want: func(o options) bool { return slices.Equal(o.command, []string{"sh"}) }},
@@ -580,6 +628,102 @@ func TestParseResume(t *testing.T) {
 	}
 	if _, _, _, err := parseResume(nil); err == nil {
 		t.Error("no name accepted")
+	}
+}
+
+func TestParseShell(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if name, _, err := parseShell([]string{"clam-0123abcd"}); name != "clam-0123abcd" || err != nil {
+		t.Errorf("one name: %q, %v", name, err)
+	}
+	for args, want := range map[string]string{
+		"clam-0123abcd ls":    "clam resume clam-0123abcd -- command",
+		"clam-0123abcd -- ls": "clam resume clam-0123abcd -- command",
+		"-dir . ls":           "takes no command",
+		"-dir . -- ls":        "takes no command",
+		"-dir . -repo me/x":   "not both",
+		"-dir . -push":        "only with -repo",
+		"-nope":               "not defined",
+	} {
+		if _, _, err := parseShell(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("clam shell %s: %v, want %q", args, err, want)
+		}
+	}
+	if _, _, err := parseShell([]string{"-h"}); !strings.Contains(fmt.Sprint(err), "-push") {
+		t.Errorf("clam shell -h: %v, want the options", err)
+	}
+}
+
+// A new shell's sandbox is made as `clam run`'s would be, with the shell in
+// place of a command and nothing pushed when it ends.
+func TestParseShellNew(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		nil,
+		{"-config", "c.json"},
+		{"-dir", "."},
+		{"-repo", "me/x", "-ref", "main", "-push", "-config", "c.json"},
+	} {
+		name, o, err := parseShell(args)
+		if err != nil || name != "" {
+			t.Fatalf("clam shell %v: %q, %v", args, name, err)
+		}
+		if !o.shell || o.verb != "shell" || o.command != nil {
+			t.Errorf("clam shell %v: %+v, want a new shell", args, o)
+		}
+		if o.repo != nil && (!o.repo.NoPush || o.repo.Branch == "") {
+			t.Errorf("clam shell %v: %+v, want a branch for the next run and no push now", args, o.repo)
+		}
+		r := o.record(time.Now())
+		if _, err := r.options("clam-0123abcd", false, nil); err == nil || !strings.Contains(err.Error(), "clam shell clam-0123abcd") {
+			t.Errorf("clam resume of a shell's sandbox with no command: %v", err)
+		}
+		resumed, err := r.options("clam-0123abcd", false, []string{"make", "test"})
+		if err != nil || !reflect.DeepEqual(resumed.command, []string{"make", "test"}) || resumed.shell {
+			t.Errorf("clam resume of a shell's sandbox with a command: %+v, %v", resumed, err)
+		}
+		if resumed.repo != nil && (resumed.repo.NoPush || resumed.repo.Branch != o.repo.Branch) {
+			t.Errorf("clam resume of a shell's sandbox: %+v, want it to push to %s", resumed.repo, o.repo.Branch)
+		}
+		again, err := r.shellOptions("clam-0123abcd")
+		if err != nil || !again.shell || again.repo != nil && !again.repo.NoPush {
+			t.Errorf("clam shell of a shell's sandbox: %+v, %v", again, err)
+		}
+	}
+}
+
+// A shell starts the kept sandbox as `clam resume name` would, its keys and
+// rules included, with the shell in place of what it ran.
+func TestShellOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for verb, made := range map[string][]string{
+		"claude":      {"-repo", "me/x", "-push", "-model", "m", "fix it"},
+		"antigravity": {"-dir", ".", "-model", "g"},
+		"run":         {"-dir", ".", "--", "make", "test"},
+	} {
+		o, err := parse(verb, made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := o.record(time.Now())
+		resumed, err := r.options("clam-0123abcd", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.shellOptions("clam-0123abcd")
+		if err != nil || !got.shell {
+			t.Errorf("%s: %+v, %v; want a shell", verb, got, err)
+		}
+		if got.repo != nil {
+			if !got.repo.NoPush {
+				t.Errorf("%s: a shell's work would be pushed", verb)
+			}
+			got.repo.NoPush = false
+		}
+		got.shell = false
+		if !reflect.DeepEqual(got, resumed) {
+			t.Errorf("%s: %+v, want %+v as resumed, with the shell", verb, got, resumed)
+		}
 	}
 }
 
@@ -664,13 +808,13 @@ func TestMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DOCS_TOKEN": "docs-token"}
-	kept := map[string]string{"mcp-keyed": "keyed-token"}
+	kept := map[string]string{"mcp keyed keyed.test": "keyed-token"}
 	ks := keysFrom(env, kept, noAsk)
-	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	claudeOne, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	agyOne, err := agySpec(fileOf(t, path), nil, antigravity.Agy{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +849,7 @@ func TestMCPServers(t *testing.T) {
 		}
 	}
 	delete(env, "DOCS_TOKEN")
-	if _, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks); err == nil || !strings.Contains(err.Error(), "DOCS_TOKEN") {
+	if _, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks); err == nil || !strings.Contains(err.Error(), "DOCS_TOKEN") {
 		t.Errorf("no token: %v", err)
 	}
 }
@@ -727,11 +871,11 @@ func TestStdioServers(t *testing.T) {
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DB_TOKEN": "db-token"}
 	ks := keysFrom(env, nil, noAsk)
-	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	claudeOne, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	agyOne, err := agySpec(fileOf(t, path), nil, antigravity.Agy{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +959,7 @@ func TestRepoToken(t *testing.T) {
 			}
 			repo := gitrepo.Repo{Name: "group/x", Branch: "clam/a"}
 			ks := keysFrom(c.env, map[string]string{"gitlab group/x": "kept", "gitlab git.corp.test group/x": "kept-corp"}, noAsk)
-			spec, _, err := configSpec(path, "", &repo, ks)
+			spec, _, err := configSpec(fileOf(t, path), "", &repo, ks)
 			spec.Command = []string{"true"}
 			if err == nil {
 				err = useRepoToken(&spec, &repo, ks)
@@ -912,5 +1056,29 @@ func TestGitLabRepoAndAPI(t *testing.T) {
 	}
 	if len(spec.Credentials) != 2 || spec.Credentials[0].Name != "clam-gitlab-git" || spec.Credentials[1].Name != "clam-gitlab" {
 		t.Errorf("credentials %+v", spec.Credentials)
+	}
+}
+
+func TestWriteListNone(t *testing.T) {
+	var out strings.Builder
+	if err := writeList(&out, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, "No kept sandboxes.") {
+		t.Errorf("writeList(nil) = %q, want it to say there are none", got)
+	}
+}
+
+func TestWriteListSome(t *testing.T) {
+	var out strings.Builder
+	kept := []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"run","dir":"/tmp/p"}`, Bytes: 2048}}
+	if err := writeList(&out, kept, false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"NAME", "clam-1a2b3c4d", "2.0 KiB", "run", "/tmp/p"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
 	}
 }

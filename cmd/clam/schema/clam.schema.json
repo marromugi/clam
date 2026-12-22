@@ -176,8 +176,7 @@
       "required": [
         "name",
         "host",
-        "kind",
-        "fromEnv"
+        "kind"
       ],
       "type": "object"
     },
@@ -352,9 +351,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "fromEnv"
-      ],
       "type": "object"
     },
     "oauthServer": {

@@ -189,11 +189,10 @@ func configSchemaOf() obj {
 	}
 	types := maps.Clone(ruleTypes)
 	for k, v := range map[string]map[string]any{
-		"envCredential": {"required": []string{"name", "host", "kind", "fromEnv"}},
+		"envCredential": {"required": []string{"name", "host", "kind"}},
 		"presetUse":     {"required": []string{"name"}},
 		"httpServer":    {"required": []string{"type", "url"}, "not": obj{"required": []string{"token", "oauth"}}},
 		"stdioServer":   {"required": []string{"type", "command"}},
-		"mcpToken":      {"required": []string{"fromEnv"}},
 		"fromEnv":       {"required": []string{"fromEnv"}},
 		"oauthServer":   {"dependencies": obj{"clientSecret": []string{"clientId"}}},
 		// A host other than these two names its kind, as apply wants.

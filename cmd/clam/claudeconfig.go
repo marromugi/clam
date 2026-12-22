@@ -120,6 +120,20 @@ func (c claudeConfig) check() error {
 	return nil
 }
 
+// gateway is c's API gateway and its host, or nil when Claude Code reaches
+// the Claude API.
+func (c claudeConfig) gateway() (*gatewayProvider, string, error) {
+	g := c.Provider.Gateway
+	if g == nil {
+		return nil, "", nil
+	}
+	host, _, err := (anthropic.Gateway{BaseURL: g.BaseURL}).Where()
+	if err != nil {
+		return nil, "", fmt.Errorf("claude.provider: %w", err)
+	}
+	return g, host, nil
+}
+
 // framingHeaders are headers HTTP itself sets, which cannot hold a token.
 var framingHeaders = []string{"connection", "content-length", "host", "te", "trailer", "transfer-encoding", "upgrade"}
 

@@ -17,7 +17,7 @@ import (
 
 // Kind is what a kind of git host, GitHub or GitLab, has of its own.
 type Kind struct {
-	// Name is how clam.json and `clam key` name it: "github", "gitlab".
+	// Name is how clam.json and the keychain name it: "github", "gitlab".
 	Name string
 	// Host is its public host, where a repository is unless set.
 	Host string
@@ -55,6 +55,9 @@ type Repo struct {
 	// branch its work is pushed to once the command ends. Which refs a push may
 	// change is left to the token and the repository's branch protection.
 	Branch string
+	// NoPush leaves the work unpushed when the command ends; with a Branch the
+	// command may still push, and the next run that pushes takes it along.
+	NoPush bool
 }
 
 // Token is where a repository's token comes from: FromEnv, else git's
@@ -169,8 +172,8 @@ func (r Repo) rules() []policy.Rule {
 // branch, pushes to it what the command left, committed or not, and what an
 // earlier run left unpushed.
 const cloneScript = `
-url=$1 ref=$2 branch=$3
-shift 3
+url=$1 ref=$2 branch=$3 push=$4
+shift 4
 if ! command -v git >/dev/null; then
 	echo "clam: the image has no git" >&2
 	exit 125
@@ -191,7 +194,7 @@ if [ "$(git config --file .git/config clam.cloned 2>/dev/null)" != true ]; then
 	fi
 	git config clam.cloned true || exit 125
 fi
-if [ -z "$branch" ]; then
+if [ -z "$branch" ] || [ -z "$push" ]; then
 	exec "$@"
 fi
 
@@ -220,7 +223,11 @@ exit $code
 
 // command is what runs args in a clone of r.
 func (r Repo) command(args []string) []string {
-	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.Where() + ".git", r.Ref, r.Branch}, args...)
+	push := "push"
+	if r.NoPush {
+		push = ""
+	}
+	return append([]string{"/bin/sh", "-c", cloneScript, "clam", "https://" + r.Where() + ".git", r.Ref, r.Branch, push}, args...)
 }
 
 // Apply has spec's command run in a clone of r, and lets it fetch r and, with a
