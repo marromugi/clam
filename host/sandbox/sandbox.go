@@ -562,6 +562,9 @@ func (l guestLog) failed() []string {
 	return failed
 }
 
+// errLookAgain, from see, has watch copy the logs again at once.
+var errLookAgain = errors.New("look again")
+
 // watch calls see with a fresh copy of vm's logs, twice a second, until see
 // says it is done. It fails once no copy could be made for a minute.
 func (s *Sandbox) watch(ctx context.Context, vm backend.VM, see func(guestLog) (done bool, err error)) error {
@@ -582,6 +585,8 @@ func (s *Sandbox) watch(ctx context.Context, vm backend.VM, see func(guestLog) (
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
+		case errors.Is(err, errLookAgain):
+			continue
 		case err != nil || done:
 			return err
 		case time.Since(last) > time.Minute:
@@ -626,9 +631,10 @@ func (s *Sandbox) Wait(ctx context.Context, out io.Writer) (code int, err error)
 			return false, nil
 		}
 		// The log may have grown between its copy and done's: look once more.
+		// done comes after the last of the log, so a copy made now has it all.
 		if !done {
 			done = true
-			return false, nil
+			return false, errLookAgain
 		}
 		failed := strings.Join(l.failed(), "; ")
 		var err error
