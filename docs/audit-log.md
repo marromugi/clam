@@ -27,7 +27,7 @@
 
 recorder はホストの `clam` プロセスの中で動く。サンドボックス 1 つにつき `clam` プロセスが 1 つあり、それが終わると VM も止まる。エージェントの通信はすべてこのプロセスを通ってゲートウェイ VM に届く（`host/sandbox/gateway.go` の `ToGateway`）。だから、recorder が止まれば何も外に出ず、recorder を `clam` より長く生かす必要はない。
 
-記録は `~/Library/Application Support/clam/audit/<sandbox>.jsonl`（権限 0600）に追記する。`clam resume` では同じファイルに続けて書き、`clam delete` でサンドボックスと一緒に消す。何も残らず消える新しいサンドボックス（クローンの失敗など）の記録も一緒に消える。
+記録は `~/.clam/audit/<sandbox>.jsonl`（権限 0600）に追記する。`clam resume` では同じファイルに続けて書き、`clam delete` でサンドボックスと一緒に消す。何も残らず消える新しいサンドボックス（クローンの失敗など）の記録も一緒に消える。
 
 開くのは、`sandbox.Start` がそのサンドボックスのロックを取った後。開くときに読むのは末尾だけで、改行で終わっていない最後の行は捨てる。受領を返す前に途切れた行なので、記録済みではない。
 

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"clam/audit"
+	"clam/host/userdir"
 )
 
 // MaxBytes is how large a record may grow; past it every entry but a run's
@@ -29,11 +30,11 @@ const MaxLine = 4 << 20
 
 // Path is where the record of the kept sandbox name is.
 func Path(name string) (string, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := userdir.Records("audit")
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "clam", "audit", name+".jsonl"), nil
+	return filepath.Join(dir, name+".jsonl"), nil
 }
 
 // Remove deletes the record of the kept sandbox name, if it has one.

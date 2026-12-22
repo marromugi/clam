@@ -15,7 +15,7 @@ clam.json の各フィールドは `docs/config.md`、資格情報の出どこ�
 | --- | --- | --- | --- |
 | clam.json | リポジトリ | PR | 届く先と許すこと: MCP サーバー、呼んでよいツール、rule、preset、provider、managed settings のファイル、私的アドレスのホスト。資格情報は出どころ（`fromEnv` の変数名、`from`）だけ |
 | 資格情報の値 | 各自の macOS キーチェーン、または各自の環境変数 | `clam login`、`clam logout`、シェル | トークン、鍵、OAuth のトークン |
-| 承認の記録 | 各自のホストの `~/Library/Application Support/clam/approved/` | `clam approve` | 各自が最後に承認した clam.json の中身 |
+| 承認の記録 | 各自のホストの `~/.clam/approved/` | `clam approve` | 各自が最後に承認した clam.json の中身 |
 
 - clam.json を書き換えるコマンドは作らない（`clam mcp add` などはない）。clam.json はエディタで書き、PR で変える。
 - clam.json に値は書けない。値の入るフィールドがない（`docs/config.md`）。
@@ -251,7 +251,7 @@ clam の外に置くもの: clam.json の変更をチームで見る仕組み。
 
 ### 置き場所
 
-`os.UserConfigDir()`（`~/Library/Application Support`）の `clam/approved/<clam.json のパスの SHA-256>.json`。フォルダは 0700、ファイルは 0600 で、一時ファイルに書いて rename で置き換える。
+`~/.clam/approved/<clam.json のパスの SHA-256>.json`（[user-config.md](user-config.md#置き場所)）。フォルダは 0700、ファイルは 0600 で、一時ファイルに書いて rename で置き換える。
 
 ```json
 {
