@@ -135,10 +135,69 @@ func (v *vm) CopyOut(ctx context.Context, src, dst string) error {
 	return err
 }
 
+// Stop sends Init SIGTERM itself and watches for the VM to end, which
+// `container stop` sees seconds late; past StopGrace, `container stop` ends it.
 func (v *vm) Stop(ctx context.Context) error {
-	_, err := run(ctx, "stop", "--time", strconv.Itoa(int(backend.StopGrace.Seconds())), v.name)
-	os.RemoveAll(v.dir)
-	return err
+	defer os.RemoveAll(v.dir)
+	return stopVM(ctx, backend.StopGrace, stopPoll,
+		func() error { _, err := run(ctx, "kill", "--signal", "TERM", v.name); return err },
+		func() (bool, error) { return v.running(ctx) },
+		func(grace time.Duration) error {
+			// It runs past ctx's end, which is what it ends the VM for.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace+30*time.Second)
+			defer cancel()
+			_, err := run(ctx, "stop", "--time", strconv.Itoa(int(grace.Seconds())), v.name)
+			return err
+		})
+}
+
+// stopPoll is how often Stop looks whether the VM has ended.
+const stopPoll = 50 * time.Millisecond
+
+// stopVM ends a VM: term sends Init SIGTERM, and once running says it has
+// ended within grace, it is done; else force ends it, given the grace left.
+// When term fails, force has all the grace.
+func stopVM(ctx context.Context, grace, poll time.Duration, term func() error, running func() (bool, error), force func(grace time.Duration) error) error {
+	if err := term(); err != nil {
+		return force(grace)
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if on, err := running(); err == nil && !on {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return force(0)
+		case <-time.After(poll):
+		}
+	}
+	return force(0)
+}
+
+// running says whether the VM runs; one removed, as --rm does once it stops,
+// does not.
+func (v *vm) running(ctx context.Context) (bool, error) {
+	return runningFrom(run(ctx, "inspect", v.name))
+}
+
+// runningFrom reads what `container inspect` gave.
+func runningFrom(out []byte, err error) (bool, error) {
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return false, nil
+		}
+		return false, err
+	}
+	var vms []struct {
+		Status struct {
+			State string `json:"state"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(out, &vms); err != nil {
+		return false, err
+	}
+	return len(vms) == 1 && vms[0].Status.State == "running", nil
 }
 
 func (b *Backend) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
