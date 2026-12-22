@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -462,5 +463,50 @@ func TestAboutUserConfig(t *testing.T) {
 	cf.raw = []byte("{")
 	if _, err := about(options{verb: "run"}, sandbox.Spec{}, cf, nil, ""); err == nil || !strings.HasPrefix(err.Error(), cf.name()+": ") {
 		t.Errorf("%v; want it to name %s", err, cf.name())
+	}
+}
+
+// A provider only the user's file names is the one clam login keeps a key
+// for and clam logout takes out.
+func TestLoginProviderUserConfig(t *testing.T) {
+	quiet(t)
+	useUserConfig(t, `{"claude": {"provider": {"type": "gateway", "baseUrl": "https://llm.corp.test/v1", "token": {"from": "keychain"}}}}`)
+	dir := t.TempDir()
+	kept := memStore{}
+	k := fakeKeyring(nil, kept, map[string]string{"a token of the API gateway llm.corp.test": "v"})
+	if err := login(context.Background(), "provider", []string{"claude", "-dir", dir}, k); err != nil || kept["claude-gateway llm.corp.test"] != "v" || len(kept) != 1 {
+		t.Fatalf("login: kept %q, %v; want the gateway's token alone", kept, err)
+	}
+	kept["anthropic"] = "keep"
+	if err := logout(context.Background(), "provider", []string{"claude", "-dir", dir}, k); err != nil || len(kept) != 1 || kept["anthropic"] != "keep" {
+		t.Errorf("logout: kept %q, %v; want the gateway's token alone taken out", kept, err)
+	}
+}
+
+// The start block shortens the user's file under home as it does clam.json.
+func TestAboutUserConfigShort(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".clam", "config.json")
+	before := userConfigPath
+	t.Cleanup(func() { userConfigPath = before })
+	userConfigPath = func() (string, error) { return path, nil }
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cf, err := withUserConfig(configFile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := about(options{verb: "run"}, sandbox.Spec{Name: "clam-1", Image: "i"}, cf, nil, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		if l.label == "config" && l.value != "~/.clam/config.json" {
+			t.Errorf("config %q; want ~/.clam/config.json", l.value)
+		}
 	}
 }
