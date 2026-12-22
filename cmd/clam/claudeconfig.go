@@ -61,29 +61,43 @@ type anthropicProvider struct {
 }
 
 // providerKey is where the Claude API's key comes from: From, one of
-// providerKeyFrom.
+// providerKeyFrom once check has passed.
 type providerKey struct {
-	From string `json:"from"`
+	From keySource `json:"from"`
 	// Command prints the key, with From "command". TTLMs is how long a key
 	// a command printed is used, with From "apiKeyHelper" or "command".
 	Command string `json:"command"`
 	TTLMs   int    `json:"ttlMs"`
 }
 
-// providerKeyFrom are the places the Claude API's key may come from:
-// "apiKeyHelper" is Claude Code's setting, and "env" is $ANTHROPIC_API_KEY or
-// $CLAUDE_CODE_OAUTH_TOKEN.
-var providerKeyFrom = []string{"apiKeyHelper", "command", "keychain", "env"}
+// keySource is a place the Claude API's key may come from.
+type keySource string
+
+const (
+	// keyFromHelper is Claude Code's apiKeyHelper setting.
+	keyFromHelper   keySource = "apiKeyHelper"
+	keyFromCommand  keySource = "command"
+	keyFromKeychain keySource = "keychain"
+	// keyFromEnv is $ANTHROPIC_API_KEY, else $CLAUDE_CODE_OAUTH_TOKEN.
+	keyFromEnv keySource = "env"
+)
+
+var providerKeyFrom = []keySource{keyFromHelper, keyFromCommand, keyFromKeychain, keyFromEnv}
+
+// uncheckedSource stops on a key source check has not passed: a bug.
+func uncheckedSource(s keySource) {
+	panic(fmt.Sprintf("claude.provider: key: from %q was not checked", s))
+}
 
 // check refuses what k cannot be.
 func (k providerKey) check() error {
 	if !slices.Contains(providerKeyFrom, k.From) {
 		return fmt.Errorf(`from %q: want "apiKeyHelper", "command", "keychain" or "env"`, k.From)
 	}
-	if (k.From == "command") != (k.Command != "") {
+	if (k.From == keyFromCommand) != (k.Command != "") {
 		return errors.New(`command goes with {"from": "command"}, which wants one`)
 	}
-	if k.TTLMs != 0 && k.From != "apiKeyHelper" && k.From != "command" {
+	if k.TTLMs != 0 && k.From != keyFromHelper && k.From != keyFromCommand {
 		return errors.New(`ttlMs goes with {"from": "apiKeyHelper"} or {"from": "command"} only`)
 	}
 	if k.TTLMs < 0 || k.TTLMs > maxTTLMs {
@@ -93,6 +107,7 @@ func (k providerKey) check() error {
 }
 
 // ttl is how long a key k's command printed is used; 0 is the command's own.
+// Under a second is a second.
 func (k providerKey) ttl() time.Duration { return time.Duration(k.TTLMs) * time.Millisecond }
 
 // gatewayProvider is a company's API gateway that speaks the Messages API.
@@ -229,7 +244,7 @@ func (c claudeConfig) provider(spec *sandbox.Spec, helper keyHelper, ks credenti
 	default:
 		h := claude.Command(t.Command, time.Duration(t.TTLMs)*time.Millisecond, "the gateway's token command")
 		if t.Command == "" {
-			if h, err = claude.SettingsHelper(claude.SettingsFiles(ks.Getenv), ks.Getenv); err != nil {
+			if h, err = claude.SettingsHelper(claude.SettingsFiles(ks.Getenv), ks.Getenv, 0); err != nil {
 				return nil, err
 			}
 			if h == nil {
@@ -251,31 +266,35 @@ func anthropicKey(spec *sandbox.Spec, helper keyHelper, from *providerKey, ks cr
 	var h *claude.Helper
 	var err error
 	what := "apiKeyHelper"
-	switch {
-	case helper.Flag != "" || from == nil:
-		if h, err = helper.Find(); err == nil && h == nil {
+	if helper.Flag != "" || from == nil {
+		if h, err = helper.Find(); err != nil {
+			return nil, err
+		}
+		if h == nil {
 			return claudeKey(ks)
 		}
-	case from.From == "apiKeyHelper":
-		if h, err = claude.SettingsHelper(claude.SettingsFiles(ks.Getenv), ks.Getenv); err == nil && h == nil {
-			return nil, errors.New(`claude.provider: key: {"from": "apiKeyHelper"}, and Claude Code's settings have none`)
+	} else {
+		switch from.From {
+		case keyFromHelper:
+			if h, err = claude.SettingsHelper(claude.SettingsFiles(ks.Getenv), ks.Getenv, from.ttl()); err != nil {
+				return nil, err
+			}
+			if h == nil {
+				return nil, fmt.Errorf(`claude.provider: key: {"from": "apiKeyHelper"}, and Claude Code's settings have none: put one in %s`, userSettings(ks.Getenv))
+			}
+		case keyFromCommand:
+			what = "claude.provider's key command"
+			h = claude.Command(from.Command, from.ttl(), what)
+		case keyFromKeychain:
+			return keptClaudeKey(ks, false)
+		case keyFromEnv:
+			if k, ok := envClaudeKey(ks.Getenv); ok {
+				return k, nil
+			}
+			return nil, fmt.Errorf(`claude.provider: key: {"from": "env"}, and neither $%s nor $%s is set`, anthropic.APIKey.Env, anthropic.PlanToken.Env)
+		default:
+			uncheckedSource(from.From)
 		}
-		if h != nil {
-			h = h.Lasting(from.ttl())
-		}
-	case from.From == "command":
-		what = "claude.provider's key command"
-		h = claude.Command(from.Command, from.ttl(), what)
-	case from.From == "keychain":
-		return keptClaudeKey(ks)
-	default:
-		if k, ok := envClaudeKey(ks.Getenv); ok {
-			return k, nil
-		}
-		return nil, fmt.Errorf(`claude.provider: key: {"from": "env"}, and neither $%s nor $%s is set`, anthropic.APIKey.Env, anthropic.PlanToken.Env)
-	}
-	if err != nil {
-		return nil, err
 	}
 	say.Note("Running " + what + " for the API key")
 	v, err := h.First()
@@ -284,6 +303,12 @@ func anthropicKey(spec *sandbox.Spec, helper keyHelper, from *providerKey, ks cr
 	}
 	spec.Renew = append(spec.Renew, h.Renewed(v))
 	return anthropic.Key{Value: v, From: anthropic.Helper}, nil
+}
+
+// userSettings is the user's Claude Code settings, where an apiKeyHelper
+// is put.
+func userSettings(getenv func(string) string) string {
+	return filepath.Join(claude.ConfigDir(getenv), "settings.json")
 }
 
 // files sets c's managed settings, CLAUDE.md and the host's ~/.claude on cl:

@@ -55,13 +55,14 @@ func ConfigDir(getenv func(string) string) string {
 }
 
 // SettingsHelper is the apiKeyHelper of files, as KeyHelper finds one, or
-// nil when none has one.
-func SettingsHelper(files []string, getenv func(string) string) (*Helper, error) {
-	return findHelper(files, getenv)
+// nil when none has one. Its keys last ttl, or, when ttl is 0, what
+// CLAUDE_CODE_API_KEY_HELPER_TTL_MS says, in the settings or else getenv.
+func SettingsHelper(files []string, getenv func(string) string, ttl time.Duration) (*Helper, error) {
+	return findHelper(files, getenv, ttl)
 }
 
-// Command is a command, not Claude Code's apiKeyHelper, that prints a token
-// lasting ttl, or the default when ttl is 0. what names it to the user.
+// Command is a command that prints a token lasting ttl, or the default when
+// ttl is 0; under a second is a second. what names it to the user.
 func Command(command string, ttl time.Duration, what string) *Helper {
 	if ttl == 0 {
 		ttl = defaultTTL
@@ -69,8 +70,9 @@ func Command(command string, ttl time.Duration, what string) *Helper {
 	return &Helper{command: command, ttl: max(ttl, time.Second), what: what}
 }
 
-// findHelper returns the helper of files, or nil when none has one.
-func findHelper(files []string, getenv func(string) string) (*Helper, error) {
+// findHelper returns the helper of files, or nil when none has one; ttl is as
+// SettingsHelper has it.
+func findHelper(files []string, getenv func(string) string, ttl time.Duration) (*Helper, error) {
 	for _, path := range files {
 		b, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -88,6 +90,9 @@ func findHelper(files []string, getenv func(string) string) (*Helper, error) {
 		}
 		if settings.APIKeyHelper == "" {
 			continue
+		}
+		if ttl != 0 {
+			return Command(settings.APIKeyHelper, ttl, "apiKeyHelper"), nil
 		}
 		ms := getenv(ttlName)
 		if v, ok := settings.Env[ttlName]; ok {
@@ -216,15 +221,5 @@ func KeyHelper(command string, files []string, getenv func(string) string) (*Hel
 	if getenv(anthropic.APIKey.Env) != "" {
 		return nil, nil
 	}
-	return findHelper(files, getenv)
-}
-
-// Lasting is h with keys that last ttl, or h when ttl is 0.
-func (h *Helper) Lasting(ttl time.Duration) *Helper {
-	if ttl == 0 {
-		return h
-	}
-	l := *h
-	l.ttl = max(ttl, time.Second)
-	return &l
+	return findHelper(files, getenv, 0)
 }

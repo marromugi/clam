@@ -681,7 +681,7 @@ func claudeKey(ks credential.Keys) (anthropic.Key, error) {
 	if k, ok := envClaudeKey(ks.Getenv); ok {
 		return k, nil
 	}
-	return keptClaudeKey(ks)
+	return keptClaudeKey(ks, true)
 }
 
 // envClaudeKey is Claude Code's key in the environment, an API key before a
@@ -697,8 +697,9 @@ func envClaudeKey(getenv func(string) string) (anthropic.Key, bool) {
 }
 
 // keptClaudeKey is Claude Code's key in the keychain, an API key before a
-// plan's token, else an API key asked for.
-func keptClaudeKey(ks credential.Keys) (anthropic.Key, error) {
+// plan's token, else an API key asked for. With envLooked false, the asking
+// does not name the variable, which was not looked at.
+func keptClaudeKey(ks credential.Keys, envLooked bool) (anthropic.Key, error) {
 	for _, k := range []anthropic.Key{{}, {From: anthropic.Plan}} {
 		where := anthropic.APIKey
 		if k.From == anthropic.Plan {
@@ -713,7 +714,11 @@ func keptClaudeKey(ks credential.Keys) (anthropic.Key, error) {
 			return k, nil
 		}
 	}
-	v, err := ks.Ask(anthropic.APIKey)
+	ask := anthropic.APIKey
+	if !envLooked {
+		ask.Env = ""
+	}
+	v, err := ks.Ask(ask)
 	return anthropic.Key{Value: v}, err
 }
 
