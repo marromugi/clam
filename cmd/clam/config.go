@@ -702,7 +702,7 @@ func claudeKey(ks credential.Keys) (anthropic.Key, error) {
 	return anthropic.Key{Value: v}, err
 }
 
-// agySpec is the spec of `clam antigravity`: the config at path, which may be
+// agySpec is the spec of `clam agy`: the config at path, which may be
 // empty, with what agy needs. Its key is one of ks.
 func agySpec(cf configFile, repo *gitrepo.Repo, a antigravity.Agy, ks credential.Keys) (sandbox.Spec, error) {
 	a.Push = repo != nil && repo.Branch != ""

@@ -161,8 +161,8 @@ func TestParseClaude(t *testing.T) {
 // `clam shell` still want one of them.
 func TestParseEmpty(t *testing.T) {
 	for verb, args := range map[string][]string{
-		"claude":      {"-p", "make a script"},
-		"antigravity": {},
+		"claude": {"-p", "make a script"},
+		"agy":    {},
 	} {
 		o, err := parse(verb, args)
 		if err != nil || o.dir != "" || o.repo != nil {
@@ -182,12 +182,12 @@ func TestParseEmpty(t *testing.T) {
 }
 
 func TestParseAntigravity(t *testing.T) {
-	o, err := parse("antigravity", []string{"-repo", "me/x", "-push", "-model", "m", "-p", "fix it"})
+	o, err := parse("agy", []string{"-repo", "me/x", "-push", "-model", "m", "-p", "fix it"})
 	if err != nil || o.claude != nil || !reflect.DeepEqual(*o.agy, antigravity.Agy{Prompt: "fix it", Print: true, Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
 	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "it"}, {"-dir", ".", "-key-helper", "x"}} {
-		if _, err := parse("antigravity", args); err == nil {
+		if _, err := parse("agy", args); err == nil {
 			t.Errorf("%q accepted", args)
 		}
 	}
@@ -497,8 +497,8 @@ func TestHelp(t *testing.T) {
 		"delete -h":        "clam delete [name...]",
 		"claude --help":    "-key-helper",
 		"help claude":      "-key-helper",
-		"antigravity -h":   "Gemini",
-		"help antigravity": "Gemini",
+		"agy -h":           "Gemini",
+		"help agy":         "Gemini",
 		"login -h":         "clam login mcp server",
 		"login mcp -h":     "-config",
 		"help logout":      "clam logout mcp",
@@ -521,7 +521,7 @@ func TestHelp(t *testing.T) {
 	for args, want := range map[string]string{
 		"key set anthropic":             "`clam login provider claude`",
 		"key set claude-subscription":   "`clam login provider claude`",
-		"key set gemini":                "`clam login provider antigravity`",
+		"key set gemini":                "`clam login provider agy`",
 		"key set gitlab":                "`clam login tool glab`",
 		"key set gitlab group/app":      "`clam login repo group/app`",
 		"key delete github me/x":        "`clam logout repo me/x`",
@@ -576,7 +576,7 @@ func TestRecord(t *testing.T) {
 		{verb: "claude", made: []string{"-dir", ".", "fix it"}, p: true, err: "-p wants a prompt"},
 		{verb: "claude", made: []string{"-dir", ".", "fix it"}, p: true, resume: []string{"go on"},
 			want: func(o options) bool { return o.claude.Print && o.claude.Prompt == "go on" && o.repo == nil }},
-		{verb: "antigravity", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return reflect.DeepEqual(*o.agy, antigravity.Agy{Model: "g"}) }},
+		{verb: "agy", made: []string{"-dir", ".", "-model", "g"}, want: func(o options) bool { return reflect.DeepEqual(*o.agy, antigravity.Agy{Model: "g"}) }},
 		{verb: "run", made: []string{"-dir", ".", "--", "make", "test"},
 			want: func(o options) bool {
 				return slices.Equal(o.command, []string{"make", "test"}) && o.config == ""
@@ -700,9 +700,9 @@ func TestParseShellNew(t *testing.T) {
 func TestShellOptions(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for verb, made := range map[string][]string{
-		"claude":      {"-repo", "me/x", "-push", "-model", "m", "fix it"},
-		"antigravity": {"-dir", ".", "-model", "g"},
-		"run":         {"-dir", ".", "--", "make", "test"},
+		"claude": {"-repo", "me/x", "-push", "-model", "m", "fix it"},
+		"agy":    {"-dir", ".", "-model", "g"},
+		"run":    {"-dir", ".", "--", "make", "test"},
 	} {
 		o, err := parse(verb, made)
 		if err != nil {
@@ -1083,5 +1083,18 @@ func TestWriteListSome(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
+	}
+}
+
+// A sandbox kept by `clam antigravity`, before it was `clam agy`, resumes
+// with agy; `clam antigravity` itself is gone.
+func TestAgyOldRecord(t *testing.T) {
+	o, err := record{Verb: "antigravity", Model: "g"}.options("clam-0123abcd", false, nil)
+	if err != nil || o.agy == nil || o.agy.Model != "g" {
+		t.Errorf("an antigravity record: %+v, %v; want agy", o, err)
+	}
+	var out strings.Builder
+	if code := cli([]string{"antigravity"}, &strings.Builder{}, &out); code != 2 || !strings.Contains(out.String(), "clam agy") {
+		t.Errorf("clam antigravity: exit %d, %q; want 2 and the usage", code, out.String())
 	}
 }

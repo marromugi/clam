@@ -32,7 +32,7 @@ var loginKinds = []struct{ kind, name string }{
 	{"mcp", "server"},
 	{"repo", "owner/name"},
 	{"credential", "name"},
-	{"provider", "claude|antigravity"},
+	{"provider", "claude|agy"},
 	{"tool", strings.Join(toolNames(), "|")},
 }
 
@@ -456,10 +456,10 @@ func loginProvider(l locate, name string, k keyring) error {
 			key = anthropic.PlanToken
 		}
 		return k.keep(key)
-	case "antigravity":
+	case "agy":
 		return k.keep(google.APIKey)
 	}
-	return fmt.Errorf("provider %q: want claude or antigravity", name)
+	return fmt.Errorf("provider %q: want claude or agy", name)
 }
 
 func loginTool(ctx context.Context, name string, k keyring) error {
@@ -564,10 +564,10 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 			} else if h != nil {
 				say.Note("Claude Code's apiKeyHelper gives the key, and clam keeps none of it; it comes before the keychain")
 			}
-		case "antigravity":
+		case "agy":
 			keys = []credential.Key{google.APIKey}
 		default:
-			return fmt.Errorf("provider %q: want claude or antigravity", name)
+			return fmt.Errorf("provider %q: want claude or agy", name)
 		}
 		for _, key := range keys {
 			there, err := k.forget(key.Name)
@@ -658,8 +658,8 @@ func runLoginStatus(args []string, stdout io.Writer, k keyring) error {
 	if len(rest) == 1 {
 		harness = rest[0]
 	}
-	if len(rest) > 1 || !slices.Contains([]string{"claude", "antigravity", "run"}, harness) {
-		return fmt.Errorf("want claude, antigravity or run after the options; got %q", rest)
+	if len(rest) > 1 || !slices.Contains([]string{"claude", "agy", "run"}, harness) {
+		return fmt.Errorf("want claude, agy or run after the options; got %q", rest)
 	}
 	path, c, err := loginConfig(l)
 	if err != nil {
@@ -791,8 +791,8 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 			}
 		}
 		out = append(out, s)
-	case harness == "antigravity":
-		out = append(out, key("provider", "antigravity", google.APIKey, "clam login provider antigravity"))
+	case harness == "agy":
+		out = append(out, key("provider", "agy", google.APIKey, "clam login provider agy"))
 	}
 	if repo != "" {
 		r := gitrepo.Repo{Name: repo}

@@ -49,12 +49,12 @@ RUN apk add --no-cache go && go install golang.org/x/tools/gopls@latest
 
 ```bash
 container build -t clam-antigravity:latest -f images/antigravity/Dockerfile .
-bin/clam antigravity -repo owner/name -push
-bin/clam antigravity -dir ./project -p "fix the failing test"
-bin/clam antigravity                             # an empty workspace
+bin/clam agy -repo owner/name -push
+bin/clam agy -dir ./project -p "fix the failing test"
+bin/clam agy                             # an empty workspace
 ```
 
-`clam antigravity` runs Google's Antigravity CLI, `agy`, the same way: in this terminal, or with `-p` on the prompt alone, printing its answer. It uses a Gemini API key of Google AI Studio, from `GEMINI_API_KEY`, the macOS keychain (`clam login provider antigravity`), or asked for. The options are those of `clam claude`, without `-key-helper`; `-model` takes a name as agy lists it, such as `"Gemini 3.6 Flash (Low)"`. A key of the free tier cannot use every model.
+`clam agy` runs Google's Antigravity CLI, `agy`, the same way: in this terminal, or with `-p` on the prompt alone, printing its answer. It uses a Gemini API key of Google AI Studio, from `GEMINI_API_KEY`, the macOS keychain (`clam login provider agy`), or asked for. The options are those of `clam claude`, without `-key-helper`; `-model` takes a name as agy lists it, such as `"Gemini 3.6 Flash (Low)"`. A key of the free tier cannot use every model.
 
 - agy asks for a color scheme and for your agreement to Google's terms each time it opens in this terminal, as the VM starts with no settings. With `-p` it asks neither.
 - Any code in the VM can use the key through the gateway, to ask the model. Set a spend limit in Google AI Studio: clam has none.

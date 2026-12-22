@@ -107,7 +107,7 @@ func TestLoginKeeps(t *testing.T) {
 		{kind: "mcp", name: "local", fails: true},
 		{kind: "repo", name: "me/x", typed: map[string]string{"a GitHub token that may write to github.com/me/x": "v"}, want: "github me/x"},
 		{kind: "repo", name: "me/x", env: map[string]string{"GITHUB_TOKEN": "g"}},
-		{kind: "provider", name: "antigravity", typed: map[string]string{"a Gemini API key of Google AI Studio": "v"}, want: "gemini"},
+		{kind: "provider", name: "agy", typed: map[string]string{"a Gemini API key of Google AI Studio": "v"}, want: "gemini"},
 		{kind: "provider", name: "claude", typed: map[string]string{"an API key of the Claude Console": "v"}, want: "anthropic"},
 		{kind: "provider", name: "claude", typed: map[string]string{"Keep a Claude plan's token, from `claude setup-token`, in place of an API key?": "y", "a token `claude setup-token` printed": "v"}, want: "claude-subscription"},
 		{kind: "provider", name: "claude", env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "p"}},
@@ -401,7 +401,7 @@ func TestLogout(t *testing.T) {
 	}
 	k := fakeKeyring(nil, kept, nil)
 	for _, args := range [][]string{
-		{"credential", "tracker"}, {"mcp", "notes"}, {"repo", "me/x"}, {"provider", "claude"}, {"provider", "antigravity"}, {"tool", "glab"},
+		{"credential", "tracker"}, {"mcp", "notes"}, {"repo", "me/x"}, {"provider", "claude"}, {"provider", "agy"}, {"tool", "glab"},
 	} {
 		if err := logout(context.Background(), args[0], []string{args[1], "-config", path}, k); err != nil {
 			t.Errorf("%q: %v", args, err)

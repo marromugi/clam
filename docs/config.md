@@ -4,7 +4,7 @@
 
 ## どの clam.json を読むか
 
-`clam run`、`clam claude`、`clam antigravity`、`clam login`、`clam logout`、`clam approve` は同じ順で選ぶ（`cmd/clam/locate.go`）。
+`clam run`、`clam claude`、`clam agy`、`clam login`、`clam logout`、`clam approve` は同じ順で選ぶ（`cmd/clam/locate.go`）。
 
 1. `-config file` があればそのファイル。`-config ''` なら読まない。
 2. `-dir folder` があれば `folder/clam.json`。
@@ -19,7 +19,7 @@
 ## 読み方の決まり
 
 - JSON の値は 1 つだけ。知らないフィールドがあると読み込みは失敗する（綴り間違いで rule や上限が黙って抜けないように）。
-- 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam antigravity` ではそれも既定のイメージがある。
+- 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam agy` ではそれも既定のイメージがある。
 - 資格情報の値はファイルに書かない。`fromEnv` が名指す clam 自身の環境変数か、各自のキーチェーン（`clam login`）から読み、値はゲートウェイ VM にだけ渡る。エージェントにも MCP サーバーにも見えない。
 
 ## エディタで使う
@@ -69,7 +69,7 @@ clam schema > clam.schema.json
 | フィールド | 型 | 既定 | 中身 |
 | --- | --- | --- | --- |
 | `$schema` | 文字列 | なし | エディタが使う JSON Schema。clam は読み飛ばす |
-| `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam antigravity` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
+| `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam agy` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
 | `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない。`clam claude` では、clam が Claude Code に決める変数（`ANTHROPIC_BASE_URL`、`CLAUDE_CODE_USE_VERTEX` など）と鍵の代わりの値の変数（`ANTHROPIC_API_KEY` など）は書けない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |
 | `memoryMiB` | 整数 | 4096 | エージェントのメモリの上限 |
@@ -85,7 +85,7 @@ clam schema > clam.schema.json
 | `mcpServers` | 名前→[MCP サーバー](#mcpservers) | なし | エージェントのハーネスに教える MCP サーバー |
 | `tools` | 文字列の配列 | なし | エージェントがイメージの中で使う [tool](../README.md#tools) の名前（`glab`、`gcloud`）。tool ごとに、その provider の rule と資格情報が足される。`glab` のトークンは環境変数・キーチェーン・入力の順に探し、`gcloud` はこの Mac の gcloud のアカウント・プロジェクト・トークンを使う |
 | `gcloud.apis` | 文字列の配列 | なし | `gcloud` が呼んでよい Google Cloud の API。ホスト `<name>.googleapis.com` の `<name>` で書く。`tools` に `gcloud` がある時は 1 つ以上必須 |
-| `claude` | [claude](#claude) | なし | `clam claude` が Claude Code に渡すもの。`clam run` と `clam antigravity` は読み飛ばす |
+| `claude` | [claude](#claude) | なし | `clam claude` が Claude Code に渡すもの。`clam run` と `clam agy` は読み飛ばす |
 
 ## rule
 
