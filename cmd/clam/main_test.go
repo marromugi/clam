@@ -147,13 +147,37 @@ func TestParseClaude(t *testing.T) {
 	if o, err = parse("claude", []string{"-repo", "me/x", "-push", "-model", "m", "--", "-fix the tests"}); err != nil || !reflect.DeepEqual(*o.claude, claude.Claude{Prompt: "-fix the tests", Model: "m"}) || o.config != "" {
 		t.Errorf("%+v, %v", o, err)
 	}
-	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"fix it"}} {
+	for _, args := range [][]string{{"-dir", ".", "-p"}, {"-dir", ".", "fix", "the", "tests"}, {"-push"}, {"-ref", "v1"}} {
 		if _, err := parse("claude", args); err == nil {
 			t.Errorf("%q accepted", args)
 		}
 	}
 	if o, err := parse("claude", []string{"-dir", "."}); err != nil || o.claude.Prompt != "" || o.claude.Print {
 		t.Errorf("no prompt: %+v, %v", o.claude, err)
+	}
+}
+
+// An agent with neither -repo nor -dir gets an empty workspace; `clam run` and
+// `clam shell` still want one of them.
+func TestParseEmpty(t *testing.T) {
+	for verb, args := range map[string][]string{
+		"claude":      {"-p", "make a script"},
+		"antigravity": {},
+	} {
+		o, err := parse(verb, args)
+		if err != nil || o.dir != "" || o.repo != nil {
+			t.Errorf("clam %s %q: %+v, %v; want an empty workspace", verb, args, o, err)
+		}
+		if r := o.record(time.Now()); r.Dir != "" || r.Repo != nil {
+			t.Errorf("clam %s %q: kept as %+v", verb, args, r)
+		}
+	}
+	if _, err := parse("run", []string{"--", "true"}); err == nil || !strings.Contains(err.Error(), "want -dir or -repo") {
+		t.Errorf("clam run -- true: %v, want -dir or -repo", err)
+	}
+	var out strings.Builder
+	if err := writeList(&out, []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"claude"}`}}, false); err != nil || !strings.Contains(out.String(), "(empty)") {
+		t.Errorf("list of an empty one: %q, %v", out.String(), err)
 	}
 }
 
@@ -467,8 +491,10 @@ func TestHelp(t *testing.T) {
 		"run -dir . -help": "-config",
 		"resume -h":        "clam resume name [-- command...]",
 		"help resume":      "-p",
+		"shell -h":         "clam shell name",
+		"help shell":       "pushes nothing",
 		"list -h":          "clam list",
-		"delete -h":        "clam delete name...",
+		"delete -h":        "clam delete [name...]",
 		"claude --help":    "-key-helper",
 		"help claude":      "-key-helper",
 		"antigravity -h":   "Gemini",
@@ -602,6 +628,102 @@ func TestParseResume(t *testing.T) {
 	}
 	if _, _, _, err := parseResume(nil); err == nil {
 		t.Error("no name accepted")
+	}
+}
+
+func TestParseShell(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if name, _, err := parseShell([]string{"clam-0123abcd"}); name != "clam-0123abcd" || err != nil {
+		t.Errorf("one name: %q, %v", name, err)
+	}
+	for args, want := range map[string]string{
+		"clam-0123abcd ls":    "clam resume clam-0123abcd -- command",
+		"clam-0123abcd -- ls": "clam resume clam-0123abcd -- command",
+		"-dir . ls":           "takes no command",
+		"-dir . -- ls":        "takes no command",
+		"-dir . -repo me/x":   "not both",
+		"-dir . -push":        "only with -repo",
+		"-nope":               "not defined",
+	} {
+		if _, _, err := parseShell(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("clam shell %s: %v, want %q", args, err, want)
+		}
+	}
+	if _, _, err := parseShell([]string{"-h"}); !strings.Contains(fmt.Sprint(err), "-push") {
+		t.Errorf("clam shell -h: %v, want the options", err)
+	}
+}
+
+// A new shell's sandbox is made as `clam run`'s would be, with the shell in
+// place of a command and nothing pushed when it ends.
+func TestParseShellNew(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		nil,
+		{"-config", "c.json"},
+		{"-dir", "."},
+		{"-repo", "me/x", "-ref", "main", "-push", "-config", "c.json"},
+	} {
+		name, o, err := parseShell(args)
+		if err != nil || name != "" {
+			t.Fatalf("clam shell %v: %q, %v", args, name, err)
+		}
+		if !o.shell || o.verb != "shell" || o.command != nil {
+			t.Errorf("clam shell %v: %+v, want a new shell", args, o)
+		}
+		if o.repo != nil && (!o.repo.NoPush || o.repo.Branch == "") {
+			t.Errorf("clam shell %v: %+v, want a branch for the next run and no push now", args, o.repo)
+		}
+		r := o.record(time.Now())
+		if _, err := r.options("clam-0123abcd", false, nil); err == nil || !strings.Contains(err.Error(), "clam shell clam-0123abcd") {
+			t.Errorf("clam resume of a shell's sandbox with no command: %v", err)
+		}
+		resumed, err := r.options("clam-0123abcd", false, []string{"make", "test"})
+		if err != nil || !reflect.DeepEqual(resumed.command, []string{"make", "test"}) || resumed.shell {
+			t.Errorf("clam resume of a shell's sandbox with a command: %+v, %v", resumed, err)
+		}
+		if resumed.repo != nil && (resumed.repo.NoPush || resumed.repo.Branch != o.repo.Branch) {
+			t.Errorf("clam resume of a shell's sandbox: %+v, want it to push to %s", resumed.repo, o.repo.Branch)
+		}
+		again, err := r.shellOptions("clam-0123abcd")
+		if err != nil || !again.shell || again.repo != nil && !again.repo.NoPush {
+			t.Errorf("clam shell of a shell's sandbox: %+v, %v", again, err)
+		}
+	}
+}
+
+// A shell starts the kept sandbox as `clam resume name` would, its keys and
+// rules included, with the shell in place of what it ran.
+func TestShellOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for verb, made := range map[string][]string{
+		"claude":      {"-repo", "me/x", "-push", "-model", "m", "fix it"},
+		"antigravity": {"-dir", ".", "-model", "g"},
+		"run":         {"-dir", ".", "--", "make", "test"},
+	} {
+		o, err := parse(verb, made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := o.record(time.Now())
+		resumed, err := r.options("clam-0123abcd", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.shellOptions("clam-0123abcd")
+		if err != nil || !got.shell {
+			t.Errorf("%s: %+v, %v; want a shell", verb, got, err)
+		}
+		if got.repo != nil {
+			if !got.repo.NoPush {
+				t.Errorf("%s: a shell's work would be pushed", verb)
+			}
+			got.repo.NoPush = false
+		}
+		got.shell = false
+		if !reflect.DeepEqual(got, resumed) {
+			t.Errorf("%s: %+v, want %+v as resumed, with the shell", verb, got, resumed)
+		}
 	}
 }
 
@@ -934,5 +1056,29 @@ func TestGitLabRepoAndAPI(t *testing.T) {
 	}
 	if len(spec.Credentials) != 2 || spec.Credentials[0].Name != "clam-gitlab-git" || spec.Credentials[1].Name != "clam-gitlab" {
 		t.Errorf("credentials %+v", spec.Credentials)
+	}
+}
+
+func TestWriteListNone(t *testing.T) {
+	var out strings.Builder
+	if err := writeList(&out, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, "No kept sandboxes.") {
+		t.Errorf("writeList(nil) = %q, want it to say there are none", got)
+	}
+}
+
+func TestWriteListSome(t *testing.T) {
+	var out strings.Builder
+	kept := []sandbox.Kept{{Name: "clam-1a2b3c4d", Record: `{"verb":"run","dir":"/tmp/p"}`, Bytes: 2048}}
+	if err := writeList(&out, kept, false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"NAME", "clam-1a2b3c4d", "2.0 KiB", "run", "/tmp/p"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
 	}
 }

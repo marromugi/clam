@@ -412,15 +412,6 @@ func TestLocate(t *testing.T) {
 	}
 }
 
-// Only a yes approves; nothing typed is no.
-func TestSaidYes(t *testing.T) {
-	for answer, want := range map[string]bool{"y": true, " Yes\n": true, "YES": true, "": false, "n": false, "yep": false, " ": false} {
-		if saidYes(answer) != want {
-			t.Errorf("%q: %v", answer, !want)
-		}
-	}
-}
-
 // Each kind of sandbox is made from the config as approved, not from the
 // file as it is later, and only `clam run` wants one.
 func TestSpecFromApproved(t *testing.T) {

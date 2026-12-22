@@ -7,8 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"clam/host/backend/applecontainer"
@@ -16,6 +16,7 @@ import (
 	"clam/host/harness/claude"
 	"clam/host/provider/gitrepo"
 	"clam/host/sandbox"
+	"clam/host/terminal"
 )
 
 // record is what a kept sandbox keeps of the command line that made it, to
@@ -70,6 +71,14 @@ func (r record) options(name string, printing bool, args []string) (options, err
 	case "antigravity":
 		o.agy = &antigravity.Agy{Model: r.Model, Print: printing}
 		prompt = &o.agy.Prompt
+	case "shell":
+		if printing {
+			return o, fmt.Errorf("%s was made for a shell, not an agent: -p goes only with an agent", name)
+		}
+		if len(args) == 0 {
+			return o, fmt.Errorf("%s was made by `clam shell`: `clam shell %[1]s` opens it again, and `clam resume %[1]s -- command` runs a command", name)
+		}
+		return o, o.takeArgs(args, nil, nil)
 	case "run":
 		if printing {
 			return o, fmt.Errorf("%s ran a command, not an agent: -p goes only with an agent", name)
@@ -117,22 +126,94 @@ func resume(args []string) (int, error) {
 	} else if err != nil {
 		return failed, err
 	}
-	if err := containerReady(); err != nil {
-		return failed, err
-	}
-	kept, err := sandbox.Find(context.Background(), applecontainer.New(), name)
+	r, err := keptRecord(name)
 	if err != nil {
 		return failed, err
-	}
-	var r record
-	if err := json.Unmarshal([]byte(kept.Record), &r); err != nil {
-		return failed, fmt.Errorf("%s: its record of how it was made does not read (%v); `clam delete %[1]s` takes it away", name, err)
 	}
 	o, err := r.options(name, printing, rest)
 	if err != nil {
 		return failed, err
 	}
 	return start(o)
+}
+
+// keptRecord is the record of the kept sandbox name.
+func keptRecord(name string) (record, error) {
+	var r record
+	if err := containerReady(); err != nil {
+		return r, err
+	}
+	kept, err := sandbox.Find(context.Background(), applecontainer.New(), name)
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal([]byte(kept.Record), &r); err != nil {
+		return r, fmt.Errorf("%s: its record of how it was made does not read (%v); `clam delete %[1]s` takes it away", name, err)
+	}
+	return r, nil
+}
+
+// parseShell reads the arguments of `clam shell`: a kept sandbox's name
+// alone, or the options of a new sandbox, as `clam run` has them, with no
+// command; none is a new sandbox with an empty workspace.
+func parseShell(args []string) (name string, o options, err error) {
+	switch {
+	case len(args) == 0 || strings.HasPrefix(args[0], "-") && !isHelp(args[0]):
+		o, err = parse("shell", args)
+		if err == nil {
+			o.shell = true
+			if o.repo != nil {
+				o.repo.NoPush = true
+			}
+		}
+		return "", o, err
+	case isHelp(args[0]):
+		_, err = parse("shell", args[:1])
+		return "", o, err
+	case len(args) > 1:
+		return "", o, fmt.Errorf("`clam shell` takes a sandbox's name alone; `clam resume %s -- command` runs a command", args[0])
+	}
+	return args[0], o, nil
+}
+
+// shellOptions are what opens a shell in the kept sandbox name, made with r:
+// its options as `clam resume name` has them, with the shell in place of the
+// command or agent, and nothing pushed when it ends.
+func (r record) shellOptions(name string) (options, error) {
+	var args []string // a command's sandbox runs its own; a shell's has none
+	if r.Verb == "shell" {
+		args = sandbox.Shell
+	}
+	o, err := r.options(name, false, args)
+	o.shell = true
+	if o.repo != nil {
+		o.repo.NoPush = true
+	}
+	return o, err
+}
+
+func shell(args []string) (int, error) {
+	o, err := shellFor(args, keptRecord)
+	if help := helpText(""); errors.As(err, &help) {
+		return 0, err
+	} else if err != nil {
+		return failed, err
+	}
+	return start(o)
+}
+
+// shellFor are the options `clam shell args` starts: a new sandbox's, or those
+// of the kept one args names, whose record kept gives.
+func shellFor(args []string, kept func(name string) (record, error)) (options, error) {
+	name, o, err := parseShell(args)
+	if err != nil || name == "" {
+		return o, err
+	}
+	r, err := kept(name)
+	if err != nil {
+		return o, err
+	}
+	return r.shellOptions(name)
 }
 
 func runList(args []string, stdout io.Writer) error {
@@ -149,25 +230,7 @@ func runList(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tCREATED\tSIZE\tCOMMAND\tFROM")
-	for _, k := range kept {
-		var r record
-		json.Unmarshal([]byte(k.Record), &r)
-		from := r.Dir
-		if r.Repo != nil {
-			from = r.Repo.Name
-			if r.Repo.Branch != "" {
-				from += " → " + r.Repo.Branch
-			}
-		}
-		created := ""
-		if !r.Created.IsZero() {
-			created = r.Created.Local().Format("2006-01-02 15:04")
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", k.Name, created, size(k.Bytes), r.Verb, from)
-	}
-	return w.Flush()
+	return listTo(stdout, kept, os.Getenv)
 }
 
 // size is n bytes for a person to read.
@@ -185,16 +248,23 @@ func size(n int64) string {
 }
 
 func runDelete(args []string) error {
-	if len(args) == 0 {
-		return errors.New("which sandbox? `clam list` shows them")
-	}
-	if isHelp(args[0]) {
+	if len(args) > 0 && isHelp(args[0]) {
 		return commandHelp("delete", "")
+	}
+	inTerminal := terminal.Is(os.Stdin) && terminal.Is(os.Stderr)
+	if len(args) == 0 && !inTerminal {
+		return errors.New("which sandbox? `clam list` shows them")
 	}
 	if err := containerReady(); err != nil {
 		return err
 	}
 	b := applecontainer.New()
+	if len(args) == 0 {
+		var err error
+		if args, err = chooseToDelete(b); err != nil || len(args) == 0 {
+			return err
+		}
+	}
 	var errs []error
 	for _, name := range args {
 		if err := sandbox.Delete(context.Background(), b, name); err != nil {
@@ -204,4 +274,58 @@ func runDelete(args []string) error {
 		say.Done("Deleted " + name)
 	}
 	return errors.Join(errs...)
+}
+
+// chooseToDelete has the person in this terminal choose kept sandboxes and
+// say yes to deleting them; nil when they choose none or say no.
+func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
+	kept, err := sandbox.List(context.Background(), b)
+	if err != nil {
+		return nil, err
+	}
+	color, width := pickerLooks(os.Stderr, os.Getenv)
+	return chooseFrom(kept, width, color, func(header string, lines []string) ([]int, error) {
+		return pick(os.Stdin, os.Stderr, header, lines, color)
+	}, askNo)
+}
+
+// chooseFrom has the person choose some of kept with choose, which is given
+// the table, and say yes to deleting them with ask; nil when there are none,
+// they choose none, or they say no.
+func chooseFrom(kept []sandbox.Kept, width int, color bool, choose func(header string, lines []string) ([]int, error), ask func(string) (bool, error)) ([]string, error) {
+	if len(kept) == 0 {
+		say.Note("No kept sandboxes to delete")
+		return nil, nil
+	}
+	rows := keptRows(kept)
+	header, lines := table(rows, color, width)
+	picked, err := choose(header, lines)
+	if err != nil {
+		return nil, err
+	}
+	if picked == nil {
+		say.Note("Nothing deleted")
+		return nil, nil
+	}
+	names := make([]string, len(picked))
+	for i, n := range picked {
+		names[i] = rows[n].name
+	}
+	yes, err := ask(deleteQuestion(names))
+	if err != nil {
+		return nil, err
+	}
+	if !yes {
+		say.Note("Nothing deleted")
+		return nil, nil
+	}
+	return names, nil
+}
+
+// deleteQuestion asks to delete names, saying it cannot be undone.
+func deleteQuestion(names []string) string {
+	if len(names) == 1 {
+		return "Delete " + names[0] + " and all that is in it? This cannot be undone."
+	}
+	return fmt.Sprintf("Delete these %d sandboxes (%s) and all that is in them? This cannot be undone.", len(names), strings.Join(names, ", "))
 }

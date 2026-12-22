@@ -298,24 +298,6 @@ func runApprove(args []string) error {
 	return a.confirm(e, state, r, unread)
 }
 
-// askNo asks a yes or no question whose answer is no unless said.
-func askNo(question string) (bool, error) {
-	answer, err := terminal.ReadSecret(os.Stdin, os.Stderr, say.Question(question, "[y/N]"))
-	if err != nil {
-		return false, err
-	}
-	return saidYes(answer), nil
-}
-
-// saidYes is whether answer is yes; nothing said is no.
-func saidYes(answer string) bool {
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "y", "yes":
-		return true
-	}
-	return false
-}
-
 // showLines writes lines to stderr, clear of what a command prints.
 func showLines(lines []string) {
 	say.Drop()
