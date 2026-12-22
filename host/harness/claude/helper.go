@@ -218,3 +218,13 @@ func KeyHelper(command string, files []string, getenv func(string) string) (*Hel
 	}
 	return findHelper(files, getenv)
 }
+
+// Lasting is h with keys that last ttl, or h when ttl is 0.
+func (h *Helper) Lasting(ttl time.Duration) *Helper {
+	if ttl == 0 {
+		return h
+	}
+	l := *h
+	l.ttl = max(ttl, time.Second)
+	return &l
+}

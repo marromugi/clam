@@ -650,3 +650,95 @@ func TestLoginGateway(t *testing.T) {
 		t.Error("logout of a command's token: taken")
 	}
 }
+
+// With clam.json's claude.provider.key, `clam login provider claude` readies
+// the key from there alone, and status and logout go by it too.
+func TestLoginKeyFrom(t *testing.T) {
+	var said bytes.Buffer
+	before := say
+	t.Cleanup(func() { say = before })
+	say = &status{w: &said}
+	key := func(k string) string {
+		return writeConfig(t, `{"image": "i", "claude": {"provider": {"type": "anthropic", "key": `+k+`}}}`)
+	}
+	run := func(verb func(context.Context, string, []string, keyring) error, path string, k keyring) error {
+		return verb(context.Background(), "provider", []string{"claude", "-config", path}, k)
+	}
+	status := func(path string, k keyring) string {
+		var out bytes.Buffer
+		runLoginStatus([]string{"-config", path, "claude"}, &out, k)
+		return strings.Join(strings.Fields(out.String()), " ")
+	}
+	ran := filepath.Join(t.TempDir(), "ran")
+	helper := func() (*claude.Helper, error) { return claude.Command("touch "+ran+"; echo sk", 0, "test"), nil }
+	env := map[string]string{"ANTHROPIC_API_KEY": "sk-env"}
+
+	helped := key(`{"from": "apiKeyHelper", "ttlMs": 900000}`)
+	k := fakeKeyring(env, memStore{}, nil)
+	k.helper = helper
+	if err := run(login, helped, k); err != nil {
+		t.Errorf("apiKeyHelper: %v", err)
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Errorf("apiKeyHelper not run, with $ANTHROPIC_API_KEY set: %v", err)
+	}
+	if got := status(helped, k); !strings.Contains(got, "provider claude not checked apiKeyHelper") {
+		t.Errorf("status: %s", got)
+	}
+	none := fakeKeyring(env, memStore{}, nil)
+	if err := run(login, helped, none); err == nil || !strings.Contains(err.Error(), "settings.json") {
+		t.Errorf("no apiKeyHelper: %v", err)
+	}
+	if got := status(helped, none); !strings.Contains(got, "provider claude missing") {
+		t.Errorf("status with no apiKeyHelper: %s", got)
+	}
+	if err := run(logout, helped, k); err == nil {
+		t.Error("logout of apiKeyHelper's key: taken")
+	}
+
+	os.Remove(ran)
+	command := key(`{"from": "command", "command": "touch ` + ran + `"}`)
+	if err := run(login, command, fakeKeyring(nil, memStore{}, nil)); err != nil {
+		t.Errorf("command: %v", err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("command run at login")
+	}
+	if got := status(command, fakeKeyring(nil, memStore{}, nil)); !strings.Contains(got, "provider claude not checked claude.provider's key command") {
+		t.Errorf("status: %s", got)
+	}
+
+	fromEnv := key(`{"from": "env"}`)
+	kept := memStore{"anthropic": "sk-kept"}
+	if err := run(login, fromEnv, fakeKeyring(nil, kept, nil)); err == nil {
+		t.Error("env unset, a key kept: taken")
+	}
+	plan := fakeKeyring(map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "p"}, memStore{}, nil)
+	if err := run(login, fromEnv, plan); err != nil {
+		t.Errorf("env: %v", err)
+	}
+	if got := status(fromEnv, plan); !strings.Contains(got, "provider claude ready $CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Errorf("status: %s", got)
+	}
+
+	keychain := key(`{"from": "keychain"}`)
+	kept = memStore{}
+	k = fakeKeyring(env, kept, map[string]string{"an API key of the Claude Console": "sk-typed"})
+	k.helper = helper
+	if got := status(keychain, k); !strings.Contains(got, "provider claude missing") {
+		t.Errorf("status before login, with $ANTHROPIC_API_KEY set: %s", got)
+	}
+	if err := run(login, keychain, k); err != nil || kept["anthropic"] != "sk-typed" {
+		t.Errorf("keychain: kept %q, %v", kept, err)
+	}
+	if got := status(keychain, k); !strings.Contains(got, "provider claude ready keychain anthropic") {
+		t.Errorf("status: %s", got)
+	}
+	said.Reset()
+	if err := run(logout, keychain, k); err != nil || len(kept) != 0 {
+		t.Errorf("logout: kept %q, %v", kept, err)
+	}
+	if strings.Contains(said.String(), "comes first") || strings.Contains(said.String(), "apiKeyHelper") {
+		t.Errorf("logout says %q", said.String())
+	}
+}
