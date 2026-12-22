@@ -121,7 +121,7 @@ var commands = []command{
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them; with no name, choose them from a list in this terminal and say yes.", `  clam delete [name...]`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
-	{"login", "Get one credential clam.json needs ready: kept in the macOS keychain, authorized in the browser, or checked where it comes from.", `  clam login status [-config file | -dir folder | -repo name] [claude|agy|run]
+	{"login", "Get one credential clam.json or ~/.clam/config.json needs ready: kept in the macOS keychain, authorized in the browser, or checked where it comes from.", `  clam login status [-config file | -dir folder | -repo name] [claude|agy|run]
   clam login mcp server [-config file | -dir folder]
   clam login repo owner/name [-config file | -dir folder]
   clam login credential name [-config file | -dir folder]
@@ -134,7 +134,7 @@ var commands = []command{
 
 // removed are commands clam no longer has, with what does their work now.
 var removed = map[string]string{
-	"key": "`clam login mcp|repo|credential|provider|tool <name>` keeps a key, `clam logout` takes it out, and `clam login status` lists what clam.json needs",
+	"key": "`clam login mcp|repo|credential|provider|tool <name>` keeps a key, `clam logout` takes it out, and `clam login status` lists what clam.json and ~/.clam/config.json need",
 	"mcp": "`clam login mcp <server>` authorizes with an MCP server",
 }
 
@@ -322,7 +322,7 @@ type options struct {
 }
 
 // configUsage is what -config says of itself.
-const configUsage = "clam.json, what the sandbox is and may reach; '' reads none (default: clam.json in -dir's folder, or at the top of this checkout of -repo)"
+const configUsage = "clam.json, what the sandbox is and may reach, with ~/.clam/config.json laid over it; '' reads only that (default: clam.json in -dir's folder, or at the top of this checkout of -repo)"
 
 // parse reads the arguments of `clam run`, `clam claude` or `clam agy`.
 func parse(verb string, args []string) (options, error) {
@@ -350,7 +350,7 @@ func parse(verb string, args []string) (options, error) {
 		flags.BoolVar(&ag.Print, "p", false, "work on the prompt and end, in place of opening agy")
 		flags.StringVar(&ag.Model, "model", "", "model for agy to use, as agy lists it, such as \"Gemini 3.6 Flash (Low)\" (default its own)")
 	case "shell":
-		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach, or another image (default "+shellImage+")")
+		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach, or another image (default "+shellImage+"), with ~/.clam/config.json laid over it")
 	default:
 		flags.StringVar(&o.config, "config", "", configUsage)
 	}
@@ -470,10 +470,17 @@ func run(verb string, args []string) (code int, err error) {
 // wantsConfig returns why o cannot start with no clam.json, or nil: `clam
 // run` takes its image from one.
 func (o options) wantsConfig() error {
-	if o.claude == nil && o.agy == nil && o.defaultImage() == "" && o.config == "" {
-		return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config")
+	if o.claude != nil || o.agy != nil || o.defaultImage() != "" || o.config != "" {
+		return nil
 	}
-	return nil
+	path, err := userConfigPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config, with " + path + " laid over it")
 }
 
 // spec is the sandbox o makes from cf, the config as it was approved, with
@@ -515,7 +522,7 @@ func start(o options) (code int, err error) {
 	if err != nil {
 		return failed, err
 	}
-	cf, err := approver.check(o.config)
+	cf, err := approver.config(o.config)
 	if err != nil {
 		return failed, err
 	}

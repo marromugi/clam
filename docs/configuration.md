@@ -6,27 +6,27 @@
 
 `clam run`, `clam claude`, `clam agy`, `clam shell`, `clam login`, `clam logout` and `clam approve` choose the file the same way:
 
-1. `-config file`, if given. `-config ''` reads none.
+1. `-config file`, if given. `-config ''` reads no clam.json.
 2. With `-dir folder`, `folder/clam.json`.
 3. With `-repo name`, `clam.json` at the top of the git checkout clam runs in, but only when that checkout's origin is `name`. If a clam.json would be read there and the origin is another repository, or there is no origin or no checkout, clam refuses and says why.
 4. Otherwise `./clam.json`.
 
-With no file, clam runs without one; `clam run` then fails, as it needs `image`. `clam resume` reads again the file the sandbox was made with.
+Each user's own `~/.clam/config.json` is then laid over it, except for `clam approve`, which reads clam.json alone. Each field may be overridden, as [user-config.md](user-config.md) says field by field. With no clam.json, `~/.clam/config.json` alone is the config; with neither, clam runs without one, and `clam run` then fails, as it needs `image`. `clam resume` reads again the file the sandbox was made with.
 
 ## Approval
 
 The agent can change clam.json and push, and a clone can bring one of its own, so a sandbox starts only from content its user approved. What is approved is what clam.json allows, as canonical JSON with the presets expanded: key order, spacing and `$schema` are not changes. The files clam.json points to, such as `claude.managedSettings`, are not part of it.
 
-`clam approve` shows what changed since the last approval as rules, presets, MCP servers, credentials, hosts and limits added, removed or changed, and asks. `clam run`, `clam claude`, `clam agy` and `clam resume` check before they start: in a terminal they show the change and ask; with `-p` or no terminal they refuse, naming the `clam approve -config <path>` to run. The sandbox is made from the bytes that were checked.
+`clam approve` shows what changed since the last approval as rules, presets, MCP servers, credentials, hosts and limits added, removed or changed, and asks. `clam run`, `clam claude`, `clam agy` and `clam resume` check before they start: in a terminal they show the change and ask; with `-p` or no terminal they refuse, naming the `clam approve -config <path>` to run. The sandbox is made from the bytes that were checked, with `~/.clam/config.json` laid over them. That file is outside every sandbox and written by its user, so it is not approved.
 
-Approvals are kept in `~/Library/Application Support/clam/approved/`, one per clam.json path. The same content approved at another path counts, so a new clone or worktree does not ask again. Approval is each member's last check, not the team's review: who must review a change to clam.json is the repository's to say, with CODEOWNERS and required reviews.
+Approvals are kept in `~/.clam/approved/`, one per clam.json path. The same content approved at another path counts, so a new clone or worktree does not ask again. Approval is each member's last check, not the team's review: who must review a change to clam.json is the repository's to say, with CODEOWNERS and required reviews.
 
 ## Credentials
 
 clam.json never holds a value. A credential names where its value comes from: a variable of clam's own environment (`fromEnv`), the macOS keychain, or a program on this Mac. Values go only to the gateway VM; the agent and its MCP servers never see them.
 
 ```bash
-clam login status -repo acme/app     # every credential clam.json needs, and the command for each one missing
+clam login status -repo acme/app     # every credential clam.json and ~/.clam/config.json need, and the command for each one missing
 clam login provider claude           # a Claude API key or plan token
 clam login repo acme/app             # the repository's token
 clam login mcp linear                # authorize an MCP server in the browser

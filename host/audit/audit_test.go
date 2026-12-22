@@ -121,3 +121,23 @@ func TestRecordRefuses(t *testing.T) {
 		t.Error("kept after Close")
 	}
 }
+
+// A sandbox's record is in ~/.clam/audit, moved there from the old place.
+func TestPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	old := filepath.Join(home, "Library", "Application Support", "clam", "audit")
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, err := Path("s")
+	if err != nil || path != filepath.Join(home, ".clam", "audit", "s.jsonl") {
+		t.Errorf("%s, %v", path, err)
+	}
+	os.RemoveAll(filepath.Join(home, ".clam"))
+	os.WriteFile(filepath.Join(home, ".clam"), nil, 0o600)
+	os.MkdirAll(old, 0o700)
+	if _, err := Path("s"); err == nil {
+		t.Error("~/.clam a file: no error")
+	}
+}

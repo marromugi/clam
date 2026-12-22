@@ -27,9 +27,15 @@ type locate struct {
 	cwd string
 }
 
-const locateHelp = `  -config file	clam.json to read; '' reads none (default: in -dir's folder, or in this checkout of -repo, or here)
+const locateHelp = `  -config file	clam.json to read, with ~/.clam/config.json laid over it; '' reads only that (default: in -dir's folder, or in this checkout of -repo, or here)
   -dir folder	the folder whose clam.json is read
   -repo name	the repository whose clam.json, in this checkout of it, is read
+`
+
+// approveHelp is locateHelp for `clam approve`, which reads clam.json alone.
+const approveHelp = `  -config file	clam.json to approve (default: in -dir's folder, or in this checkout of -repo, or here)
+  -dir folder	the folder whose clam.json is approved
+  -repo name	the repository whose clam.json, in this checkout of it, is approved
 `
 
 // parseLocate reads -config, -dir and -repo from args, and gives the rest.

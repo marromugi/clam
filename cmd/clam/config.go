@@ -665,7 +665,7 @@ func claudeSpecFrom(cf configFile, repo *gitrepo.Repo, c claude.Claude, helper k
 				return err
 			}
 		}
-		if err := cc.files(&c, filepath.Dir(cf.path), ks.Getenv); err != nil {
+		if err := cc.files(&c, cf.dirOf, ks.Getenv); err != nil {
 			return err
 		}
 		return c.Apply(spec)
@@ -747,11 +747,15 @@ func agentSpec(cf configFile, image string, repo *gitrepo.Repo, ks credential.Ke
 	return spec, useRepoToken(&spec, repo, ks)
 }
 
-// configFile is a clam.json as it was read, once; the zero one is no
+// configFile is a config as it was read, once: a clam.json, with
+// ~/.clam/config.json laid over it by withUserConfig. The zero one is no
 // config.
 type configFile struct {
-	path string
-	raw  []byte
+	path string // clam.json, or "" for none
+	user string // ~/.clam/config.json, or "" for none
+	// raw is the config: clam.json as it was read, with user's laid over it.
+	raw     []byte
+	origins origins
 }
 
 // configSpec is the config cf with image as the default, and its remote MCP
@@ -764,7 +768,7 @@ func configSpec(cf configFile, image string, repo *gitrepo.Repo, ks credential.K
 // configSpecOf is configSpec, with the config's claude.
 func configSpecOf(cf configFile, image string, repo *gitrepo.Repo, ks credential.Keys) (sandbox.Spec, []mcp.Remote, claudeConfig, error) {
 	raw := cf.raw
-	if cf.path == "" {
+	if cf.path == "" && cf.user == "" {
 		raw = []byte("{}")
 	}
 	spec, u, err := readConfig(bytes.NewReader(raw), image, repo, ks.Getenv)
@@ -781,8 +785,8 @@ func configSpecOf(cf configFile, image string, repo *gitrepo.Repo, ks credential
 			return spec, remotes, u.claude, nil
 		}
 	}
-	if cf.path != "" {
-		err = fmt.Errorf("%s: %w", cf.path, err)
+	if name := cf.name(); name != "" {
+		err = fmt.Errorf("%s: %w", name, err)
 	}
 	return spec, nil, claudeConfig{}, err
 }

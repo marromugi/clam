@@ -225,6 +225,16 @@ func (a approver) check(path string) (configFile, error) {
 	return configFile{path: e.path, raw: e.raw}, nil
 }
 
+// config is the config a sandbox starts from: the clam.json at path, once
+// check finds it approved, with ~/.clam/config.json laid over it.
+func (a approver) config(path string) (configFile, error) {
+	cf, err := a.check(path)
+	if err != nil {
+		return cf, err
+	}
+	return withUserConfig(cf)
+}
+
 func (a approver) confirm(e effective, state approvalState, r approval.Record, unread error) error {
 	how := map[approvalState]string{
 		changed:       "changed since it was approved",
@@ -256,7 +266,7 @@ func (a approver) confirm(e effective, state approvalState, r approval.Record, u
 // runApprove runs `clam approve`.
 func runApprove(args []string) error {
 	if slices.ContainsFunc(args, isHelp) {
-		return commandHelp("approve", locateHelp)
+		return commandHelp("approve", approveHelp)
 	}
 	l, rest, err := parseLocate("approve", args)
 	if err != nil {

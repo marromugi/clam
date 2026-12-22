@@ -167,27 +167,35 @@ func parseNamed(verb string, args []string) (locate, string, error) {
 	return l, name, nil
 }
 
-// loginConfig is the config l says, read without looking for any credential's
-// value; path is "" and c zero when there is none.
-func loginConfig(l locate) (path string, c config, err error) {
-	if path, err = l.path(); err != nil || path == "" {
-		return path, config{}, err
+// loginConfig is the config l says, with ~/.clam/config.json laid over it,
+// read without looking for any credential's value; cf names no file, and c
+// is zero, when there is no config at all.
+func loginConfig(l locate) (cf configFile, c config, err error) {
+	if cf.path, err = l.path(); err != nil {
+		return cf, config{}, err
 	}
-	raw, err := os.ReadFile(path)
+	if cf.path != "" {
+		if cf.raw, err = os.ReadFile(cf.path); err != nil {
+			return cf, config{}, err
+		}
+		if _, err := parseConfig(cf.raw); err != nil {
+			return cf, config{}, fmt.Errorf("%s: %w", cf.path, err)
+		}
+	}
+	if cf, err = withUserConfig(cf); err != nil || cf.name() == "" {
+		return cf, config{}, err
+	}
+	c, err = parseConfig(cf.raw)
 	if err != nil {
-		return path, config{}, err
+		return cf, config{}, fmt.Errorf("%s: %w", cf.name(), err)
 	}
-	c, err = parseConfig(raw)
-	if err != nil {
-		return path, config{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return path, c, nil
+	return cf, c, nil
 }
 
 // runLogin runs `clam login`.
 func runLogin(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("want what to log in to:\n%s\n`clam login status` lists what clam.json needs, with the command for each", commandUsage("login"))
+		return fmt.Errorf("want what to log in to:\n%s\n`clam login status` lists what clam.json and ~/.clam/config.json need, with the command for each", commandUsage("login"))
 	}
 	if isHelp(args[0]) || slices.ContainsFunc(args[1:], isHelp) {
 		return commandHelp("login", locateHelp)
@@ -201,7 +209,7 @@ func runLogin(args []string, stdout io.Writer) error {
 // runLogout runs `clam logout`.
 func runLogout(args []string) error {
 	if len(args) == 0 {
-		return errors.New("want what to log out of; `clam login status` lists what clam.json needs")
+		return errors.New("want what to log out of; `clam login status` lists what clam.json and ~/.clam/config.json need")
 	}
 	if isHelp(args[0]) || slices.ContainsFunc(args[1:], isHelp) {
 		return commandHelp("logout", locateHelp)
@@ -240,12 +248,13 @@ func login(ctx context.Context, kind string, args []string, k keyring) error {
 
 // httpServerOf is the remote MCP server called name in the config l says.
 func httpServerOf(l locate, name string) (string, remote, error) {
-	path, c, err := loginConfig(l)
+	cf, c, err := loginConfig(l)
+	path := cf.name()
 	if err != nil {
 		return path, remote{}, err
 	}
 	if path == "" {
-		return "", remote{}, errors.New("no clam.json here names MCP servers; name one with -config or -dir")
+		return "", remote{}, errors.New("no clam.json here or ~/.clam/config.json names MCP servers; name one with -config or -dir")
 	}
 	say.Note("Reading " + path)
 	s, ok := c.MCPServers[name]
@@ -309,7 +318,8 @@ func loginMCP(ctx context.Context, l locate, name string, k keyring) error {
 
 // repoOf is -repo name as the config l says: its kind, host and token.
 func repoOf(l locate, name string) (gitrepo.Repo, error) {
-	path, c, err := loginConfig(l)
+	cf, c, err := loginConfig(l)
+	path := cf.name()
 	if err != nil {
 		return gitrepo.Repo{}, err
 	}
@@ -359,12 +369,13 @@ func credentialOf(c config, name string) (envCredential, bool) {
 }
 
 func loginCredential(l locate, name string, k keyring) error {
-	path, c, err := loginConfig(l)
+	cf, c, err := loginConfig(l)
+	path := cf.name()
 	if err != nil {
 		return err
 	}
 	if path == "" {
-		return errors.New("no clam.json here names credentials; name one with -config or -dir")
+		return errors.New("no clam.json here or ~/.clam/config.json names credentials; name one with -config or -dir")
 	}
 	say.Note("Reading " + path)
 	cr, ok := credentialOf(c, name)
@@ -378,10 +389,11 @@ func loginCredential(l locate, name string, k keyring) error {
 	return k.keep(credentialKey(cr.Credential))
 }
 
-// noCredential is the error for name, a credential c at path does not have.
+// noCredential is the error for name, a credential c, read from path, does
+// not have.
 func noCredential(path string, c config, name string) error {
 	if path == "" {
-		return fmt.Errorf("no clam.json here names a credential %q; name one with -config or -dir", name)
+		return fmt.Errorf("no clam.json here or ~/.clam/config.json names a credential %q; name one with -config or -dir", name)
 	}
 	var names []string
 	for _, cr := range allCredentials(c) {
@@ -397,7 +409,8 @@ func noCredential(path string, c config, name string) error {
 // gateway it is sent to, and its host, or key, where the Claude API's key
 // comes from; both are nil when the config says neither.
 func providerIn(l locate) (g *gatewayProvider, host string, key *providerKey, err error) {
-	path, c, err := loginConfig(l)
+	cf, c, err := loginConfig(l)
+	path := cf.name()
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -408,7 +421,7 @@ func providerIn(l locate) (g *gatewayProvider, host string, key *providerKey, er
 }
 
 // loginGateway gets g's token ready. A command is not run here: it comes from
-// a clam.json not yet approved.
+// a config clam has not approved.
 func loginGateway(g *gatewayProvider, host string, k keyring) error {
 	switch t := g.Token; {
 	case t.FromEnv != "":
@@ -455,7 +468,7 @@ func loginProvider(l locate, name string, k keyring) error {
 }
 
 // loginKey gets the Claude API's key ready from where key says. A command is
-// not run here: it comes from a clam.json not yet approved.
+// not run here: it comes from a config clam has not approved.
 func loginKey(key providerKey, k keyring) error {
 	switch key.From {
 	case keyFromHelper:
@@ -608,13 +621,13 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 			env = r.Key().Env
 		}
 	case "credential":
-		path, c, err := loginConfig(l)
+		cf, c, err := loginConfig(l)
 		if err != nil {
 			return err
 		}
 		cr, ok := credentialOf(c, name)
 		if !ok {
-			return noCredential(path, c, name)
+			return noCredential(cf.name(), c, name)
 		}
 		if env = cr.FromEnv; env == "" {
 			if removed, err = k.forget(credentialKey(cr.Credential).Name); err != nil {
@@ -754,11 +767,11 @@ func runLoginStatus(args []string, stdout io.Writer, k keyring) error {
 	if len(rest) > 1 || !slices.Contains([]string{"claude", "agy", "run"}, harness) {
 		return fmt.Errorf("want claude, agy or run after the options; got %q", rest)
 	}
-	path, c, err := loginConfig(l)
+	cf, c, err := loginConfig(l)
 	if err != nil {
 		return err
 	}
-	head, err := approvalOfPath(path)
+	head, err := approvalOfPath(cf.path)
 	if err != nil {
 		return err
 	}

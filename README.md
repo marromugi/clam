@@ -107,6 +107,7 @@ bin/clam delete                   # choose from the list, then say yes
 | [Running sandboxes](docs/usage.md) | `clam run`, `-repo` and `-dir`, `-push`, `clam shell`, kept sandboxes and the audit record |
 | [Agents](docs/agents.md) | Claude Code and the Antigravity CLI: keys, plans, images, and what clam gives Claude Code |
 | [Configuration](docs/configuration.md) | `clam.json`: which file is read, approval, `clam login`, rules, presets, MCP servers, tools |
+| [Your own config](docs/user-config.md) | `~/.clam/config.json` laid over clam.json, and where clam keeps approvals and audit records |
 | [What the gateway lets out](docs/security.md) | rules, grants, credentials, private addresses and the audit record |
 | [Architecture](docs/architecture.md) | where each part lives |
 | [Testing](docs/testing.md) | unit, fuzz and contract tests |

@@ -56,10 +56,16 @@ func about(o options, spec sandbox.Spec, cf configFile, p claude.Provider, home 
 	default:
 		lines = append(lines, aboutLine{label: "workspace", value: "empty", code: dim})
 	}
-	if cf.path == "" {
+	var files []string
+	for _, f := range []string{cf.path, cf.user} {
+		if f != "" {
+			files = append(files, short(f))
+		}
+	}
+	if len(files) == 0 {
 		lines = append(lines, aboutLine{label: "config", value: "none", code: dim})
 	} else {
-		lines = append(lines, aboutLine{label: "config", value: short(cf.path)})
+		lines = append(lines, aboutLine{label: "config", value: strings.Join(files, " + ")})
 	}
 	switch {
 	case p != nil:
@@ -71,9 +77,9 @@ func about(o options, spec sandbox.Spec, cf configFile, p claude.Provider, home 
 		lines = append(lines, aboutLine{label: "gcloud", value: g.Email + " · " + g.Project, code: yellow})
 	}
 	var c config
-	if cf.path != "" {
+	if cf.name() != "" {
 		if err := readJSON(bytes.NewReader(cf.raw), &c); err != nil {
-			return nil, fmt.Errorf("%s: %w", cf.path, err)
+			return nil, fmt.Errorf("%s: %w", cf.name(), err)
 		}
 	}
 	lines = append(lines, rulesLine(c))

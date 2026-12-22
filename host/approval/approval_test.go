@@ -164,3 +164,23 @@ func TestDiff(t *testing.T) {
 		t.Errorf("from nothing: %q", d)
 	}
 }
+
+// The user's store is ~/.clam/approved, moved there from the old place.
+func TestUserStore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	old := filepath.Join(home, "Library", "Application Support", "clam", "approved")
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := UserStore()
+	if err != nil || s.Dir != filepath.Join(home, ".clam", "approved") {
+		t.Errorf("%+v, %v", s, err)
+	}
+	os.RemoveAll(filepath.Join(home, ".clam"))
+	os.WriteFile(filepath.Join(home, ".clam"), nil, 0o600)
+	os.MkdirAll(old, 0o700)
+	if _, err := UserStore(); err == nil {
+		t.Error("~/.clam a file: no error")
+	}
+}

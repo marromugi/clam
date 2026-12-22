@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"clam/host/userdir"
 )
 
 // Version is the form of the content Hash is taken of. Raising it asks every
@@ -62,13 +64,10 @@ func Marshal(v any) ([]byte, error) {
 // Store is the folder records are kept in, one file for each config path.
 type Store struct{ Dir string }
 
-// UserStore is the store under the user's configuration folder.
+// UserStore is the user's store, ~/.clam/approved.
 func UserStore() (Store, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return Store{}, err
-	}
-	return Store{Dir: filepath.Join(dir, "clam", "approved")}, nil
+	dir, err := userdir.Records("approved")
+	return Store{Dir: dir}, err
 }
 
 // file is where the record of path is.
