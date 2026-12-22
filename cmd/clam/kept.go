@@ -110,7 +110,7 @@ func parseResume(args []string) (printing bool, name string, rest []string, err 
 	}
 	rest = flags.Args()
 	if len(rest) == 0 {
-		return false, "", nil, errors.New("which sandbox? `clam list` shows them")
+		return printing, "", nil, nil
 	}
 	name, rest = rest[0], rest[1:]
 	if len(rest) > 0 && rest[0] == "--" {
@@ -125,6 +125,16 @@ func resume(args []string) (int, error) {
 		return 0, err
 	} else if err != nil {
 		return failed, err
+	}
+	if name == "" {
+		if !terminal.Is(os.Stdin) || !terminal.Is(os.Stderr) {
+			return failed, errors.New("which sandbox? `clam list` shows them")
+		}
+		if name, err = chooseToResume(); err != nil {
+			return failed, err
+		} else if name == "" {
+			return 0, nil
+		}
 	}
 	r, err := keptRecord(name)
 	if err != nil {
@@ -283,10 +293,48 @@ func chooseToDelete(b *applecontainer.Backend) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	color, width := pickerLooks(os.Stderr, os.Getenv)
+	color, width := pickerLooks(os.Stderr, os.Getenv, false)
 	return chooseFrom(kept, width, color, func(header string, lines []string) ([]int, error) {
-		return pick(os.Stdin, os.Stderr, header, lines, color)
+		return pick(os.Stdin, os.Stderr, newPicker(len(lines)), header, lines, color)
 	}, askNo)
+}
+
+// chooseToResume has the person in this terminal choose a kept sandbox; ""
+// when there is none or they cancel.
+func chooseToResume() (string, error) {
+	if err := containerReady(); err != nil {
+		return "", err
+	}
+	kept, err := sandbox.List(context.Background(), applecontainer.New())
+	if err != nil {
+		return "", err
+	}
+	color, width := pickerLooks(os.Stderr, os.Getenv, true)
+	return chooseOne(kept, width, color, func(header string, lines []string) ([]int, error) {
+		p := newPicker(len(lines))
+		p.one, p.action = true, "resume"
+		return pick(os.Stdin, os.Stderr, p, header, lines, color)
+	})
+}
+
+// chooseOne has the person choose one of kept with choose, which is given the
+// table; "" when there are none or they cancel.
+func chooseOne(kept []sandbox.Kept, width int, color bool, choose func(header string, lines []string) ([]int, error)) (string, error) {
+	if len(kept) == 0 {
+		say.Note("No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam antigravity` keep one when they end")
+		return "", nil
+	}
+	rows := keptRows(kept)
+	header, lines := table(rows, color, width)
+	picked, err := choose(header, lines)
+	if err != nil {
+		return "", err
+	}
+	if len(picked) == 0 {
+		say.Note("Nothing resumed")
+		return "", nil
+	}
+	return rows[picked[0]].name, nil
 }
 
 // chooseFrom has the person choose some of kept with choose, which is given
