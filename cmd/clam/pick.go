@@ -12,14 +12,16 @@ import (
 	"clam/host/terminal"
 )
 
-// picker chooses some of a list's lines, by key.
+// picker chooses some of a list's lines, by key, or one when one is set.
 type picker struct {
 	n      int // lines
 	cursor int
 	chosen []bool
+	one    bool
+	action string // what enter does, as the hint says it
 }
 
-func newPicker(n int) *picker { return &picker{n: n, chosen: make([]bool, n)} }
+func newPicker(n int) *picker { return &picker{n: n, chosen: make([]bool, n), action: "delete"} }
 
 // key takes one key, as the terminal sends it; done ends the choice, and
 // cancel ends it with nothing chosen.
@@ -30,8 +32,13 @@ func (p *picker) key(k string) (done, cancel bool) {
 	case "\x1b[B", "\x1bOB", "j":
 		p.cursor = (p.cursor + 1) % p.n
 	case " ", "x":
-		p.chosen[p.cursor] = !p.chosen[p.cursor]
+		if !p.one {
+			p.chosen[p.cursor] = !p.chosen[p.cursor]
+		}
 	case "a":
+		if p.one {
+			break
+		}
 		all := !allOf(p.chosen)
 		for i := range p.chosen {
 			p.chosen[i] = all
@@ -67,8 +74,21 @@ func allOf(b []bool) bool {
 	return true
 }
 
-// pickHint is what the keys do, under the list.
-const pickHint = "↑/↓ move · space choose · a all · enter delete · q cancel"
+// hint is what the keys do, under the list.
+func (p *picker) hint() string {
+	if p.one {
+		return "↑/↓ move · enter " + p.action + " · q cancel"
+	}
+	return "↑/↓ move · space choose · a all · enter " + p.action + " · q cancel"
+}
+
+// prefix is what the picker puts before each line.
+func prefix(one bool) string {
+	if one {
+		return "› "
+	}
+	return "› [x] "
+}
 
 // render is the picker drawn over header and lines, one line each, as the
 // terminal shows it.
@@ -79,34 +99,37 @@ func (p *picker) render(header string, lines []string, color bool) []string {
 		}
 		return paint(code, text)
 	}
-	out := []string{"      " + header}
+	out := []string{strings.Repeat(" ", utf8.RuneCountInString(prefix(p.one))) + header}
 	for i, line := range lines {
-		pointer, box := "  ", "[ ]"
+		pointer, box := "  ", "[ ] "
 		if i == p.cursor {
 			pointer = tint(cyan, "›") + " "
 		}
 		if p.chosen[i] {
-			box = tint(red, "[x]")
+			box = tint(red, "[x]") + " "
 		}
-		out = append(out, pointer+box+" "+line)
+		if p.one {
+			box = ""
+		}
+		out = append(out, pointer+box+line)
 	}
-	return append(out, tint(dim, pickHint))
+	return append(out, tint(dim, p.hint()))
 }
 
 // pickerLooks are the picker's colours and the width its lines may take, in
 // the terminal f is: its width less what the picker puts before a line, or 0
 // when not known.
-func pickerLooks(f *os.File, getenv func(string) string) (color bool, width int) {
+func pickerLooks(f *os.File, getenv func(string) string, one bool) (color bool, width int) {
 	width, _ = terminal.Width(f)
 	if width > 0 {
-		width = max(width-len("› [x] "), 1)
+		width = max(width-utf8.RuneCountInString(prefix(one)), 1)
 	}
 	return colorful(f, getenv), width
 }
 
-// pick has the person choose some of lines, drawn under header, with the
-// keys of picker, in the terminal in and out are. nil is a cancelled choice.
-func pick(in, out *os.File, header string, lines []string, color bool) ([]int, error) {
+// pick has the person choose with p from lines, drawn under header, in the
+// terminal in and out are. nil is a cancelled choice.
+func pick(in, out *os.File, p *picker, header string, lines []string, color bool) ([]int, error) {
 	fd := int(in.Fd())
 	before, err := term.MakeRaw(fd)
 	if err != nil {
@@ -115,13 +138,12 @@ func pick(in, out *os.File, header string, lines []string, color bool) ([]int, e
 	defer term.Restore(fd, before)
 	io.WriteString(out, "\x1b[?25l") // no cursor while choosing
 	defer io.WriteString(out, "\x1b[?25h")
-	return pickKeys(in, out, header, lines, color)
+	return pickKeys(in, out, p, header, lines, color)
 }
 
 // pickKeys is pick on a terminal already raw: it reads keys from in and draws
 // on out, each time over what it drew before.
-func pickKeys(in io.Reader, out io.Writer, header string, lines []string, color bool) ([]int, error) {
-	p := newPicker(len(lines))
+func pickKeys(in io.Reader, out io.Writer, p *picker, header string, lines []string, color bool) ([]int, error) {
 	drawn := 0
 	draw := func() {
 		var b strings.Builder

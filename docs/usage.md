@@ -33,6 +33,7 @@ Nothing comes back to this Mac. A sandbox's `/workspace` and `/home` (the agent'
 ```bash
 bin/clam list                        # name, when made, what it takes of the disk, and where from
 bin/clam resume clam-1a2b3c4d        # start it again where it left off
+bin/clam resume                      # choose it from the list
 bin/clam shell clam-1a2b3c4d         # open a shell in it, in this terminal
 bin/clam delete clam-1a2b3c4d        # take it and what is in it away
 bin/clam delete                      # choose them from the list, then say yes
@@ -41,7 +42,7 @@ bin/clam log clam-1a2b3c4d           # what it let out and was refused
 
 Each sandbox has an audit record on this Mac, `~/Library/Application Support/clam/audit/<name>.jsonl`: each run's start and end, the rules, grants and credentials the gateway was given (a credential by its name alone), and each request it decided, with where it went, the rule or grant that let it, the lengths of its query and body but not what is in them, and how it ended. The gateway sends nothing it could not have kept there first. `clam log -json` prints the entries as they are kept; `clam delete` takes the record away with the sandbox. Any program run on this Mac can read and change the file.
 
-`clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time.
+`clam resume` makes new VMs from the image and starts the same command, or an agent again, with the options it was made with: `-config` is read again and the keys are looked up again, as at first. A command after `--` (for `clam run`) or a prompt (for an agent, with `-p` to work on it alone) is used in place of the first. What went into the VM's own root, such as packages installed there, is gone, and so are grants the gateway made while it ran. One sandbox runs once at a time. With no name, `clam resume` lists the kept sandboxes in this terminal to choose one from.
 
 `clam shell name` starts a kept sandbox as `clam resume` would, with the same options and keys, and opens a shell in `/workspace` in this terminal in place of the command or agent: `bash` where the image has it, else `sh`. `clam shell -dir folder` or `clam shell -repo owner/name` makes a new sandbox, with the options of `clam run` and no command, and opens the shell in it, and `clam shell` alone makes one whose workspace starts empty. A new shell's image is `alpine:3.22` unless a clam.json given with `-config` names another; `clam shell -dir .` does not read `./clam.json` by itself, as `clam run` does; `clam shell name` opens it again, and `clam resume name -- command` runs a command in it. The shell runs where the agent runs, as the same user and with the same limits, and reaches what the agent may reach. `exit` ends it; Ctrl-] leaves at once. Either way the sandbox is kept, and nothing is pushed, even with `-push`: the next `clam resume` run that ends pushes what the shell left.
 
