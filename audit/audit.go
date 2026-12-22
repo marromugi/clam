@@ -1,6 +1,7 @@
 // Package audit is what a sandbox keeps of what it let out: the entries, and
 // the Recorder that keeps them. The egress asks for decisions, results, grants
-// and secrets; the host for each run's start and end. An entry has no field
+// and secrets; the host for each run's start and end, the steps of its start,
+// and what each VM's init noted. An entry has no field
 // for a body, a header or a query, nor for a credential's value.
 package audit
 
@@ -36,6 +37,8 @@ type Entry struct {
 	Secret   *Secret   `json:"secret,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
 	Result   *Result   `json:"result,omitempty"`
+	Step     *Step     `json:"step,omitempty"`
+	Init     *Init     `json:"init,omitempty"`
 }
 
 // Start is a run's start, before the gateway lets anything out.
@@ -44,6 +47,22 @@ type Start struct{}
 // End is a run's end, once both VMs are stopped.
 type End struct {
 	Error string `json:"error,omitempty"`
+}
+
+// Step is one step of a run's start, kept once it ends.
+type Step struct {
+	Name   string `json:"name"`
+	Millis int64  `json:"millis"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Init is one line a VM's init wrote to its init.log, kept once the host sees
+// it.
+type Init struct {
+	VM     string `json:"vm"`
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // Rules are the gateway's rules and credentials in this run. A Decision names
@@ -146,7 +165,7 @@ type Result struct {
 // Check reports an entry that does not have exactly one kind.
 func (e Entry) Check() error {
 	n := 0
-	for _, set := range []bool{e.Start != nil, e.End != nil, e.Rules != nil, e.Grant != nil, e.Secret != nil, e.Decision != nil, e.Result != nil} {
+	for _, set := range []bool{e.Start != nil, e.End != nil, e.Rules != nil, e.Grant != nil, e.Secret != nil, e.Decision != nil, e.Result != nil, e.Step != nil, e.Init != nil} {
 		if set {
 			n++
 		}

@@ -77,3 +77,16 @@ func TestDescribeRules(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Steps of a start show how long they took, and init lines their VM.
+func TestDescribeStart(t *testing.T) {
+	if got := describe(audit.Entry{Step: &audit.Step{Name: "start the agent VM", Millis: 1500}}); !strings.HasSuffix(got, "step start the agent VM in 1.5s") {
+		t.Errorf("%q", got)
+	}
+	if got := describe(audit.Entry{Step: &audit.Step{Name: "wait for the gateway", Millis: 60000, Error: "gateway VM: no answer"}}); !strings.HasSuffix(got, "in 1m0s: gateway VM: no answer") {
+		t.Errorf("%q", got)
+	}
+	if got := describe(audit.Entry{Init: &audit.Init{VM: "agent", Name: "relay runs confined", Detail: "uid 0"}}); !strings.HasSuffix(got, "agent VM: relay runs confined failed: uid 0") {
+		t.Errorf("%q", got)
+	}
+}

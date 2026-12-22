@@ -250,6 +250,7 @@ func run(policyPath string, stopping <-chan struct{}) (code string, err error) {
 		}
 		return "", fmt.Errorf("start agent: %w", err)
 	}
+	note(true, "agent started", "")
 	if term != nil {
 		term.serve()
 	}
