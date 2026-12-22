@@ -49,6 +49,14 @@ type GoogleCloud struct {
 	Project string `json:"project"`
 }
 
+// Validate reports why g is not an account the metadata server can answer as.
+func (g GoogleCloud) Validate() error {
+	if !googleCloudEmail.MatchString(g.Email) || !googleCloudProject.MatchString(g.Project) {
+		return fmt.Errorf("account %q, project %q: want an email address and a project's id", g.Email, g.Project)
+	}
+	return nil
+}
+
 // GoogleCloudAddr is where the relay answers as Compute Engine's metadata
 // server, in the agent's own network namespace.
 const GoogleCloudAddr = "127.0.0.1:8174"
@@ -188,8 +196,10 @@ func (s Agent) Validate() error {
 		}
 		tos[b.To] = true
 	}
-	if m := s.GoogleCloud; m != nil && (!googleCloudEmail.MatchString(m.Email) || !googleCloudProject.MatchString(m.Project)) {
-		return fmt.Errorf("googleCloud: account %q, project %q: want an email address and a project's id", m.Email, m.Project)
+	if m := s.GoogleCloud; m != nil {
+		if err := m.Validate(); err != nil {
+			return fmt.Errorf("googleCloud: %w", err)
+		}
 	}
 	uids := map[int]string{s.Relay.UID: "the relay", p.UID: "the agent"}
 	names := map[string]bool{}
