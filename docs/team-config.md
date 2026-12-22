@@ -26,9 +26,9 @@ clam.json の各フィールドは `docs/config.md`、資格情報の出どこ�
 clam login mcp <server>        [-config file | -dir folder]
 clam login repo <owner/name>   [-config file | -dir folder]
 clam login credential <name>   [-config file | -dir folder]
-clam login provider claude|antigravity
+clam login provider claude|agy
 clam login tool glab|gcloud
-clam login status [-config file | -dir folder | -repo name] [claude|antigravity|run]
+clam login status [-config file | -dir folder | -repo name] [claude|agy|run]
 clam logout mcp|repo|credential|provider|tool <name> [-config file | -dir folder]
 clam approve [-config file | -dir folder | -repo name]
 ```
@@ -79,7 +79,7 @@ $ clam claude -repo acme/app
 | | | | `fromEnv` | 変数があれば使えると言う。なければ変数を設定するよう言う |
 | `provider` | `claude` | `claude.provider` | `anthropic` | 鍵を選ぶ順で探す。どれもなければ、API キーか `claude setup-token` のトークンかを聞いて置く |
 | | | | `gateway` | `token` の出どころで、上の `repo` と同じ |
-| `provider` | `antigravity` | なし | Gemini の API キー | 環境変数があれば使えると言う。なければ聞いて置く |
+| `provider` | `agy` | なし | Gemini の API キー | 環境変数があれば使えると言う。なければ聞いて置く |
 | `tool` | `glab` | `tools` | GitLab のトークン（`GITLAB_TOKEN`、キーチェーンの `gitlab`） | 環境変数があれば使えると言う。なければ聞いて置く |
 | | `gcloud` | `tools` | この Mac の gcloud のアカウント | gcloud のアカウントとトークンを 1 度得る。clam は何も置かない |
 
@@ -136,7 +136,7 @@ clam.json の `claude.provider` で分ける。なければ `anthropic`。
   1. `baseUrl` を 1 行出す。
   2. `token` の出どころで `repo` と同じように分ける。キーチェーンなら名前は `claude-gateway <host>`。`command` なら 1 度動かして stderr を見せ、値は捨てる。
 
-### `clam login provider antigravity`
+### `clam login provider agy`
 
 `GEMINI_API_KEY` があれば使えると言う。なければ聞いて、キーチェーンの `gemini` に置く。clam.json は読まない。
 
@@ -172,7 +172,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | `repo` | `gitrepo.Repo.Key` の名前のトークン |
 | `credential` | `credential <name> <host>` |
 | `provider claude` | `anthropic` ならキーチェーンの `anthropic` と `claude-subscription`、`gateway` なら `claude-gateway <host>` |
-| `provider antigravity` | キーチェーンの `gemini` |
+| `provider agy` | キーチェーンの `gemini` |
 | `tool glab` | キーチェーンの `gitlab`。`tool gcloud` は clam が何も持たないので、そう言って失敗 |
 
 - 何も消さなかったら、そう言って失敗。値が環境変数から来ているなら、その名前を言う。git の helper や apiKeyHelper のものは clam が持っていないので、そう言う。
@@ -196,7 +196,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 | `clam key set mcp server`、`clam key set mcp-client server` | `clam login mcp server` |
 | `clam key set github owner/name [host]`、`gitlab …` | `clam login repo owner/name` |
 | `clam key set anthropic`、`claude-subscription` | `clam login provider claude` |
-| `clam key set gemini` | `clam login provider antigravity` |
+| `clam key set gemini` | `clam login provider agy` |
 | `clam key set gitlab`（`glab` のトークン） | `clam login tool glab` |
 | `clam key delete …` | `clam logout …` |
 
@@ -210,7 +210,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 
 ## clam.json の場所
 
-`clam run`、`clam claude`、`clam antigravity`、`clam login`、`clam logout`、`clam approve` のどれも、同じ順で clam.json を選ぶ。`clam resume` は選ばず、作ったときに記録したパスを読み直す。
+`clam run`、`clam claude`、`clam agy`、`clam login`、`clam logout`、`clam approve` のどれも、同じ順で clam.json を選ぶ。`clam resume` は選ばず、作ったときに記録したパスを読み直す。
 
 1. `-config file` があればそれ。ないと失敗。`-config ''` なら読まない。
 2. `-dir folder` があれば `folder/clam.json`。
@@ -218,7 +218,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 4. それ以外は `./clam.json`。
 5. 2〜4 のファイルがなければ、clam.json なしで動く。`clam run` は `image` が要るので失敗する（今と同じ）。
 
-`clam claude` と `clam antigravity` も、`-config` なしでリポジトリの clam.json を読む。チームのメンバーが毎回 `-config` を付けずに済み、付け忘れてチームの rule なしで動くこともない。読んだ clam.json はどれも承認を通るので、リポジトリが持ち込む rule が黙って効くことはない。この既定は、承認と同時か後に入れる。先には入れない。
+`clam claude` と `clam agy` も、`-config` なしでリポジトリの clam.json を読む。チームのメンバーが毎回 `-config` を付けずに済み、付け忘れてチームの rule なしで動くこともない。読んだ clam.json はどれも承認を通るので、リポジトリが持ち込む rule が黙って効くことはない。この既定は、承認と同時か後に入れる。先には入れない。
 
 `-repo` で origin を確かめるのは、別のリポジトリの clam.json で `-repo` のリポジトリを動かさないため。チェックアウトの clam.json が `-ref` のものと違うことはありうるが、読んだ中身は承認を通る。
 
@@ -327,7 +327,7 @@ clam approve [-config file | -dir folder | -repo name]
 
 ### 動かすときの確かめ
 
-`clam run`、`clam claude`、`clam antigravity`、`clam resume` は、サンドボックスを作る前に、選んだ clam.json が承認済みかを見る。clam.json なしなら見ない。
+`clam run`、`clam claude`、`clam agy`、`clam resume` は、サンドボックスを作る前に、選んだ clam.json が承認済みかを見る。clam.json なしなら見ない。
 
 | 動かし方 | 承認済みでないとき |
 | --- | --- |
@@ -400,10 +400,10 @@ clam approve [-config file | -dir folder | -repo name]
 | 1 | 読むことと解決することを分け、要る資格情報の一覧を作る | `claude/rule-presets-6f9155`（`config.go`、preset）と `claude/token-sources-bd6ec9`（`repo` の出どころ、私的アドレスのホスト）が main に入ること |
 | 2 | `host/approval`、`clam approve`、動かすときの確かめ（`-config` を付けたときと `clam run` の `./clam.json`） | 1 |
 | 3 | `clam login mcp`、`clam login repo`、`clam login credential`、`clam logout` の同じ種類（OAuth の取り消しを含む）、MCP のキーチェーンの名前、`credentials` のキーチェーン | 1 |
-| 4 | `clam login provider`（`anthropic` と `antigravity`） | 1 |
+| 4 | `clam login provider`（`anthropic` と `agy`） | 1 |
 | 5 | `clam login status` | 3、4 |
 | 6 | `clam key`、`clam mcp login` をなくし、README と `docs/config.md` を直す | 3、4 |
-| 7 | clam.json の場所（`-dir` と、`clam claude`／`clam antigravity` の既定） | 2 |
+| 7 | clam.json の場所（`-dir` と、`clam claude`／`clam agy` の既定） | 2 |
 | 8 | `provider` の `gateway`。managed settings のファイルを効く中身に入れる（`pointedFiles` に足す） | `docs/claude-harness.md` の clam.json の `claude` と `gateway` |
 
 2 と 3 と 4 は互いに関わらない。7 は 2 より先に入れない。

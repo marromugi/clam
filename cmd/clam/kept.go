@@ -68,7 +68,7 @@ func (r record) options(name string, printing bool, args []string) (options, err
 	case "claude":
 		o.claude = &claude.Claude{Model: r.Model, Print: printing, Continue: true}
 		prompt = &o.claude.Prompt
-	case "antigravity":
+	case "agy", "antigravity": // antigravity in records made before `clam agy`
 		o.agy = &antigravity.Agy{Model: r.Model, Print: printing}
 		prompt = &o.agy.Prompt
 	case "shell":
@@ -321,7 +321,7 @@ func chooseToResume() (string, error) {
 // table; "" when there are none or they cancel.
 func chooseOne(kept []sandbox.Kept, width int, color bool, choose func(header string, lines []string) ([]int, error)) (string, error) {
 	if len(kept) == 0 {
-		say.Note("No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam antigravity` keep one when they end")
+		say.Note("No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam agy` keep one when they end")
 		return "", nil
 	}
 	rows := keptRows(kept)

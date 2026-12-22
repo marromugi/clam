@@ -159,7 +159,7 @@ clone と push のスクリプトと rule は `host/provider/gitrepo` が両方�
 | `{"fromEnv": "VAR"}` | clam の環境変数 `VAR` | しない |
 | `{"from": "git-credential"}` | ホストの `git credential fill` | 期限があればする |
 
-`clam run`、`clam claude`、`clam antigravity` のどれも同じ順で探す。
+`clam run`、`clam claude`、`clam agy` のどれも同じ順で探す。
 
 ### `git-credential` の出どころ
 

@@ -4,7 +4,7 @@
 
 ## どの clam.json を読むか
 
-`clam run`、`clam claude`、`clam antigravity`、`clam login`、`clam logout`、`clam approve` は同じ順で選ぶ（`cmd/clam/locate.go`）。
+`clam run`、`clam claude`、`clam agy`、`clam login`、`clam logout`、`clam approve` は同じ順で選ぶ（`cmd/clam/locate.go`）。
 
 1. `-config file` があればそのファイル。`-config ''` なら読まない。
 2. `-dir folder` があれば `folder/clam.json`。
@@ -19,7 +19,7 @@
 ## 読み方の決まり
 
 - JSON の値は 1 つだけ。知らないフィールドがあると読み込みは失敗する（綴り間違いで rule や上限が黙って抜けないように）。
-- 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam antigravity` ではそれも既定のイメージがある。
+- 書いてないフィールドは既定値になる。必須は `image` だけで、`clam claude` と `clam agy` ではそれも既定のイメージがある。
 - 資格情報の値はファイルに書かない。`fromEnv` が名指す clam 自身の環境変数か、各自のキーチェーン（`clam login`）から読み、値はゲートウェイ VM にだけ渡る。エージェントにも MCP サーバーにも見えない。
 
 ## エディタで使う
@@ -69,7 +69,7 @@ clam schema > clam.schema.json
 | フィールド | 型 | 既定 | 中身 |
 | --- | --- | --- | --- |
 | `$schema` | 文字列 | なし | エディタが使う JSON Schema。clam は読み飛ばす |
-| `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam antigravity` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
+| `image` | 文字列 | `clam run` はなし（必須）。`clam claude` は `clam-claude:latest`、`clam agy` は `clam-antigravity:latest` | エージェント VM のイメージ。`/bin/sh`、CA 証明書、コマンドが使うものが入っていること |
 | `env` | 文字列→文字列 | `PATH` は標準のもの、`HOME` は `/home/agent` | エージェントの環境変数。名前に `=` と NUL は使えない |
 | `pidsMax` | 整数 | 1024 | エージェントのプロセス数の上限 |
 | `memoryMiB` | 整数 | 4096 | エージェントのメモリの上限 |
