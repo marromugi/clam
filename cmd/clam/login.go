@@ -1,0 +1,836 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"clam/host/credential"
+	"clam/host/harness/claude"
+	"clam/host/keychain"
+	"clam/host/provider/anthropic"
+	"clam/host/provider/gitlab"
+	"clam/host/provider/gitrepo"
+	"clam/host/provider/google"
+	"clam/host/provider/googlecloud"
+	"clam/host/tool/gcloud"
+	"clam/host/tool/glab"
+	"clam/policy"
+)
+
+// loginKinds are what `clam login` and `clam logout` take, each with what
+// names one.
+var loginKinds = []struct{ kind, name string }{
+	{"mcp", "server"},
+	{"repo", "owner/name"},
+	{"credential", "name"},
+	{"provider", "claude|antigravity"},
+	{"tool", strings.Join(toolNames(), "|")},
+}
+
+// keyring is where `clam login` looks for credentials and keeps them: the
+// environment, the keychain, and a person to ask.
+type keyring struct {
+	getenv func(string) string
+	get    func(name string) (string, error)
+	set    func(name, value string) error
+	del    func(name string) (bool, error)
+	// typeKey asks for k's value; it fails when there is no one to ask.
+	typeKey func(k credential.Key) (string, error)
+	// yes asks a question whose answer is no unless said.
+	yes func(question string) (bool, error)
+	// helper finds Claude Code's apiKeyHelper, nil when there is none.
+	helper func() (*claude.Helper, error)
+	// gcloud is the gcloud account of this machine.
+	gcloud func(ctx context.Context) (googlecloud.Account, error)
+	// look finds a command on PATH.
+	look func(name string) (string, error)
+}
+
+func userKeyring() keyring {
+	return keyring{
+		getenv: os.Getenv, get: userKeychain.Get, set: userKeychain.Set, del: userKeychain.Delete,
+		typeKey: func(k credential.Key) (string, error) { return userPrompt().typeKey(k) },
+		yes: func(q string) (bool, error) {
+			if !userPrompt().terminal {
+				return false, errors.New("want an answer, and there is no terminal to ask in")
+			}
+			return askNo(q)
+		},
+		helper: func() (*claude.Helper, error) {
+			return claude.KeyHelper("", claude.SettingsFiles(os.Getenv), os.Getenv)
+		},
+		gcloud: func(ctx context.Context) (googlecloud.Account, error) { return googlecloud.Gcloud(ctx, "gcloud") },
+		look:   exec.LookPath,
+	}
+}
+
+func (k keyring) keys() credential.Keys {
+	return credential.Keys{Getenv: k.getenv, Kept: k.get, Ask: func(key credential.Key) (string, error) {
+		return "", fmt.Errorf("want %s; `clam login` keeps one", key.What)
+	}}
+}
+
+// keep asks for key and keeps it in the keychain, unless its variable is set.
+func (k keyring) keep(key credential.Key) error {
+	if key.Env != "" && k.getenv(key.Env) != "" {
+		say.Done(fmt.Sprintf("Uses $%s; nothing is kept", key.Env))
+		return nil
+	}
+	if err := keychain.Name(key.Name); err != nil {
+		return fmt.Errorf("%s cannot be kept: %w", key.What, err)
+	}
+	value, err := k.typeKey(key)
+	if err != nil {
+		return err
+	}
+	if err := k.set(key.Name, value); err != nil {
+		return err
+	}
+	say.Done("Kept in the macOS keychain as " + key.Name)
+	if key.Env != "" {
+		say.Note(fmt.Sprintf("$%s, when set, comes before it", key.Env))
+	}
+	return nil
+}
+
+// fromEnvOnly checks that variable, the only place a credential's value comes
+// from, is set; it keeps nothing.
+func (k keyring) fromEnvOnly(variable string) error {
+	if k.getenv(variable) == "" {
+		return fmt.Errorf("$%s is not set: clam.json takes this credential from it alone; set it with `export %[1]s=…`", variable)
+	}
+	say.Done(fmt.Sprintf("Uses $%s; nothing is kept", variable))
+	return nil
+}
+
+// forget takes the keys named out of the keychain, and says whether any was
+// there.
+func (k keyring) forget(names ...string) (bool, error) {
+	removed := false
+	for _, name := range names {
+		there, err := k.del(name)
+		if err != nil {
+			return removed, err
+		}
+		if there {
+			say.Done("Took " + name + " out of the macOS keychain")
+		}
+		removed = removed || there
+	}
+	return removed, nil
+}
+
+// parseNamed reads `clam login <kind> <name>`'s options, which may come
+// before the name or after it, and its name.
+func parseNamed(verb string, args []string) (locate, string, error) {
+	l, rest, err := parseLocate(verb, args)
+	if err != nil {
+		return l, "", err
+	}
+	if len(rest) == 0 {
+		return l, "", errors.New("want a name after the kind")
+	}
+	name := rest[0]
+	after, rest, err := parseLocate(verb, rest[1:])
+	if err != nil {
+		return l, "", err
+	}
+	if len(rest) > 0 {
+		return l, "", fmt.Errorf("want one name; got %q too", rest)
+	}
+	if after.configSet || after.dir != "" || after.repo != "" {
+		if l.configSet || l.dir != "" || l.repo != "" {
+			return l, "", errors.New("want the options before the name or after it, not both")
+		}
+		l = after
+	}
+	return l, name, nil
+}
+
+// loginConfig is the config l says, read without looking for any credential's
+// value; path is "" and c zero when there is none.
+func loginConfig(l locate) (path string, c config, err error) {
+	if path, err = l.path(); err != nil || path == "" {
+		return path, config{}, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return path, config{}, err
+	}
+	c, err = parseConfig(raw)
+	if err != nil {
+		return path, config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return path, c, nil
+}
+
+// runLogin runs `clam login`.
+func runLogin(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("want what to log in to:\n%s\n`clam login status` lists what clam.json needs, with the command for each", commandUsage("login"))
+	}
+	if isHelp(args[0]) || slices.ContainsFunc(args[1:], isHelp) {
+		return commandHelp("login", locateHelp)
+	}
+	if args[0] == "status" {
+		return runLoginStatus(args[1:], stdout, userKeyring())
+	}
+	return login(context.Background(), args[0], args[1:], userKeyring())
+}
+
+// runLogout runs `clam logout`.
+func runLogout(args []string) error {
+	if len(args) == 0 {
+		return errors.New("want what to log out of; `clam login status` lists what clam.json needs")
+	}
+	if isHelp(args[0]) || slices.ContainsFunc(args[1:], isHelp) {
+		return commandHelp("logout", locateHelp)
+	}
+	return logout(context.Background(), args[0], args[1:], userKeyring())
+}
+
+func unknownKind(kind string) error {
+	var kinds []string
+	for _, k := range loginKinds {
+		kinds = append(kinds, k.kind+" "+k.name)
+	}
+	return fmt.Errorf("%q: want one of %s", kind, strings.Join(kinds, ", "))
+}
+
+// login keeps the credential kind and args name, as `clam login` does.
+func login(ctx context.Context, kind string, args []string, k keyring) error {
+	l, name, err := parseNamed("login "+kind, args)
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case "mcp":
+		return loginMCP(ctx, l, name, k)
+	case "repo":
+		return loginRepo(ctx, l, name, k)
+	case "credential":
+		return loginCredential(l, name, k)
+	case "provider":
+		return loginProvider(name, k)
+	case "tool":
+		return loginTool(ctx, name, k)
+	}
+	return unknownKind(kind)
+}
+
+// httpServerOf is the remote MCP server called name in the config l says.
+func httpServerOf(l locate, name string) (string, remote, error) {
+	path, c, err := loginConfig(l)
+	if err != nil {
+		return path, remote{}, err
+	}
+	if path == "" {
+		return "", remote{}, errors.New("no clam.json here names MCP servers; name one with -config or -dir")
+	}
+	say.Note("Reading " + path)
+	s, ok := c.MCPServers[name]
+	switch {
+	case !ok:
+		names := slices.Sorted(maps.Keys(c.MCPServers))
+		if len(names) == 0 {
+			names = []string{"none"}
+		}
+		return path, remote{}, fmt.Errorf("%s: no MCP server %q; it has %s", path, name, strings.Join(names, ", "))
+	case s.Stdio != nil:
+		var each []string
+		for _, cr := range s.Stdio.Credentials {
+			if cr.FromEnv != "" {
+				each = append(each, fmt.Sprintf("%s from $%s", cr.Name, cr.FromEnv))
+			} else {
+				each = append(each, fmt.Sprintf("%s with `clam login credential %[1]s`", cr.Name))
+			}
+		}
+		if len(each) == 0 {
+			return path, remote{}, fmt.Errorf("%s: MCP server %s runs in the sandbox and has no credentials", path, name)
+		}
+		return path, remote{}, fmt.Errorf("%s: MCP server %s runs in the sandbox; its credentials are %s", path, name, strings.Join(each, ", "))
+	}
+	rs, err := c.remotes()
+	if err != nil {
+		return path, remote{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return path, rs[slices.IndexFunc(rs, func(r remote) bool { return r.Name == name })], nil
+}
+
+func loginMCP(ctx context.Context, l locate, name string, k keyring) error {
+	_, r, err := httpServerOf(l, name)
+	if err != nil {
+		return err
+	}
+	say.Note("MCP server " + name + " at " + r.URL)
+	switch {
+	case r.oauth != nil:
+		if r.secret != nil {
+			if v, err := k.keys().Get(*r.secret, false); err != nil {
+				return err
+			} else if v == "" {
+				if err := k.keep(*r.secret); err != nil {
+					return err
+				}
+			}
+		}
+		kp, err := keeper(r, k.keys())
+		if err != nil {
+			return err
+		}
+		_, err = kp.Login(ctx)
+		return err
+	case r.key != nil:
+		return k.keep(*r.key)
+	}
+	say.Done("MCP server " + name + " takes no token")
+	return nil
+}
+
+// repoOf is -repo name as the config l says: its kind, host and token.
+func repoOf(l locate, name string) (gitrepo.Repo, error) {
+	path, c, err := loginConfig(l)
+	if err != nil {
+		return gitrepo.Repo{}, err
+	}
+	if path != "" {
+		say.Note("Reading " + path)
+	}
+	r := gitrepo.Repo{Name: name}
+	if err := c.Repo.apply(&r); err != nil {
+		return r, fmt.Errorf("repo: %w", err)
+	}
+	return r, nil
+}
+
+func loginRepo(ctx context.Context, l locate, name string, k keyring) error {
+	r, err := repoOf(l, name)
+	if err != nil {
+		return err
+	}
+	say.Note("Repository " + r.Where())
+	switch {
+	case r.Token.FromEnv != "":
+		return k.fromEnvOnly(r.Token.FromEnv)
+	case r.Token.GitCredential:
+		v, err := newGitCredential(r).Get(ctx, "")
+		if err != nil {
+			return fmt.Errorf("repo: %w", err)
+		}
+		if v.Expires.IsZero() {
+			say.Done("git's credential helper gave a token; clam keeps nothing")
+		} else {
+			say.Done("git's credential helper gave a token, until " + v.Expires.Local().Format(time.DateTime) + "; clam keeps nothing")
+		}
+		return nil
+	}
+	return k.keep(r.Key())
+}
+
+// credentialOf is the credential called name in c, the agent's or a stdio
+// MCP server's.
+func credentialOf(c config, name string) (envCredential, bool) {
+	all := allCredentials(c)
+	i := slices.IndexFunc(all, func(cr envCredential) bool { return cr.Name == name })
+	if i < 0 {
+		return envCredential{}, false
+	}
+	return all[i], true
+}
+
+func loginCredential(l locate, name string, k keyring) error {
+	path, c, err := loginConfig(l)
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		return errors.New("no clam.json here names credentials; name one with -config or -dir")
+	}
+	say.Note("Reading " + path)
+	cr, ok := credentialOf(c, name)
+	if !ok {
+		return noCredential(path, c, name)
+	}
+	say.Note(fmt.Sprintf("Credential %s for %s (%s)", cr.Name, cr.Host, cr.Kind))
+	if cr.FromEnv != "" {
+		return k.fromEnvOnly(cr.FromEnv)
+	}
+	return k.keep(credentialKey(cr.Credential))
+}
+
+// noCredential is the error for name, a credential c at path does not have.
+func noCredential(path string, c config, name string) error {
+	if path == "" {
+		return fmt.Errorf("no clam.json here names a credential %q; name one with -config or -dir", name)
+	}
+	var names []string
+	for _, cr := range allCredentials(c) {
+		names = append(names, cr.Name)
+	}
+	if len(names) == 0 {
+		names = []string{"none"}
+	}
+	return fmt.Errorf("%s: no credential %q; it has %s", path, name, strings.Join(names, ", "))
+}
+
+func loginProvider(name string, k keyring) error {
+	switch name {
+	case "claude":
+		h, err := k.helper()
+		if err != nil {
+			return err
+		}
+		if h != nil {
+			say.Note("Running apiKeyHelper")
+			if _, err := h.First(); err != nil {
+				return err
+			}
+			say.Done("Claude Code's apiKeyHelper gave a key; clam keeps nothing")
+			return nil
+		}
+		for _, key := range []credential.Key{anthropic.APIKey, anthropic.PlanToken} {
+			if k.getenv(key.Env) != "" {
+				say.Done(fmt.Sprintf("Uses $%s; nothing is kept", key.Env))
+				return nil
+			}
+		}
+		for _, key := range []credential.Key{anthropic.APIKey, anthropic.PlanToken} {
+			if v, err := k.get(key.Name); err != nil {
+				return err
+			} else if v != "" {
+				say.Done(fmt.Sprintf("Has %s in the macOS keychain as %s; `clam logout provider claude` takes it out", key.What, key.Name))
+				return nil
+			}
+		}
+		key := anthropic.APIKey
+		if plan, err := k.yes("Keep a Claude plan's token, from `claude setup-token`, in place of an API key?"); err != nil {
+			return err
+		} else if plan {
+			key = anthropic.PlanToken
+		}
+		return k.keep(key)
+	case "antigravity":
+		return k.keep(google.APIKey)
+	}
+	return fmt.Errorf("provider %q: want claude or antigravity", name)
+}
+
+func loginTool(ctx context.Context, name string, k keyring) error {
+	switch name {
+	case glab.Tool.Name:
+		return k.keep(gitlab.Token)
+	case gcloud.Name:
+		a, err := k.gcloud(ctx)
+		if err == nil {
+			_, err = a.Token(ctx)
+		}
+		if err != nil {
+			return fmt.Errorf("%w; `gcloud auth login` signs in", err)
+		}
+		say.Done(fmt.Sprintf("gcloud gave a token of %s, project %s; clam keeps nothing", a.Email, a.Project))
+		return nil
+	}
+	return fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
+}
+
+// logout takes the credential kind and args name out of the keychain, as
+// `clam logout` does.
+func logout(ctx context.Context, kind string, args []string, k keyring) error {
+	l, name, err := parseNamed("logout "+kind, args)
+	if err != nil {
+		return err
+	}
+	var removed bool
+	var env string // the variable the value comes from, when one does
+	switch kind {
+	case "mcp":
+		_, r, err := httpServerOf(l, name)
+		if err != nil {
+			return err
+		}
+		if r.oauth != nil {
+			if removed, err = forgetOAuth(ctx, r, k); err != nil {
+				return err
+			}
+			if r.secret != nil {
+				more, err := k.forget(r.secret.Name)
+				if err != nil {
+					return err
+				}
+				removed, env = removed || more, r.secret.Env
+			}
+		}
+		if r.key != nil {
+			if removed, err = k.forget(r.key.Name); err != nil {
+				return err
+			}
+			env = r.key.Env
+		}
+	case "repo":
+		r, err := repoOf(l, name)
+		if err != nil {
+			return err
+		}
+		switch {
+		case r.Token.FromEnv != "":
+			env = r.Token.FromEnv
+		case r.Token.GitCredential:
+			return errors.New("repo: its token comes from git's credential helper, and clam keeps none")
+		default:
+			if removed, err = k.forget(r.Key().Name); err != nil {
+				return err
+			}
+			env = r.Key().Env
+		}
+	case "credential":
+		path, c, err := loginConfig(l)
+		if err != nil {
+			return err
+		}
+		cr, ok := credentialOf(c, name)
+		if !ok {
+			return noCredential(path, c, name)
+		}
+		if env = cr.FromEnv; env == "" {
+			if removed, err = k.forget(credentialKey(cr.Credential).Name); err != nil {
+				return err
+			}
+		}
+	case "provider":
+		var keys []credential.Key
+		switch name {
+		case "claude":
+			keys = []credential.Key{anthropic.APIKey, anthropic.PlanToken}
+			if h, err := k.helper(); err != nil {
+				say.Warn("Claude Code's settings do not read, so whether its apiKeyHelper gives the key is not known: " + err.Error())
+			} else if h != nil {
+				say.Note("Claude Code's apiKeyHelper gives the key, and clam keeps none of it; it comes before the keychain")
+			}
+		case "antigravity":
+			keys = []credential.Key{google.APIKey}
+		default:
+			return fmt.Errorf("provider %q: want claude or antigravity", name)
+		}
+		for _, key := range keys {
+			there, err := k.forget(key.Name)
+			if err != nil {
+				return err
+			}
+			removed = removed || there
+			if k.getenv(key.Env) != "" {
+				env = key.Env
+			}
+		}
+	case "tool":
+		switch name {
+		case glab.Tool.Name:
+			if removed, err = k.forget(gitlab.Token.Name); err != nil {
+				return err
+			}
+			env = gitlab.Token.Env
+		case gcloud.Name:
+			return errors.New("tool gcloud: it uses gcloud's own sign-in, and clam keeps nothing; `gcloud auth revoke` signs out")
+		default:
+			return fmt.Errorf("tool %q: want one of %s", name, strings.Join(toolNames(), ", "))
+		}
+	default:
+		return unknownKind(kind)
+	}
+	if env != "" && k.getenv(env) != "" {
+		say.Note(fmt.Sprintf("$%s is set, and comes first; unset it as well", env))
+	}
+	if !removed {
+		return errors.New("none kept in the macOS keychain")
+	}
+	return nil
+}
+
+// forgetOAuth revokes r's OAuth tokens where its server offers it, and takes
+// them out of the keychain whether it did or not.
+func forgetOAuth(ctx context.Context, r remote, k keyring) (bool, error) {
+	s := *r.oauth
+	if r.secret != nil {
+		secret, err := k.keys().Get(*r.secret, false)
+		if err != nil {
+			return false, err
+		}
+		s.ClientSecret = secret
+	}
+	f, err := newKeeper(s).Forget(ctx)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case f.Revoked:
+		say.Done("The MCP server " + r.Name + " revoked clam's tokens")
+	case f.NoRevocation:
+		say.Note("The MCP server " + r.Name + " offers no revocation; its tokens are only taken out here")
+	case f.RevokeErr != nil:
+		say.Warn(fmt.Sprintf("Revoking with the MCP server %s failed: %v; its tokens are taken out here all the same", r.Name, f.RevokeErr))
+	}
+	if f.Removed {
+		say.Done("Took the MCP server " + r.Name + "'s tokens out of the macOS keychain")
+	}
+	return f.Removed, nil
+}
+
+// standing is how one credential stands, for `clam login status`.
+type standing struct {
+	kind, name string
+	state      string // ready, missing or not checked
+	note       string // where it comes from, or the command that gets it
+}
+
+const (
+	ready      = "ready"
+	missing    = "missing"
+	notChecked = "not checked"
+)
+
+// errMissing is a status with credentials missing.
+var errMissing = errors.New("credentials are missing")
+
+// runLoginStatus runs `clam login status`.
+func runLoginStatus(args []string, stdout io.Writer, k keyring) error {
+	l, rest, err := parseLocate("login status", args)
+	if err != nil {
+		return err
+	}
+	harness := "claude"
+	if len(rest) == 1 {
+		harness = rest[0]
+	}
+	if len(rest) > 1 || !slices.Contains([]string{"claude", "antigravity", "run"}, harness) {
+		return fmt.Errorf("want claude, antigravity or run after the options; got %q", rest)
+	}
+	path, c, err := loginConfig(l)
+	if err != nil {
+		return err
+	}
+	head, err := approvalLine(path)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, head)
+	rows, err := standings(c, l.repo, harness, k)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(stdout, "No credentials needed.")
+		return nil
+	}
+	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "\nKIND\tNAME\tSTATE\tFROM, OR WHAT GETS IT")
+	short := 0
+	for _, r := range rows {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.kind, r.name, r.state, r.note)
+		if r.state == missing {
+			short++
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if short > 0 {
+		return fmt.Errorf("%d %w", short, errMissing)
+	}
+	return nil
+}
+
+// approvalLine is the first line of `clam login status`: the config read and
+// how it stands against what was approved.
+func approvalLine(path string) (string, error) {
+	if path == "" {
+		return "clam.json: none", nil
+	}
+	e, err := readEffective(path)
+	if err != nil {
+		return "", err
+	}
+	s, err := approvalStore()
+	if err != nil {
+		return "", err
+	}
+	state, _, unread, err := approvalOf(s, e)
+	if err != nil {
+		return "", err
+	}
+	path = e.path
+	retry := "clam approve -config " + shellQuote(path)
+	switch state {
+	case approved, approvedElsewhere:
+		return "clam.json: " + path + " (approved)", nil
+	case changed:
+		return "clam.json: " + path + " (changed since it was approved: " + retry + ")", nil
+	case unreadable:
+		return "clam.json: " + path + " (its record of approval does not read, " + unread.Error() + ": " + retry + ")", nil
+	}
+	return "clam.json: " + path + " (not approved: " + retry + ")", nil
+}
+
+// standings are the credentials c needs for harness, and for -repo repo when
+// it is set, as they stand. Nothing is asked, run or kept.
+func standings(c config, repo, harness string, k keyring) ([]standing, error) {
+	var out []standing
+	key := func(kind, name string, key credential.Key, fix string) standing {
+		s := standing{kind: kind, name: name}
+		if key.Env != "" && k.getenv(key.Env) != "" {
+			s.state, s.note = ready, "$"+key.Env
+			return s
+		}
+		v, err := k.get(key.Name)
+		switch {
+		case err != nil:
+			s.state, s.note = missing, "the keychain did not read: "+err.Error()
+		case v != "":
+			s.state, s.note = ready, "keychain "+key.Name
+		default:
+			s.state, s.note = missing, fix
+		}
+		return s
+	}
+	env := func(kind, name, variable string) standing {
+		if k.getenv(variable) != "" {
+			return standing{kind, name, ready, "$" + variable}
+		}
+		return standing{kind, name, missing, "export " + variable + "=…"}
+	}
+	command := func(kind, name, program, what string) standing {
+		s := standing{kind, name, notChecked, what + "; `clam login " + kind + " " + name + "` runs it"}
+		if _, err := k.look(program); err != nil {
+			s.state, s.note = missing, program+" is not on PATH"
+		}
+		return s
+	}
+	switch harness {
+	case "claude":
+		h, err := k.helper()
+		if err != nil {
+			return nil, err
+		}
+		if h != nil {
+			out = append(out, standing{"provider", "claude", notChecked, "apiKeyHelper; `clam login provider claude` runs it"})
+			break
+		}
+		s := key("provider", "claude", anthropic.APIKey, "clam login provider claude")
+		if s.state == missing {
+			if p := key("provider", "claude", anthropic.PlanToken, ""); p.state == ready {
+				s = p
+			}
+		}
+		out = append(out, s)
+	case "antigravity":
+		out = append(out, key("provider", "antigravity", google.APIKey, "clam login provider antigravity"))
+	}
+	if repo != "" {
+		r := gitrepo.Repo{Name: repo}
+		if err := c.Repo.apply(&r); err != nil {
+			return nil, fmt.Errorf("repo: %w", err)
+		}
+		switch {
+		case r.Token.FromEnv != "":
+			out = append(out, env("repo", repo, r.Token.FromEnv))
+		case r.Token.GitCredential:
+			out = append(out, command("repo", repo, "git", "git's credential helper"))
+		default:
+			out = append(out, key("repo", repo, r.Key(), "clam login repo "+repo))
+		}
+	}
+	rs, err := c.remotes()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rs {
+		switch {
+		case r.oauth != nil:
+			t, ok, refreshable, err := newKeeper(*r.oauth).Kept()
+			if err != nil {
+				return nil, err
+			}
+			s := standing{"mcp", r.Name, missing, "clam login mcp " + r.Name}
+			refresh := ", no refresh token"
+			if refreshable {
+				refresh = ", with a refresh token"
+			}
+			switch {
+			case ok && !t.Expires.IsZero() && time.Now().Before(t.Expires):
+				s.state, s.note = ready, "OAuth, until "+t.Expires.Local().Format(time.DateTime)+refresh
+			case ok && t.Expires.IsZero():
+				s.state, s.note = ready, "OAuth, no end given"+refresh
+			case refreshable:
+				s.state, s.note = ready, "OAuth, refreshed when used"
+			}
+			if r.secret != nil && s.state == ready {
+				if sec := key("mcp", r.Name, *r.secret, ""); sec.state == missing {
+					s.state, s.note = missing, "its client secret: clam login mcp "+r.Name
+				}
+			}
+			out = append(out, s)
+		case r.key != nil:
+			fix := "clam login mcp " + r.Name
+			switch {
+			case r.key.Env != "" && keychain.Name(r.key.Name) != nil:
+				fix = "export " + r.key.Env + "=…"
+			case r.key.Env != "":
+				fix = "export " + r.key.Env + "=…, or clam login mcp " + r.Name
+			}
+			out = append(out, key("mcp", r.Name, *r.key, fix))
+		}
+	}
+	for _, cr := range allCredentials(c) {
+		if cr.FromEnv != "" {
+			out = append(out, env("credential", cr.Name, cr.FromEnv))
+		} else {
+			out = append(out, key("credential", cr.Name, credentialKey(cr.Credential), "clam login credential "+cr.Name))
+		}
+	}
+	for _, t := range c.Tools {
+		switch t {
+		case glab.Tool.Name:
+			out = append(out, key("tool", t, gitlab.Token, "clam login tool "+t))
+		case gcloud.Name:
+			out = append(out, command("tool", t, "gcloud", "gcloud's sign-in"))
+		}
+	}
+	return out, nil
+}
+
+// parseConfig reads raw as a config, checking what readConfig checks of its
+// form without looking up any credential's value.
+func parseConfig(raw []byte) (config, error) {
+	var c config
+	if err := readJSON(strings.NewReader(string(raw)), &c); err != nil {
+		return c, err
+	}
+	if _, err := c.remotes(); err != nil {
+		return c, err
+	}
+	if _, err := c.tools(); err != nil {
+		return c, err
+	}
+	if err := policy.CheckPrivateHosts(c.PrivateHosts); err != nil {
+		return c, err
+	}
+	if err := checkCredentials(c); err != nil {
+		return c, err
+	}
+	if err := c.Repo.apply(&gitrepo.Repo{}); err != nil {
+		return c, fmt.Errorf("repo: %w", err)
+	}
+	for _, u := range c.Presets {
+		if !slices.Contains(presetNames(), u.Name) {
+			return c, fmt.Errorf("preset %q: no such preset; clam has %s", u.Name, strings.Join(presetNames(), ", "))
+		}
+	}
+	return c, nil
+}

@@ -21,6 +21,11 @@ type memStore map[string]string
 
 func (m memStore) Get(name string) (string, error) { return m[name], nil }
 func (m memStore) Set(name, value string) error    { m[name] = value; return nil }
+func (m memStore) Delete(name string) (bool, error) {
+	_, there := m[name]
+	delete(m, name)
+	return there, nil
+}
 
 // useServer has newKeeper keep tokens of srv in kept, for the test.
 func useServer(t *testing.T, srv *oauthtest.Server, kept memStore) {
@@ -53,11 +58,11 @@ func TestOAuthServer(t *testing.T) {
 	}
 	env := map[string]string{"ANTHROPIC_API_KEY": "sk-key", "GEMINI_API_KEY": "AIza-key", "DOCS_SECRET": "app-secret"}
 	ks := keysFrom(env, nil, noAsk)
-	claudeOne, err := claudeSpec(path, nil, claude.Claude{Prompt: "p"}, ks)
+	claudeOne, err := claudeSpec(fileOf(t, path), nil, claude.Claude{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agyOne, err := agySpec(path, nil, antigravity.Agy{Prompt: "p"}, ks)
+	agyOne, err := agySpec(fileOf(t, path), nil, antigravity.Agy{Prompt: "p"}, ks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +113,7 @@ func TestOAuthServer(t *testing.T) {
 	}
 }
 
-// `clam mcp login` authorizes again, whatever is kept, and only a server of
+// `clam login mcp` authorizes again, whatever is kept, and only a server of
 // the config that takes OAuth.
 func TestMCPLogin(t *testing.T) {
 	srv := oauthtest.New(t)
@@ -122,18 +127,19 @@ func TestMCPLogin(t *testing.T) {
 	}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ks := keysFrom(nil, nil, noAsk)
+	k := fakeKeyring(nil, kept, nil)
 	for range 2 {
-		if err := mcpLogin(context.Background(), path, "docs", ks); err != nil {
+		if err := login(context.Background(), "mcp", []string{"docs", "-config", path}, k); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if st := srv.Stats(); st.Authorizations != 2 || st.Registrations != 1 {
 		t.Errorf("%+v", st)
 	}
-	for _, name := range []string{"open", "none"} {
-		if err := mcpLogin(context.Background(), path, name, ks); err == nil {
-			t.Errorf("%s: logged in", name)
-		}
+	if err := login(context.Background(), "mcp", []string{"none", "-config", path}, k); err == nil {
+		t.Error("none: logged in")
+	}
+	if err := login(context.Background(), "mcp", []string{"open", "-config", path}, k); err != nil || len(kept) != 3 {
+		t.Errorf("open: %v, kept %v", err, kept)
 	}
 }

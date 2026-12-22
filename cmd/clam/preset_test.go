@@ -173,8 +173,7 @@ func TestMCPLoginPreset(t *testing.T) {
 	}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := mcpLogin(context.Background(), path, "open", keysFrom(nil, nil, noAsk))
-	if err == nil || !strings.Contains(err.Error(), "MCP server open: no oauth") {
-		t.Errorf("%v, want no oauth", err)
+	if err := login(context.Background(), "mcp", []string{"open", "-config", path}, fakeKeyring(nil, memStore{}, nil)); err != nil {
+		t.Errorf("%v", err)
 	}
 }

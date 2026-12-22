@@ -18,13 +18,10 @@
 //	clam shell name
 //	clam list
 //	clam delete [name...]
-//	clam key set|delete anthropic
-//	clam key set|delete claude-subscription
-//	clam key set|delete gemini
-//	clam key set|delete gitlab
-//	clam key set|delete github owner/name [host]
-//	clam key set|delete gitlab group/name [host]
-//	clam key set|delete mcp server
+//	clam login status [-config file | -dir folder | -repo name] [claude|antigravity|run]
+//	clam login mcp|repo|credential|provider|tool name [-config file | -dir folder]
+//	clam logout mcp|repo|credential|provider|tool name [-config file | -dir folder]
+//	clam approve [-config file | -dir folder | -repo name]
 //	clam schema > clam.schema.json
 //
 // clam <command> -h prints how to use one command.
@@ -44,13 +41,14 @@
 // leaves it. With -p it works on the prompt and ends, asking nobody. The API
 // key in $ANTHROPIC_API_KEY, or the Claude plan's token in
 // $CLAUDE_CODE_OAUTH_TOKEN, stays in the gateway VM. No clam.json is needed: one
-// given with -config adds to what the sandbox may reach.
+// adds to what the sandbox may reach. A sandbox starts only from a clam.json
+// whose content its user approved.
 //
 // clam claude takes its keys from the environment, else from the macOS
 // keychain, else asks for them. The API key is also what -key-helper, or Claude
 // Code's apiKeyHelper setting, prints: the one before all others, the other
 // after $ANTHROPIC_API_KEY. A plan's token comes after an API key from the same
-// place. clam key puts one in the keychain, or takes it out.
+// place. clam login puts one in the keychain, and clam logout takes it out.
 //
 // Ctrl-C ends the command; what it left is kept. agent-init and gateway-init
 // must lie beside clam, as tools/build puts them.
@@ -121,16 +119,72 @@ var commands = []command{
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them; with no name, choose them from a list in this terminal and say yes.", `  clam delete [name...]`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
-	{"key", "Keep a key in the macOS keychain, or take it out.", `  clam key set|delete anthropic
-  clam key set|delete claude-subscription
-  clam key set|delete gemini
-  clam key set|delete gitlab
-  clam key set|delete github owner/name [host]
-  clam key set|delete gitlab group/name [host]
-  clam key set|delete mcp server
-  clam key set|delete mcp-client server`},
-	{"mcp", "Authorize clam with an MCP server of clam.json that takes OAuth, in the browser.", `  clam mcp login [-config clam.json] server`},
+	{"login", "Get one credential clam.json needs ready: kept in the macOS keychain, authorized in the browser, or checked where it comes from.", `  clam login status [-config file | -dir folder | -repo name] [claude|antigravity|run]
+  clam login mcp server [-config file | -dir folder]
+  clam login repo owner/name [-config file | -dir folder]
+  clam login credential name [-config file | -dir folder]
+  clam login provider claude|antigravity
+  clam login tool glab|gcloud`},
+	{"logout", "Take a credential out of the macOS keychain; an MCP server's OAuth tokens are revoked first where it offers that.", `  clam logout mcp|repo|credential|provider|tool name [-config file | -dir folder]`},
+	{"approve", "Approve what clam.json allows, as it is now; a sandbox starts only from an approved clam.json.", `  clam approve [-config file | -dir folder | -repo name]`},
 	{"schema", "Print the JSON Schema of clam.json, for an editor to check the file with.", `  clam schema > clam.schema.json`},
+}
+
+// removed are commands clam no longer has, with what does their work now.
+var removed = map[string]string{
+	"key": "`clam login mcp|repo|credential|provider|tool <name>` keeps a key, `clam logout` takes it out, and `clam login status` lists what clam.json needs",
+	"mcp": "`clam login mcp <server>` authorizes with an MCP server",
+}
+
+// insteadOf is the command that does now what args, a removed command, did;
+// "" when there is no one command.
+func insteadOf(args []string) string {
+	if len(args) >= 3 && args[0] == "mcp" && args[1] == "login" {
+		// Its one flag, -config, takes a value; the word left is the server.
+		var server string
+		var opts []string
+		for rest := args[2:]; len(rest) > 0; rest = rest[1:] {
+			switch a := rest[0]; {
+			case strings.HasPrefix(a, "-") && !strings.Contains(a, "=") && len(rest) > 1:
+				opts = append(opts, shellQuote(a), shellQuote(rest[1]))
+				rest = rest[1:]
+			case strings.HasPrefix(a, "-"):
+				opts = append(opts, shellQuote(a))
+			case server == "":
+				server = shellQuote(a)
+			default:
+				return ""
+			}
+		}
+		if server == "" {
+			return ""
+		}
+		return strings.Join(append([]string{"clam login mcp", server}, opts...), " ")
+	}
+	if len(args) < 3 || args[0] != "key" {
+		return ""
+	}
+	verb := map[string]string{"set": "login", "delete": "logout"}[args[1]]
+	if verb == "" {
+		return ""
+	}
+	name := ""
+	if len(args) > 3 {
+		name = shellQuote(args[3])
+	}
+	switch kind := args[2]; {
+	case (kind == "mcp" || kind == "mcp-client") && name != "":
+		return "clam " + verb + " mcp " + name
+	case (kind == "github" || kind == "gitlab") && name != "":
+		return "clam " + verb + " repo " + name
+	case kind == "gitlab":
+		return "clam " + verb + " tool glab"
+	case kind == "anthropic" || kind == "claude-subscription":
+		return "clam " + verb + " provider claude"
+	case kind == "gemini":
+		return "clam " + verb + " provider antigravity"
+	}
+	return ""
 }
 
 // usage is clam's help: every command, and how to get one's options.
@@ -142,6 +196,16 @@ func usage() string {
 	}
 	b.WriteString("\nRun `clam <command> -h` for more on one.\n")
 	return b.String()
+}
+
+// commandUsage is how one command is used.
+func commandUsage(name string) string {
+	for _, c := range commands {
+		if c.name == name {
+			return c.usage
+		}
+	}
+	panic("no command " + name)
 }
 
 // commandHelp is one command's help; options are its flags', if it has any.
@@ -181,14 +245,25 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		printHelp(stdout, usage())
 		return 0
 	case len(args) == 0 || !slices.ContainsFunc(commands, func(c command) bool { return c.name == args[0] }):
+		if len(args) > 0 && removed[args[0]] != "" {
+			if now := insteadOf(args); now != "" {
+				fmt.Fprintf(stderr, "clam %s is gone: `%s` does this now\n\n", args[0], now)
+			} else {
+				fmt.Fprintf(stderr, "clam %s is gone: %s\n\n", args[0], removed[args[0]])
+			}
+		}
 		printHelp(stderr, usage())
 		return 2
-	case args[0] == "key":
-		if err = runKey(args[1:]); err != nil {
+	case args[0] == "login":
+		if err = runLogin(args[1:], stdout); err != nil {
 			code = failed
 		}
-	case args[0] == "mcp":
-		if err = runMCP(args[1:]); err != nil {
+	case args[0] == "logout":
+		if err = runLogout(args[1:]); err != nil {
+			code = failed
+		}
+	case args[0] == "approve":
+		if err = runApprove(args[1:]); err != nil {
 			code = failed
 		}
 	case args[0] == "schema":
@@ -244,6 +319,9 @@ type options struct {
 	shell   bool             // sandbox.Shell in this terminal, in place of the command or agent
 }
 
+// configUsage is what -config says of itself.
+const configUsage = "clam.json, what the sandbox is and may reach; '' reads none (default: clam.json in -dir's folder, or at the top of this checkout of -repo)"
+
 // parse reads the arguments of `clam run`, `clam claude` or `clam antigravity`.
 func parse(verb string, args []string) (options, error) {
 	o := options{verb: verb}
@@ -260,19 +338,19 @@ func parse(verb string, args []string) (options, error) {
 	switch verb {
 	case "claude":
 		o.claude, printing, prompt = &cl, &cl.Print, &cl.Prompt
-		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
+		flags.StringVar(&o.config, "config", "", configUsage)
 		flags.BoolVar(&cl.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
 		flags.StringVar(&o.helper, "key-helper", "", "shell command, run here, that prints the API key (default Claude Code's apiKeyHelper setting)")
 		flags.StringVar(&cl.Model, "model", "", "model for Claude Code to use (default its own)")
 	case "antigravity":
 		o.agy, printing, prompt = &ag, &ag.Print, &ag.Prompt
-		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach")
+		flags.StringVar(&o.config, "config", "", configUsage)
 		flags.BoolVar(&ag.Print, "p", false, "work on the prompt and end, in place of opening agy")
 		flags.StringVar(&ag.Model, "model", "", "model for agy to use, as agy lists it, such as \"Gemini 3.6 Flash (Low)\" (default its own)")
 	case "shell":
 		flags.StringVar(&o.config, "config", "", "a clam.json with more the sandbox may reach, or another image (default "+shellImage+")")
 	default:
-		flags.StringVar(&o.config, "config", "clam.json", "what the sandbox is and what it may reach")
+		flags.StringVar(&o.config, "config", "", configUsage)
 	}
 	flags.StringVar(&o.dir, "dir", "", "folder the command gets a copy of, without what git ignores there or .git")
 	flags.StringVar(&repo.Name, "repo", "", "repository the command gets a clone of: owner/name, or group/sub/name on GitLab; clam.json's repo says on which host")
@@ -305,13 +383,6 @@ func parse(verb string, args []string) (options, error) {
 	} else if err := o.takeArgs(flags.Args(), printing, prompt); err != nil {
 		return o, err
 	}
-	if o.config != "" {
-		config, err := filepath.Abs(o.config)
-		if err != nil {
-			return o, err
-		}
-		o.config = config
-	}
 	if repo.Name != "" {
 		now := time.Now().Format("20060102-150405")
 		if push {
@@ -331,7 +402,14 @@ func parse(verb string, args []string) (options, error) {
 			return o, fmt.Errorf("%s: not a folder", dir)
 		}
 	}
-	return o, nil
+	l := locate{config: o.config, dir: o.dir, repo: repo.Name}
+	flags.Visit(func(f *flag.Flag) { l.configSet = l.configSet || f.Name == "config" })
+	var err error
+	if l.cwd, err = os.Getwd(); err != nil {
+		return o, err
+	}
+	o.config, err = l.path()
+	return o, err
 }
 
 // takeArgs takes what follows the options: an agent's prompt, at most one,
@@ -386,6 +464,32 @@ func run(verb string, args []string) (code int, err error) {
 	return start(o)
 }
 
+// wantsConfig returns why o cannot start with no clam.json, or nil: `clam
+// run` takes its image from one.
+func (o options) wantsConfig() error {
+	if o.claude == nil && o.agy == nil && !o.shell && o.config == "" {
+		return errors.New("no clam.json: clam run wants one, which names the image; it is read from -dir's folder, from this checkout of -repo, or from -config")
+	}
+	return nil
+}
+
+// spec is the sandbox o makes from cf, the config as it was approved, with
+// keys from ks. An agent's key is o's, when set.
+func (o options) spec(cf configFile, ks credential.Keys) (sandbox.Spec, error) {
+	switch {
+	case o.claude != nil:
+		return claudeSpec(cf, o.repo, *o.claude, ks)
+	case o.agy != nil:
+		return agySpec(cf, o.repo, *o.agy, ks)
+	}
+	spec, _, err := configSpec(cf, o.defaultImage(), o.repo, ks)
+	spec.Command = o.command
+	if err == nil && o.repo != nil {
+		err = useRepoToken(&spec, o.repo, ks)
+	}
+	return spec, err
+}
+
 // start runs the sandbox o says, a new one or the kept one o.kept.
 func start(o options) (code int, err error) {
 	inTerminal := o.shell || o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
@@ -397,6 +501,18 @@ func start(o options) (code int, err error) {
 			return failed, errors.New("not in a terminal; `clam resume name -- command` runs a command without one")
 		}
 		return failed, errors.New("not in a terminal; use -p to have a prompt worked on without one")
+	}
+	if err := o.wantsConfig(); err != nil {
+		return failed, err
+	}
+	printing := o.claude != nil && o.claude.Print || o.agy != nil && o.agy.Print
+	approver, err := userApprover(!printing)
+	if err != nil {
+		return failed, err
+	}
+	cf, err := approver.check(o.config)
+	if err != nil {
+		return failed, err
 	}
 	if err := containerReady(); err != nil {
 		return failed, err
@@ -419,21 +535,15 @@ func start(o options) (code int, err error) {
 		} else if o.claude.Key, err = claudeKey(userKeys()); err != nil {
 			return failed, err
 		}
-		spec, err = claudeSpec(o.config, o.repo, *o.claude, userKeys())
 		stdout = &progress{w: os.Stdout, plan: o.claude.Key.From == anthropic.Plan}
 		waiting = "Starting Claude Code"
 	} else if o.agy != nil {
-		spec, err = agySpec(o.config, o.repo, *o.agy, userKeys())
 		stdout = &plain{w: os.Stdout}
 		waiting = "Starting agy"
 	} else {
-		spec, _, err = configSpec(o.config, o.defaultImage(), o.repo, userKeys())
-		spec.Command = o.command
-		if err == nil && o.repo != nil {
-			err = useRepoToken(&spec, o.repo, userKeys())
-		}
 		stdout = &plain{w: os.Stdout}
 	}
+	spec, err = o.spec(cf, userKeys())
 	if err != nil {
 		return failed, err
 	}

@@ -7,7 +7,7 @@ import (
 )
 
 func TestPaintHelpKeepsText(t *testing.T) {
-	texts := []string{usage(), string(commandHelp("mcp", "  -config file\tclam.json, which names the server (default clam.json)\n"))}
+	texts := []string{usage(), string(commandHelp("login", "  -config file\tclam.json, which names the server (default clam.json)\n"))}
 	for _, c := range commands {
 		texts = append(texts, string(commandHelp(c.name, "  -dir string\n    \tfolder\n  -push\n    \tpush\n")))
 	}
@@ -23,11 +23,11 @@ func TestPaintHelpKeepsText(t *testing.T) {
 }
 
 func TestPaintHelpParts(t *testing.T) {
-	painted := paintHelp(string(commandHelp("mcp", "  -config file\tclam.json, which names the server\n")))
+	painted := paintHelp(string(commandHelp("login", "  -config file\tclam.json, which names the server\n")))
 	for _, want := range []string{
 		"\x1b[1;32musage:\x1b[0m",
-		"\x1b[1;36mclam mcp\x1b[0m login",
-		"[\x1b[36m-config\x1b[0m clam.json]",
+		"\x1b[1;36mclam login\x1b[0m status",
+		"[\x1b[36m-config\x1b[0m file | \x1b[36m-dir\x1b[0m folder",
 		"\x1b[1;32moptions:\x1b[0m",
 		"\x1b[1;36m-config\x1b[0m\x1b[2m file\x1b[0m\tclam.json, which names the server",
 	} {

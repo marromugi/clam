@@ -19,6 +19,9 @@ import (
 type Store interface {
 	Get(name string) (string, error)
 	Set(name, value string) error
+	// Delete takes away the value kept as name, and says whether there was
+	// one.
+	Delete(name string) (bool, error)
 }
 
 // Keeper holds a server's tokens on the host: in Store, where every clam
@@ -196,4 +199,80 @@ func (k *Keeper) Renewer() *credential.Renewer {
 		}
 	})
 	return k.r
+}
+
+// Kept is the access token kept, if there is one, and whether a refresh
+// token is kept too. It asks no server.
+func (k *Keeper) Kept() (t Token, ok, refreshable bool, err error) {
+	t, ok = k.kept()
+	r, err := k.Store.Get(k.key("refresh"))
+	return t, ok, r != "", err
+}
+
+// Forgotten is what Forget did.
+type Forgotten struct {
+	// Removed is whether any token or client was kept.
+	Removed bool
+	// Revoked is whether the server revoked the tokens.
+	Revoked bool
+	// NoRevocation is a server that offers no revocation endpoint.
+	NoRevocation bool
+	// RevokeErr is why revoking failed; the tokens are removed all the same.
+	RevokeErr error
+}
+
+// Forget revokes the tokens kept with the server, when it offers revocation,
+// and then takes them, and the client registered, out of Store. A token the
+// server would not revoke is taken out all the same: RevokeErr says why.
+func (k *Keeper) Forget(ctx context.Context) (Forgotten, error) {
+	unlock, err := credential.Lock(ctx, filepath.Join(k.LockDir, "mcp-oauth-"+k.Name+".lock"))
+	if err != nil {
+		return Forgotten{}, err
+	}
+	defer unlock()
+	var f Forgotten
+	refreshToken, err := k.Store.Get(k.key("refresh"))
+	if err != nil {
+		return f, err
+	}
+	token, hint := refreshToken, "refresh_token"
+	if access, ok := k.kept(); token == "" && ok {
+		token, hint = access.Value, "access_token"
+	}
+	if token != "" {
+		f.Revoked, f.NoRevocation, f.RevokeErr = k.revoke(ctx, token, hint)
+	}
+	for _, what := range []string{"refresh", "access", "client"} {
+		there, err := k.Store.Delete(k.key(what))
+		if err != nil {
+			return f, err
+		}
+		f.Removed = f.Removed || there
+	}
+	return f, nil
+}
+
+// revoke has the server revoke token, as Forget says.
+func (k *Keeper) revoke(ctx context.Context, token, hint string) (revoked, none bool, err error) {
+	m, err := k.metadata(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if m.RevocationEndpoint == "" {
+		return false, true, nil
+	}
+	cl := client{ID: k.ClientID, Secret: k.ClientSecret}
+	if k.ClientID == "" {
+		s, err := k.Store.Get(k.key("client"))
+		if err != nil {
+			return false, false, err
+		}
+		if s == "" || json.Unmarshal([]byte(s), &cl) != nil || cl.ID == "" {
+			return false, false, errors.New("no client is kept to revoke as")
+		}
+	}
+	if err := revoke(ctx, k.HTTP, m, cl, token, hint); err != nil {
+		return false, false, err
+	}
+	return true, false, nil
 }

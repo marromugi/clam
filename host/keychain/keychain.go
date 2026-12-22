@@ -28,6 +28,14 @@ const (
 // plain is what security's command line needs no quotes for.
 var plain = regexp.MustCompile(`^[A-Za-z0-9._/ -]+$`)
 
+// Name returns why the keychain cannot keep a value as name, or nil.
+func Name(name string) error {
+	if !plain.MatchString(name) {
+		return fmt.Errorf("%q: not a name for the keychain, which takes letters, digits, space and . _ / -", name)
+	}
+	return nil
+}
+
 // Get returns the value kept as name, or "" when there is none.
 func (k Keychain) Get(name string) (string, error) {
 	out, err := exec.Command(security, k.args("find-generic-password", name, "-w")...).Output()
@@ -43,8 +51,8 @@ func (k Keychain) Get(name string) (string, error) {
 // Set keeps value, of printable ASCII, as name, in place of any before it.
 func (k Keychain) Set(name, value string) error {
 	for _, s := range []string{k.Service, name} {
-		if !plain.MatchString(s) {
-			return fmt.Errorf("%q: not a name for the keychain", s)
+		if err := Name(s); err != nil {
+			return err
 		}
 	}
 	if k.File != "" && !plain.MatchString(k.File) {
