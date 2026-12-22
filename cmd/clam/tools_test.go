@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"clam/host/credential"
-	"clam/host/sandbox"
 )
 
 func TestConfigTools(t *testing.T) {
@@ -80,11 +79,12 @@ esac
 	if spec.CheckImage == nil || spec.GoogleCloud == nil || spec.GoogleCloud.Email != "me@example.com" || spec.GoogleCloud.Project != "made-up-proj" {
 		t.Errorf("check %v, google cloud %+v", spec.CheckImage != nil, spec.GoogleCloud)
 	}
-	if got := gcloudLine(spec); got != "gcloud: me@example.com, project made-up-proj" {
-		t.Errorf("line %q", got)
+	lines, err := about(options{verb: "run", dir: dir}, spec, fileOf(t, path), nil, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := gcloudLine(sandbox.Spec{}); got != "" {
-		t.Errorf("line without gcloud %q", got)
+	if !slices.Contains(lines, aboutLine{label: "gcloud", value: "me@example.com · made-up-proj", code: yellow}) {
+		t.Errorf("start lines %+v lack the pinned account", lines)
 	}
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Value != "ya29.made-up" || spec.Secrets[0].Credential != "clam-gcloud-storage" {
 		t.Errorf("secrets %+v", spec.Secrets)

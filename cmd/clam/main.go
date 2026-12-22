@@ -495,15 +495,6 @@ func (o options) spec(cf configFile, helper keyHelper, ks credential.Keys) (sand
 	return spec, nil, err
 }
 
-// gcloudLine names the account and project spec's gcloud uses, "" when it
-// has none.
-func gcloudLine(spec sandbox.Spec) string {
-	if g := spec.GoogleCloud; g != nil {
-		return "gcloud: " + g.Email + ", project " + g.Project
-	}
-	return ""
-}
-
 // start runs the sandbox o says, a new one or the kept one o.kept.
 func start(o options) (code int, err error) {
 	inTerminal := o.shell || o.claude != nil && !o.claude.Print || o.agy != nil && !o.agy.Print
@@ -546,9 +537,6 @@ func start(o options) (code int, err error) {
 	spec, p, err := o.spec(cf, helper, userKeys())
 	if err != nil {
 		return failed, err
-	}
-	if line := gcloudLine(spec); line != "" {
-		say.Note(line)
 	}
 	if o.claude != nil {
 		k, ok := p.(anthropic.Key)
@@ -616,6 +604,12 @@ func start(o options) (code int, err error) {
 	if spec.AuditPath, err = hostaudit.Path(spec.Name); err != nil {
 		return failed, errors.Join(fmt.Errorf("audit record: %w", err), dropNew())
 	}
+	home, _ := os.UserHomeDir() // without one, paths are shown whole
+	lines, err := about(o, spec, cf, p, home)
+	if err != nil {
+		return failed, errors.Join(err, dropNew())
+	}
+	say.About(lines)
 	say.Begin("Starting the sandbox", "Sandbox ready")
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
