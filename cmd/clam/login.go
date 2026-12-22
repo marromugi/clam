@@ -47,7 +47,8 @@ type keyring struct {
 	typeKey func(k credential.Key) (string, error)
 	// yes asks a question whose answer is no unless said.
 	yes func(question string) (bool, error)
-	// helper finds Claude Code's apiKeyHelper, nil when there is none.
+	// helper finds the apiKeyHelper of Claude Code's settings, nil when they
+	// have none.
 	helper func() (*claude.Helper, error)
 	// gcloud is the gcloud account of this machine.
 	gcloud func(ctx context.Context) (googlecloud.Account, error)
@@ -66,11 +67,21 @@ func userKeyring() keyring {
 			return askNo(q)
 		},
 		helper: func() (*claude.Helper, error) {
-			return claude.KeyHelper("", claude.SettingsFiles(os.Getenv), os.Getenv)
+			return claude.SettingsHelper(claude.SettingsFiles(os.Getenv), os.Getenv)
 		},
 		gcloud: func(ctx context.Context) (googlecloud.Account, error) { return googlecloud.Gcloud(ctx, "gcloud") },
 		look:   exec.LookPath,
 	}
+}
+
+// autoHelper is the apiKeyHelper `clam claude` uses when clam.json does not
+// say where the Claude API's key comes from: none with $ANTHROPIC_API_KEY set,
+// as claude.KeyHelper has it.
+func (k keyring) autoHelper() (*claude.Helper, error) {
+	if k.getenv(anthropic.APIKey.Env) != "" {
+		return nil, nil
+	}
+	return k.helper()
 }
 
 func (k keyring) keys() credential.Keys {
@@ -423,43 +434,63 @@ func loginProvider(l locate, name string, k keyring) error {
 		if g != nil {
 			return loginGateway(g, host, k)
 		}
-		h, err := k.helper()
+		h, err := k.autoHelper()
 		if err != nil {
 			return err
 		}
 		if h != nil {
-			say.Note("Running apiKeyHelper")
-			if _, err := h.First(); err != nil {
-				return err
-			}
-			say.Done("Claude Code's apiKeyHelper gave a key; clam keeps nothing")
+			return runHelper(h)
+		}
+		if envClaudeLogin(k) {
 			return nil
 		}
-		for _, key := range []credential.Key{anthropic.APIKey, anthropic.PlanToken} {
-			if k.getenv(key.Env) != "" {
-				say.Done(fmt.Sprintf("Uses $%s; nothing is kept", key.Env))
-				return nil
-			}
-		}
-		for _, key := range []credential.Key{anthropic.APIKey, anthropic.PlanToken} {
-			if v, err := k.get(key.Name); err != nil {
-				return err
-			} else if v != "" {
-				say.Done(fmt.Sprintf("Has %s in the macOS keychain as %s; `clam logout provider claude` takes it out", key.What, key.Name))
-				return nil
-			}
-		}
-		key := anthropic.APIKey
-		if plan, err := k.yes("Keep a Claude plan's token, from `claude setup-token`, in place of an API key?"); err != nil {
-			return err
-		} else if plan {
-			key = anthropic.PlanToken
-		}
-		return k.keep(key)
+		return keepClaudeKey(k)
 	case "agy":
 		return k.keep(google.APIKey)
 	}
 	return fmt.Errorf("provider %q: want claude or agy", name)
+}
+
+// runHelper runs Claude Code's apiKeyHelper h once, keeping nothing.
+func runHelper(h *claude.Helper) error {
+	say.Note("Running apiKeyHelper")
+	if _, err := h.First(); err != nil {
+		return err
+	}
+	say.Done("Claude Code's apiKeyHelper gave a key; clam keeps nothing")
+	return nil
+}
+
+// envClaudeLogin says which variable holds Claude Code's key, and is false
+// when none does.
+func envClaudeLogin(k keyring) bool {
+	for _, key := range []credential.Key{anthropic.APIKey, anthropic.PlanToken} {
+		if k.getenv(key.Env) != "" {
+			say.Done(fmt.Sprintf("Uses $%s; nothing is kept", key.Env))
+			return true
+		}
+	}
+	return false
+}
+
+// keepClaudeKey has Claude Code's key in the keychain: an API key or a plan's
+// token already there, else one asked for.
+func keepClaudeKey(k keyring) error {
+	for _, key := range []credential.Key{anthropic.APIKey, anthropic.PlanToken} {
+		if v, err := k.get(key.Name); err != nil {
+			return err
+		} else if v != "" {
+			say.Done(fmt.Sprintf("Has %s in the macOS keychain as %s; `clam logout provider claude` takes it out", key.What, key.Name))
+			return nil
+		}
+	}
+	key := anthropic.APIKey
+	if plan, err := k.yes("Keep a Claude plan's token, from `claude setup-token`, in place of an API key?"); err != nil {
+		return err
+	} else if plan {
+		key = anthropic.PlanToken
+	}
+	return k.keep(key)
 }
 
 func loginTool(ctx context.Context, name string, k keyring) error {
@@ -559,7 +590,7 @@ func logout(ctx context.Context, kind string, args []string, k keyring) error {
 				keys = []credential.Key{anthropic.GatewayKey(host)}
 				break
 			}
-			if h, err := k.helper(); err != nil {
+			if h, err := k.autoHelper(); err != nil {
 				say.Warn("Claude Code's settings do not read, so whether its apiKeyHelper gives the key is not known: " + err.Error())
 			} else if h != nil {
 				say.Note("Claude Code's apiKeyHelper gives the key, and clam keeps none of it; it comes before the keychain")
@@ -776,7 +807,7 @@ func standings(c config, repo, harness string, k keyring) ([]standing, error) {
 			out = append(out, standing{"provider", "claude", notChecked, "the gateway's token command, run when the sandbox starts"})
 		}
 	case harness == "claude":
-		h, err := k.helper()
+		h, err := k.autoHelper()
 		if err != nil {
 			return nil, err
 		}

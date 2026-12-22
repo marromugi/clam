@@ -678,12 +678,27 @@ func claudeSpecFrom(cf configFile, repo *gitrepo.Repo, c claude.Claude, helper k
 // as Claude Code has them, and the environment before the keychain. One asked
 // for is an API key.
 func claudeKey(ks credential.Keys) (anthropic.Key, error) {
-	if v := ks.Getenv(anthropic.APIKey.Env); v != "" {
-		return anthropic.Key{Value: v}, nil
+	if k, ok := envClaudeKey(ks.Getenv); ok {
+		return k, nil
 	}
-	if v := ks.Getenv(anthropic.PlanToken.Env); v != "" {
-		return anthropic.Key{Value: v, From: anthropic.Plan}, nil
+	return keptClaudeKey(ks)
+}
+
+// envClaudeKey is Claude Code's key in the environment, an API key before a
+// plan's token, and false when there is neither.
+func envClaudeKey(getenv func(string) string) (anthropic.Key, bool) {
+	if v := getenv(anthropic.APIKey.Env); v != "" {
+		return anthropic.Key{Value: v}, true
 	}
+	if v := getenv(anthropic.PlanToken.Env); v != "" {
+		return anthropic.Key{Value: v, From: anthropic.Plan}, true
+	}
+	return anthropic.Key{}, false
+}
+
+// keptClaudeKey is Claude Code's key in the keychain, an API key before a
+// plan's token, else an API key asked for.
+func keptClaudeKey(ks credential.Keys) (anthropic.Key, error) {
 	for _, k := range []anthropic.Key{{}, {From: anthropic.Plan}} {
 		where := anthropic.APIKey
 		if k.From == anthropic.Plan {
