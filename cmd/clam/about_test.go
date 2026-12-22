@@ -106,6 +106,7 @@ func TestAboutHome(t *testing.T) {
 		{"/Users/me", "/Users/me/w", "~/w"},
 		{"/Users/me/", "/Users/me/w", "~/w"},
 		{"/Users/me", "/Users/meg/w", "/Users/meg/w"},
+		{"/Users/me", "/Users/me/..foo", "~/..foo"},
 		{"/Users/me", "/Users", "/Users"},
 		{"", "/Users/me/w", "/Users/me/w"},
 	} {
@@ -127,13 +128,14 @@ func TestAboutControl(t *testing.T) {
 		"credentials": [{"name": "n\u0007\nx", "host": "h.example", "kind": "bearer", "fromEnv": "T"}]
 	}`)}
 	spec := sandbox.Spec{Name: "clam-1", Image: "alpine\x1b]0;pwned\x07\x1b[2J"}
-	lines, err := about(options{verb: "shell"}, spec, cf, nil, "")
+	repo := &gitrepo.Repo{Kind: github.Kind, Name: "o/r", Ref: "a\rb\tc\nd"}
+	lines, err := about(options{verb: "shell", repo: repo}, spec, cf, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `clam: sandbox      clam-1 (new)
 clam: image        alpine
-clam: workspace    empty
+clam: repo         github.com/o/r (a b c d)
 clam: config       /w/clam.json
 clam: rules        allow a.com, evilcom.example
 clam: credentials  n x → h.example
@@ -161,7 +163,7 @@ type other struct{ claude.Provider }
 func TestAboutKinds(t *testing.T) {
 	for p, want := range map[claude.Provider]string{
 		anthropic.Key{}:                            "Claude API key",
-		anthropic.Key{From: anthropic.Helper}:      "API key from a command",
+		anthropic.Key{From: anthropic.Helper}:      "key from a command",
 		anthropic.Key{From: anthropic.Plan}:        "Claude plan",
 		anthropic.Gateway{BaseURL: "https://h.io"}: "gateway h.io",
 		anthropic.Gateway{BaseURL: "::"}:           "gateway",
