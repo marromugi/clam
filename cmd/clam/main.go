@@ -602,6 +602,12 @@ func start(o options) (code int, err error) {
 	if spec.AuditPath, err = hostaudit.Path(spec.Name); err != nil {
 		return failed, errors.Join(fmt.Errorf("audit record: %w", err), dropNew())
 	}
+	home, _ := os.UserHomeDir() // without one, paths are shown whole
+	lines, err := about(o, spec, cf, p, home)
+	if err != nil {
+		return failed, errors.Join(err, dropNew())
+	}
+	say.About(lines)
 	say.Begin("Starting the sandbox", "Sandbox ready")
 	s, err := sandbox.Start(ctx, b, spec)
 	if err != nil {
