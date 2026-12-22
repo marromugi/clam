@@ -118,13 +118,13 @@ func (e withTips) Error() string { return e.err.Error() }
 func (e withTips) Unwrap() error { return e.err }
 
 func askYes(question string) (bool, error) {
-	answer, err := terminal.ReadSecret(os.Stdin, os.Stderr, say.Question(question, "[Y/n]"))
+	answer, err := terminal.ReadLine(os.Stdin, os.Stderr, say.Question(question, "[Y/n]"))
 	return saysYes(answer, true), err
 }
 
 // askNo asks question, where only a yes says yes.
 func askNo(question string) (bool, error) {
-	answer, err := terminal.ReadSecret(os.Stdin, os.Stderr, say.Question(question, "[y/N]"))
+	answer, err := terminal.ReadLine(os.Stdin, os.Stderr, say.Question(question, "[y/N]"))
 	return err == nil && saysYes(answer, false), err
 }
 

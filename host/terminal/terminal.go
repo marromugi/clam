@@ -128,6 +128,30 @@ func leaves(typed []byte) bool {
 const reset = "\x1b[?2026l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[?2031l" +
 	"\x1b[<u\x1b[>4m\x1b[?1l\x1b>\x1b[?1049l\x1b[r\x1b[?25h\x1b[0 q\x1b[0m\x1b(B\r\n"
 
+// ReadLine writes prompt to out and reads a line from in, shown as it is
+// typed. It reads a byte at a time, so nothing past the line is taken from in.
+func ReadLine(in io.Reader, out io.Writer, prompt string) (string, error) {
+	io.WriteString(out, prompt)
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		n, err := in.Read(b)
+		if n == 1 {
+			if b[0] == '\n' {
+				break
+			}
+			line = append(line, b[0])
+		}
+		if err == io.EOF && len(line) > 0 {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return strings.TrimSpace(string(line)), nil
+}
+
 // ReadSecret writes prompt to out and reads a line from in without showing it.
 func ReadSecret(in, out *os.File, prompt string) (string, error) {
 	fd := int(in.Fd())
