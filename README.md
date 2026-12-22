@@ -108,6 +108,7 @@ bin/clam delete                   # choose from the list, then say yes
 | [Agents](docs/agents.md) | Claude Code and the Antigravity CLI: keys, plans, images |
 | [Configuration](docs/configuration.md) | `clam.json`: images, rules, presets, MCP servers, tools |
 | [clam.json fields](docs/config.md) | every field, and what is refused (Japanese) |
+| [Your own config](docs/user-config.md) | `~/.clam/config.json` laid over clam.json, and where clam keeps approvals and audit records (Japanese) |
 | [clam.json in a team](docs/team-config.md) | `clam login`, `clam approve`, and keeping clam.json in the repository (Japanese) |
 | [What the gateway lets out](docs/security.md) | rules, grants, credentials, and the checks on model APIs |
 | [Architecture](docs/architecture.md) | where each part lives |

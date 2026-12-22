@@ -216,7 +216,7 @@ clam.json が要るすべての資格情報について、使えるかを並べ�
 2. `-dir folder` があれば `folder/clam.json`。
 3. `-repo name` があれば、今いるフォルダの git のチェックアウトの origin（`git remote get-url origin`、git が取ってくる先）が `name` のリポジトリ（clam.json の `repo` のホストと kind で比べる）のときだけ、その一番上の `clam.json`（なければ `./clam.json`）。origin が別のリポジトリを指す、origin がない、チェックアウトの外にいる、のどれかで、読むはずの clam.json があれば、読まずに失敗し、理由と、`-config` で名指すか合うチェックアウトに移るよう言う。読むはずの clam.json がなければ、clam.json なしで動く。リモートから取ることはしない。
 4. それ以外は `./clam.json`。
-5. 2〜4 のファイルがなければ、clam.json なしで動く。`clam run` は `image` が要るので失敗する（今と同じ）。
+5. 2〜4 のファイルがなければ、clam.json なしで動く。`clam run` は `image` が要るので、`~/.clam/config.json` にもなければ失敗する。
 
 `clam claude` と `clam agy` も、`-config` なしでリポジトリの clam.json を読む。チームのメンバーが毎回 `-config` を付けずに済み、付け忘れてチームの rule なしで動くこともない。読んだ clam.json はどれも承認を通るので、リポジトリが持ち込む rule が黙って効くことはない。この既定は、承認と同時か後に入れる。先には入れない。
 
@@ -336,7 +336,7 @@ clam approve [-config file | -dir folder | -repo name]
 
 `clam resume` は、作ったときに記録した clam.json のパスを読み直すので、同じ確かめをする。止まっているサンドボックスの記録を読むために Apple Container を先に用意し、そのあとで確かめる。
 
-確かめた clam.json は、そのとき読んだバイトのままサンドボックスを作るのに使う。確かめた後にファイルが変わっても、承認していない中身では動かない。
+確かめた clam.json は、そのとき読んだバイトのまま、`~/.clam/config.json` を重ねてサンドボックスを作るのに使う（[user-config.md](user-config.md)）。確かめた後にファイルが変わっても、承認していない中身では動かない。
 
 `clam login`、`clam logout`、`clam login status` は承認を求めない。サンドボックスを作らず、エージェントに何も許さないため。代わりに、使う clam.json のパスと、相手の URL やホストを出す。
 
@@ -382,7 +382,7 @@ clam approve [-config file | -dir folder | -repo name]
 | | 記録: パスごとに書き、読み戻せる。パーミッション 0700／0600。途中で落ちても前の記録が残る（rename）。シンボリックリンクを解いたパスで引く。同じ hash がほかのパスにあれば承認済み |
 | | 差分: rule・preset・MCP サーバー・資格情報・私的アドレス・managed settings・`image` の足し引きと変化を、固定した出力（golden）で比べる。前の記録がないときはすべて足したもの。値が出ないこと（変数名に値を入れた偽の環境で、出力に値がない） |
 | `cmd/clam`（承認） | 承認済みなら聞かずに始める。変わっていれば、端末ありで y は始めて記録し、N は始めない。`-p` と端末なしは失敗し、`clam approve -config <パス>` を出す。`clam resume` も確かめる。clam.json なしなら確かめない |
-| `cmd/clam`（場所） | `-config`、`-config ''`、`-dir`、`./clam.json`、ファイルがないときの表。`-repo`: origin が合えばチェックアウトの一番上の clam.json（なければ `./clam.json`）、別のリポジトリ、origin なし、チェックアウトの外で読むはずの clam.json があれば理由を言って失敗し、なければ clam.json なしで動く。URL の形の違い（https と ssh、`.git` の有無）を同じリポジトリと読む。origin は git が取ってくる先（2 つ目の URL ではない）。`clam run` は clam.json なしで失敗。`clam claude` は読む |
+| `cmd/clam`（場所） | `-config`、`-config ''`、`-dir`、`./clam.json`、ファイルがないときの表。`-repo`: origin が合えばチェックアウトの一番上の clam.json（なければ `./clam.json`）、別のリポジトリ、origin なし、チェックアウトの外で読むはずの clam.json があれば理由を言って失敗し、なければ clam.json なしで動く。URL の形の違い（https と ssh、`.git` の有無）を同じリポジトリと読む。origin は git が取ってくる先（2 つ目の URL ではない）。`clam run` は clam.json も `~/.clam/config.json` の `image` もなければ失敗。`clam claude` は読む |
 | `cmd/clam`（読み方） | `fromEnv` の変数がなくても読めて、一覧に変数名が入る。解決は今と同じく失敗する |
 | `cmd/clam`（login） | 種類ごと、出どころごとの表のテスト。偽のキーチェーンと偽の環境で: 環境変数があれば何も置かない、なければ聞いて置く、`fromEnv` だけのものは置かずに失敗。`credential`: `fromEnv` なしは聞いて `credential <name> <host>` に置く、`fromEnv` ありは置かずに変数を言う。偽の `git`、apiKeyHelper、gateway の `command` を `PATH` に置き、1 度だけ動くこと、値を置かないこと。OAuth は偽のサーバーで `Login` が呼ばれ、URL とクライアントで決まる名前に置くこと |
 | `cmd/clam`（status） | 状態の表（`ready`、`missing`、`not checked`）と終了コード。コマンドを動かさない、ブラウザを開かない、キーチェーンに書かない（偽のキーチェーンで書き込みがないこと）。値を出さない。勧めるコマンドを打つとその行が `ready` になること |

@@ -10,13 +10,13 @@
 2. `-dir folder` があれば `folder/clam.json`。
 3. `-repo name` があれば、今いる git のチェックアウトの origin（`git remote get-url origin`、git が取ってくる先）が `name` のリポジトリ（`clam.json` の `repo` のホストで比べる）のときだけ、その一番上の `clam.json`、なければ `./clam.json`。origin が別のリポジトリ、origin がない、チェックアウトの外、のどれかで読むはずの `clam.json` があれば、理由を言って失敗する。チェックアウトはフォルダだけで決め、`GIT_DIR`、`GIT_WORK_TREE` などのチェックアウトを指す変数は git に渡さない。Command Line Tools のない Mac の `/usr/bin/git` は git がないものとして扱う。
 4. それ以外は `./clam.json`。
-5. 2〜4 のファイルがなければ `clam.json` なしで動く。`clam run` は `image` が要るので失敗する。
+5. 2〜4 のファイルがなければ `clam.json` なしで動く。`clam run` は `image` が要るので、`~/.clam/config.json` にもなければ失敗する。
 
 `clam resume` は、作ったときに選んだファイルを読み直す。
 
 選んだ `clam.json` の上に、各自の `~/.clam/config.json` を重ねて読む。重ね方は [user-config.md](user-config.md)。
 
-サンドボックスを始める前に、選んだ `clam.json` の中身が承認済みかを確かめる。承認していない中身なら、端末では差分を見せて聞き、`-p` や端末のないときは `clam approve -config <パス>` を言って失敗する。サンドボックスは、確かめたときに読んだバイトから作る。何が変更にあたるか、承認の置き場所は [team-config.md](team-config.md#承認)。
+サンドボックスを始める前に、選んだ `clam.json` の中身が承認済みかを確かめる。承認していない中身なら、端末では差分を見せて聞き、`-p` や端末のないときは `clam approve -config <パス>` を言って失敗する。サンドボックスは、確かめたときに読んだ `clam.json` のバイトに `~/.clam/config.json` を重ねて作る。何が変更にあたるか、承認の置き場所は [team-config.md](team-config.md#承認)。
 
 ## 読み方の決まり
 

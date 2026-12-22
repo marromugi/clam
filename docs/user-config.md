@@ -22,13 +22,13 @@
 
 ## 重ね方
 
-ベースは今までどおり選んだ `clam.json`（[config.md](config.md#どの-clamjson-を読むか)：`-config`、`-dir`、`-repo`、`./clam.json`）。その上に `~/.clam/config.json` を重ねる。`~/.clam/config.json` がなければ `clam.json` だけ、`clam.json` がなければ `~/.clam/config.json` だけが設定になる。`-config ''` は `clam.json` を読まないだけで、`~/.clam/config.json` は読む。
+ベースは選んだ `clam.json`（[config.md](config.md#どの-clamjson-を読むか)：`-config`、`-dir`、`-repo`、`./clam.json`）。その上に `~/.clam/config.json` を重ねる。`~/.clam/config.json` がなければ `clam.json` だけ、`clam.json` がなければ `~/.clam/config.json` だけが設定になる。`-config ''` は `clam.json` を読まないだけで、`~/.clam/config.json` は読む。
 
 重ね方はフィールドの種類で決まる。
 
 - **一つの値**：各自の値で置き換える。
 - **名前つきの組**：名前ごとに合わせ、同じ名前のものは各自のもので丸ごと置き換え、ほかは足す。
-- **リスト**：`clam.json` のものの後に各自のものを足す。すでにあるものと同じ値（JSON として同じ）は足さない。
+- **リスト**：`clam.json` のものの後に各自のものを足す。同じものが二つになると `clam.json` に二度書いたのと同じに読む（`tools` なら失敗、`rules` ならそのまま）。
 - **入れ物**：中のフィールドごとに、それぞれの決まりで重ねる。
 
 どのフィールドも各自が置き換えられる。
@@ -42,7 +42,7 @@
 | `env` | 名前つきの組（変数名で） |
 | `rules` | リスト |
 | `presets` | リスト |
-| `credentials` | 名前つきの組（`name` で）。置き換えたものは元の位置、新しいものは後ろ |
+| `credentials` | 名前つきの組（`name` で）。置き換えたものは元の位置、新しいものは後ろ。各自のファイルの中で同じ `name` が二つあれば失敗 |
 | `repo` | 入れ物 |
 | `repo.host` | 一つの値 |
 | `repo.kind` | 一つの値 |
@@ -83,7 +83,7 @@
 
 - `fromUser`：`~/.clam/config.json`
 - `fromRepo`：`clam.json`
-- `fromDefault`：どちらにも書いてない（clam の既定値）
+- `fromDefault`：どちらにも書いてない、または各自のファイルの `null` で既定値に戻した（clam の既定値）
 
 `field` は `clam.json` に書く名前をドットでつないだもの。
 

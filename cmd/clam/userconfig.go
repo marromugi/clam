@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"clam/host/approval"
 	"clam/host/userdir"
 )
 
@@ -199,6 +198,9 @@ func layerField(base, user json.RawMessage, l layering, path string, o origins) 
 	switch l.how {
 	case replaced:
 		o[path] = fromUser
+		if string(bytes.TrimSpace(user)) == "null" {
+			o[path] = fromDefault
+		}
 		return user, nil
 	case fieldByField:
 		return layer(base, user, l.fields, path+".", o)
@@ -230,11 +232,16 @@ func layerField(base, user json.RawMessage, l layering, path string, o origins) 
 		if err := o.markNames(path, u, fromUser); err != nil {
 			return nil, err
 		}
+		var names []string
 		for _, e := range u {
 			name, err := nameOf(e)
 			if err != nil {
 				return nil, err
 			}
+			if name != "" && slices.Contains(names, name) {
+				return nil, fmt.Errorf("%q: named twice", name)
+			}
+			names = append(names, name)
 			i := slices.IndexFunc(b, func(e json.RawMessage) bool { n, _ := nameOf(e); return name != "" && n == name })
 			if i < 0 {
 				b = append(b, e)
@@ -253,27 +260,8 @@ func layerField(base, user json.RawMessage, l layering, path string, o origins) 
 			return nil, err
 		}
 		o.markIndexes(path, b, 0, fromRepo)
-		seen := map[string]bool{}
-		for _, e := range b {
-			c, err := approval.Canonical(e)
-			if err != nil {
-				return nil, err
-			}
-			seen[string(c)] = true
-		}
-		for _, e := range u {
-			c, err := approval.Canonical(e)
-			if err != nil {
-				return nil, err
-			}
-			if seen[string(c)] {
-				continue
-			}
-			seen[string(c)] = true
-			o[path+"."+strconv.Itoa(len(b))] = fromUser
-			b = append(b, e)
-		}
-		return json.Marshal(b)
+		o.markIndexes(path, u, len(b), fromUser)
+		return json.Marshal(append(b, u...))
 	}
 	panic(fmt.Sprintf("layering %d", l.how))
 }

@@ -88,8 +88,8 @@ func TestLayerNull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.MemoryMiB != 4096 {
-		t.Errorf("memoryMiB %d; want clam's 4096", spec.MemoryMiB)
+	if spec.MemoryMiB != 4096 || cf.origin("memoryMiB") != fromDefault {
+		t.Errorf("memoryMiB %d from %d; want clam's 4096", spec.MemoryMiB, cf.origin("memoryMiB"))
 	}
 }
 
@@ -134,7 +134,7 @@ func TestLayerByName(t *testing.T) {
 func TestLayerAppended(t *testing.T) {
 	cf, c := layeredConfig(t,
 		`{"rules": [{"host": "a.example.com", "methods": ["GET"], "pathPrefix": "/"}], "tools": ["gcloud"], "gcloud": {"apis": ["storage"]}, "allow": {"hosts": ["a.example.com"]}, "presets": [{"name": "github-read"}], "privateHosts": ["git.corp.example"]}`,
-		`{"rules": [{"host": "b.example.com", "methods": ["GET"], "pathPrefix": "/"}], "tools": ["glab", "gcloud"], "gcloud": {"apis": ["bigquery"]}, "allow": {"urls": ["https://c.example.com/x"], "hosts": ["b.example.com"]}, "privateHosts": ["wiki.corp.example"]}`)
+		`{"rules": [{"host": "b.example.com", "methods": ["GET"], "pathPrefix": "/"}], "tools": ["glab"], "gcloud": {"apis": ["bigquery"]}, "allow": {"urls": ["https://c.example.com/x"], "hosts": ["b.example.com"]}, "privateHosts": ["wiki.corp.example"]}`)
 	var hosts []string
 	for _, r := range c.Rules {
 		hosts = append(hosts, r.Host)
@@ -231,6 +231,8 @@ func TestUserConfigErrors(t *testing.T) {
 		`{"mcpServers": {"x": {"url": "u"}}}`: "%[2]s: MCP server x: no type",
 		`[]`:                                  "%[2]s: json: cannot unmarshal",
 		`{"gcloud": {"apis": ["storage"]}}`:   "%[1]s + %[2]s: gcloud.apis: tools names no gcloud",
+		`{"credentials": [{"name": "a", "host": "a.example.com", "kind": "bearer"}, {"name": "a", "host": "b.example.com", "kind": "bearer"}]}`: "%[2]s: credentials: \"a\": named twice",
+		`{"tools": ["glab", "glab"]}`: "%[1]s + %[2]s: tool \"glab\": named twice",
 	} {
 		path := useUserConfig(t, user)
 		cf := configFile{path: "/team/clam.json", raw: []byte(`{"image": "i"}`)}
@@ -264,5 +266,21 @@ func TestUserConfigDirOf(t *testing.T) {
 	cc := claudeConfig{ManagedClaudeMd: new("CLAUDE.md"), CopyUserConfig: new(false)}
 	if err := cc.files(&cl, cf.dirOf, func(string) string { return "" }); err != nil || string(cl.ManagedClaudeMd) != "mine" {
 		t.Errorf("%q, %v; want the user's CLAUDE.md", cl.ManagedClaudeMd, err)
+	}
+}
+
+// clam login finds what only the user's file names, and says where it read
+// it.
+func TestLoginUserConfigAlone(t *testing.T) {
+	path := useUserConfig(t, `{"credentials": [{"name": "mine", "host": "api.example.com", "kind": "bearer", "fromEnv": "MINE"}]}`)
+	cf, c, err := loginConfig(locate{configSet: true})
+	if err != nil || cf.name() != path {
+		t.Fatalf("%q, %v; want %s", cf.name(), err, path)
+	}
+	if _, ok := credentialOf(c, "mine"); !ok {
+		t.Error("credential mine: not found")
+	}
+	if err := noCredential(cf.name(), c, "other"); !strings.HasPrefix(err.Error(), path+": no credential") {
+		t.Errorf("%v; want it to name %s", err, path)
 	}
 }

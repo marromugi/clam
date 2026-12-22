@@ -38,7 +38,7 @@ func Records(name string) (string, error) {
 	at := filepath.Join(dir, name)
 	config, err := os.UserConfigDir()
 	if err != nil {
-		return at, nil
+		return "", err
 	}
 	return at, move(filepath.Join(config, "clam", name), at)
 }

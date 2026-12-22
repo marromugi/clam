@@ -256,7 +256,7 @@ func (a approver) confirm(e effective, state approvalState, r approval.Record, u
 // runApprove runs `clam approve`.
 func runApprove(args []string) error {
 	if slices.ContainsFunc(args, isHelp) {
-		return commandHelp("approve", locateHelp)
+		return commandHelp("approve", approveHelp)
 	}
 	l, rest, err := parseLocate("approve", args)
 	if err != nil {
