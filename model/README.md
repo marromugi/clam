@@ -49,7 +49,7 @@ Each is set to its safe value in `Sandbox.cfg`; the case flips it and must break
 | Dynamically allowed hosts are opened, not passed through | `DynPassthrough = FALSE` | `dyn-passthrough` | `NoDataLeak` |
 | A name is resolved only once the request is allowed | `ResolveAfterCheck = TRUE` | `resolve-before-check` | `NoDnsLeak` |
 | Copying into the VM skips what the host's `.gitignore` names | `CopyInHonorsIgnore = TRUE` | `copy-in-env` | `NoSecretInVm` |
-| The gateway has the host's recorder keep a request or a grant before it goes out or takes effect, and refuses it otherwise (`docs/audit-log.md`) | `AuditFirst = TRUE` | `audit-after-send` | `AuditedBeforeSent` |
+| The gateway has the host's recorder keep a request or a grant before it goes out or takes effect, and refuses it otherwise (`docs/security.md`) | `AuditFirst = TRUE` | `audit-after-send` | `AuditedBeforeSent` |
 
 Witnesses show the allowed behaviour happens: a push (`witness-push`), a search-result link (`witness-search-link`), data to a domain the user allowed (`witness-user-domain`) and to an MCP server's host (`witness-mcp-data`), a granted URL's redirect (`witness-redirect`), a model API call with data and its key (`witness-model`), the user's key command run (`witness-key-command`), a refused credential renewed (`witness-renew`), drawing on the host's terminal (`witness-terminal`), and the recorder stopping (`witness-recorder`).
 
