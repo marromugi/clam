@@ -7,9 +7,9 @@
 //	clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
 //	clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]
 //	clam claude [-model name] [-key-helper command] [-config file] [-p] [prompt]
-//	clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
-//	clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
-//	clam antigravity [-model name] [-config file] [-p] [prompt]
+//	clam agy -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
+//	clam agy -dir folder [-model name] [-config file] [-p] [prompt]
+//	clam agy [-model name] [-config file] [-p] [prompt]
 //	clam resume [-p] [name [prompt]]
 //	clam resume name [-- command...]
 //	clam shell -repo owner/name [-ref branch] [-push] [-config file]
@@ -18,7 +18,7 @@
 //	clam shell name
 //	clam list
 //	clam delete [name...]
-//	clam login status [-config file | -dir folder | -repo name] [claude|antigravity|run]
+//	clam login status [-config file | -dir folder | -repo name] [claude|agy|run]
 //	clam login mcp|repo|credential|provider|tool name [-config file | -dir folder]
 //	clam logout mcp|repo|credential|provider|tool name [-config file | -dir folder]
 //	clam approve [-config file | -dir folder | -repo name]
@@ -107,9 +107,9 @@ var commands = []command{
 	{"claude", "Run Claude Code in a sandbox, in this terminal or with -p on a prompt alone; with neither -repo nor -dir, its workspace starts empty.", `  clam claude -repo owner/name [-ref branch] [-push] [-model name] [-key-helper command] [-config file] [-p] [prompt]
   clam claude -dir folder [-model name] [-key-helper command] [-config file] [-p] [prompt]
   clam claude [-model name] [-key-helper command] [-config file] [-p] [prompt]`},
-	{"antigravity", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone; with neither -repo nor -dir, its workspace starts empty.", `  clam antigravity -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
-  clam antigravity -dir folder [-model name] [-config file] [-p] [prompt]
-  clam antigravity [-model name] [-config file] [-p] [prompt]`},
+	{"agy", "Run Antigravity's agy in a sandbox, in this terminal or with -p on a prompt alone; with neither -repo nor -dir, its workspace starts empty.", `  clam agy -repo owner/name [-ref branch] [-push] [-model name] [-config file] [-p] [prompt]
+  clam agy -dir folder [-model name] [-config file] [-p] [prompt]
+  clam agy [-model name] [-config file] [-p] [prompt]`},
 	{"resume", "Start a kept sandbox again: an agent in this terminal or with -p on a prompt, a command given or the one it ran; with no name, choose it from a list in this terminal.", `  clam resume [-p] [name [prompt]]
   clam resume name [-- command...]`},
 	{"shell", "Open a shell in this terminal, in a new sandbox or a kept one, where its agent or command would run; with no option or name, in a new one whose workspace starts empty. It pushes nothing: the sandbox is kept, and with -push the next `clam resume` that ends pushes what the shell left.", `  clam shell -repo owner/name [-ref branch] [-push] [-config file]
@@ -119,11 +119,11 @@ var commands = []command{
 	{"list", "List the kept sandboxes, with what each takes of the disk.", `  clam list`},
 	{"delete", "Delete kept sandboxes and what is in them; with no name, choose them from a list in this terminal and say yes.", `  clam delete [name...]`},
 	{"log", "Show what a kept sandbox let out and was refused, from its audit record.", `  clam log [-json] name`},
-	{"login", "Get one credential clam.json needs ready: kept in the macOS keychain, authorized in the browser, or checked where it comes from.", `  clam login status [-config file | -dir folder | -repo name] [claude|antigravity|run]
+	{"login", "Get one credential clam.json needs ready: kept in the macOS keychain, authorized in the browser, or checked where it comes from.", `  clam login status [-config file | -dir folder | -repo name] [claude|agy|run]
   clam login mcp server [-config file | -dir folder]
   clam login repo owner/name [-config file | -dir folder]
   clam login credential name [-config file | -dir folder]
-  clam login provider claude|antigravity
+  clam login provider claude|agy
   clam login tool glab|gcloud`},
 	{"logout", "Take a credential out of the macOS keychain; an MCP server's OAuth tokens are revoked first where it offers that.", `  clam logout mcp|repo|credential|provider|tool name [-config file | -dir folder]`},
 	{"approve", "Approve what clam.json allows, as it is now; a sandbox starts only from an approved clam.json.", `  clam approve [-config file | -dir folder | -repo name]`},
@@ -182,7 +182,7 @@ func insteadOf(args []string) string {
 	case kind == "anthropic" || kind == "claude-subscription":
 		return "clam " + verb + " provider claude"
 	case kind == "gemini":
-		return "clam " + verb + " provider antigravity"
+		return "clam " + verb + " provider agy"
 	}
 	return ""
 }
@@ -314,7 +314,7 @@ type options struct {
 	kept    string        // the kept sandbox resumed; empty for a new one
 	command []string
 	claude  *claude.Claude   // in place of command; nil but for `clam claude`
-	agy     *antigravity.Agy // in place of command; nil but for `clam antigravity`
+	agy     *antigravity.Agy // in place of command; nil but for `clam agy`
 	helper  string           // -key-helper
 	shell   bool             // sandbox.Shell in this terminal, in place of the command or agent
 }
@@ -322,7 +322,7 @@ type options struct {
 // configUsage is what -config says of itself.
 const configUsage = "clam.json, what the sandbox is and may reach; '' reads none (default: clam.json in -dir's folder, or at the top of this checkout of -repo)"
 
-// parse reads the arguments of `clam run`, `clam claude` or `clam antigravity`.
+// parse reads the arguments of `clam run`, `clam claude` or `clam agy`.
 func parse(verb string, args []string) (options, error) {
 	o := options{verb: verb}
 	var repo gitrepo.Repo
@@ -342,7 +342,7 @@ func parse(verb string, args []string) (options, error) {
 		flags.BoolVar(&cl.Print, "p", false, "work on the prompt and end, in place of opening Claude Code")
 		flags.StringVar(&o.helper, "key-helper", "", "shell command, run here, that prints the API key (default Claude Code's apiKeyHelper setting)")
 		flags.StringVar(&cl.Model, "model", "", "model for Claude Code to use (default its own)")
-	case "antigravity":
+	case "agy":
 		o.agy, printing, prompt = &ag, &ag.Print, &ag.Prompt
 		flags.StringVar(&o.config, "config", "", configUsage)
 		flags.BoolVar(&ag.Print, "p", false, "work on the prompt and end, in place of opening agy")

@@ -130,7 +130,7 @@ func listTo(w io.Writer, kept []sandbox.Kept, getenv func(string) string) error 
 // color is set, or says there are none.
 func writeList(stdout io.Writer, kept []sandbox.Kept, color bool) error {
 	if len(kept) == 0 {
-		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam antigravity` keep one when they end.")
+		_, err := fmt.Fprintln(stdout, "No kept sandboxes. `clam run`, `clam shell`, `clam claude` and `clam agy` keep one when they end.")
 		return err
 	}
 	header, lines := table(keptRows(kept), color, 0)

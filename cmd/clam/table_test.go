@@ -359,7 +359,7 @@ func TestKeptNote(t *testing.T) {
 	if n := keptNote("shell", "clam-a"); !strings.Contains(n, "`clam shell clam-a` opens it again") || !strings.Contains(n, "`clam delete clam-a`") {
 		t.Errorf("after a shell: %q", n)
 	}
-	for _, verb := range []string{"run", "claude", "antigravity"} {
+	for _, verb := range []string{"run", "claude", "agy", "antigravity"} {
 		if n := keptNote(verb, "clam-a"); !strings.Contains(n, "`clam resume clam-a` goes on with it") {
 			t.Errorf("after %s: %q", verb, n)
 		}
